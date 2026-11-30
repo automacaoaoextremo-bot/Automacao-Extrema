@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
+import { photoPublication } from "@/lib/presenca-photo-consent";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { PHOTO_BUCKET, PHOTO_MAX_BYTES, PHOTO_SELECT, UUID, loadPhotoSettings, photoJson, signPhotoRows, type PhotoRow } from "@/lib/presenca-photos";
 export const dynamic = "force-dynamic";
@@ -59,13 +60,16 @@ export async function POST(request: Request, { params }: Params) {
     const path = `eventos/${context.event.id}/${id}.jpg`;
     const origin = (request.headers.get("x-vercel-forwarded-for") || request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
     const rate = createHash("sha256").update(`${context.token}:${origin}`).digest("hex");
-    const { data: reserved, error: reserveError } = await supabaseAdmin.rpc("pq_reserve_event_photo",{p_event:context.event.id,p_token:context.token,p_id:id,p_size:image.length,p_rate:rate,p_author:author,p_caption:caption,p_share:form.get("share")==="yes"});
+    const share = form.get("share") === "yes";
+    const { data: reserved, error: reserveError } = await supabaseAdmin.rpc("pq_reserve_event_photo",{p_event:context.event.id,p_token:context.token,p_id:id,p_size:image.length,p_rate:rate,p_author:author,p_caption:caption,p_share:share});
     if (reserveError) throw reserveError;
     if (!reserved) return photoJson({error:"Limite temporário ou capacidade do evento atingida. Avise a organização."},429);
     const { error: uploadError } = await supabaseAdmin.storage.from(PHOTO_BUCKET).upload(path,image,{contentType:"image/jpeg",upsert:false,cacheControl:"0"});
     if (!uploadError) {
-      const { data, error } = await supabaseAdmin.from("pq_event_photos").update({status:"pending"}).eq("id",id).eq("event_id",context.event.id).eq("status","uploading").select("id").maybeSingle();
-      if (!error && data) return photoJson({ok:true,id},201);
+      // Publish only after successful Storage upload, explicit consent and event setting.
+      const publication = photoPublication(context.settings.auto_publish === true, share, form.get("consent_version"));
+      const { data, error } = await supabaseAdmin.from("pq_event_photos").update(publication).eq("id",id).eq("event_id",context.event.id).eq("status","uploading").select("id").maybeSingle();
+      if (!error && data) return photoJson({ok:true,id,published:publication.status === "approved"},201);
     }
     // Se a finalização falhar, tentar remover o objeto e marcar a tentativa.
     await supabaseAdmin.storage.from(PHOTO_BUCKET).remove([path]);

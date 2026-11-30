@@ -7,7 +7,7 @@ export const PHOTO_MAX_BYTES = 3 * 1024 * 1024;
 export const PHOTO_SELECT = "id,author_name,caption,share_allowed,status,created_at,byte_size,object_path";
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const PQ_PATH = "/solucoes/presenca-querida";
-export type PhotoSettings = { event_id: string; upload_token: string; album_token: string; uploads_open: boolean; album_open: boolean };
+export type PhotoSettings = { event_id: string; upload_token: string; album_token: string; uploads_open: boolean; album_open: boolean; auto_publish?: boolean };
 export type PhotoRow = { id: string; author_name: string; caption: string; share_allowed: boolean; status: string; created_at: string; byte_size: number; object_path: string };
 export function photoJson(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex, nofollow" } });
