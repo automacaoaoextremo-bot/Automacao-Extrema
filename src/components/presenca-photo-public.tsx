@@ -1,5 +1,8 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { PHOTO_CONSENT_VERSION, photoConsentKey, parsePhotoConsent, type PhotoConsent } from "@/lib/presenca-photo-consent";
 import { AeSolutionHeader } from "@/components/ae-solution-header";
 
 type Photo = { id: string; url: string; author_name: string; caption: string };
@@ -9,7 +12,7 @@ async function jpeg(file: File) {
   if (file.size > 35*1024*1024) throw new Error("Arquivo acima de 35 MB.");
   const url = URL.createObjectURL(file);
   try {
-    const image = new Image(); image.src = url;
+    const image = new window.Image(); image.src = url;
     await image.decode();
     const factor = Math.min(1,2400/Math.max(image.naturalWidth,image.naturalHeight));
     const canvas = document.createElement("canvas");
@@ -23,34 +26,148 @@ async function jpeg(file: File) {
     throw new Error("Foto muito grande. Selecione uma versão menor.");
   } finally { URL.revokeObjectURL(url); }
 }
-const button = "rounded-xl bg-[#00334E] px-4 py-3 text-white font-bold disabled:opacity-50";
+const button = "min-h-11 rounded-xl bg-[#00334E] px-3 py-2 text-white font-bold disabled:opacity-50";
 export function PresencaPhotoPublic({slug, album=false}:{slug:string;album?:boolean}) {
-  const [key,setKey]=useState(""); const [data,setData]=useState<Payload|null>(null); const [error,setError]=useState(""); const [loading,setLoading]=useState(true);
-  const [items,setItems]=useState<Item[]>([]); const [author,setAuthor]=useState(""); const [caption,setCaption]=useState(""); const [consent,setConsent]=useState(false); const [share,setShare]=useState(false); const [busy,setBusy]=useState(false); const [page,setPage]=useState(0);
+  const [key,setKey]=useState("");
+  const [data,setData]=useState<Payload|null>(null);
+  const [error,setError]=useState("");
+  const [loading,setLoading]=useState(true);
+  const [items,setItems]=useState<Item[]>([]);
+  const [author,setAuthor]=useState("");
+  const [caption,setCaption]=useState("");
+  const [prefs,setPrefs]=useState<PhotoConsent|null>(null);
+  const [editing,setEditing]=useState(false);
+  const [consent,setConsent]=useState(false);
+  const [share,setShare]=useState(false);
+  const [saved,setSaved]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [page,setPage]=useState(0);
+  const [notice,setNotice]=useState("");
+  const galleryRef=useRef<HTMLInputElement>(null);
+  const cameraRef=useRef<HTMLInputElement>(null);
   const endpoint=`/api/presenca-querida/public/photos/${encodeURIComponent(slug)}`;
-  useEffect(()=>{ let active=true; async function load(){
-    const token=new URLSearchParams(window.location.hash.slice(1)).get("chave") || "";
-    try { if (!token) throw new Error("Use o QR Code da mesa ou solicite o link à organização.");
-      const response=await fetch(`${endpoint}?mode=${album?"album":"upload"}&page=${page}`,{headers:{"x-pq-photo-key":token},cache:"no-store"});
-      const payload=await response.json() as Payload; if(!response.ok) throw new Error(payload.error||"Link indisponível.");
-      if(active){setKey(token);setData(payload);setError("");}
-    } catch(e){if(active)setError(e instanceof Error?e.message:"Falha na consulta.");} finally{if(active)setLoading(false);}
-  } void load();return()=>{active=false;};},[endpoint,album,page]);
-  function select(files: FileList|null) { if(!files)return; setItems(old=>[...old.filter(x=>x.status!=="done"),...Array.from(files).slice(0,20).map(file=>({id:crypto.randomUUID(),file,status:"waiting" as const}))].slice(0,20)); }
-  async function send(e:FormEvent){ e.preventDefault(); if(busy||!consent||!data?.open)return; setBusy(true);setError("");
-    for(const item of items.filter(x=>x.status!=="done")) {
-      setItems(old=>old.map(x=>x.id===item.id?{...x,status:"sending",error:undefined}:x));
-      try { const blob=await jpeg(item.file); const form=new FormData(); form.set("photo",blob,"foto.jpg");form.set("author",author);form.set("caption",caption);form.set("consent","yes");form.set("share",share?"yes":"no");
-        const r=await fetch(endpoint,{method:"POST",headers:{"x-pq-photo-key":key},body:form});const p=await r.json();if(!r.ok)throw new Error(p.error||"Falha no envio.");
-        setItems(old=>old.map(x=>x.id===item.id?{...x,status:"done"}:x));
-      } catch(e){setItems(old=>old.map(x=>x.id===item.id?{...x,status:"failed",error:e instanceof Error?e.message:"Falha no envio."}:x));}
-    } setBusy(false);
+  const storageKey=photoConsentKey(slug);
+  useEffect(()=>{
+    let active=true;
+    const controller=new AbortController();
+    async function load(){
+      const token=new URLSearchParams(window.location.hash.slice(1)).get("chave") || "";
+      try {
+        if (!token) throw new Error("Use o QR Code da mesa ou solicite o link à organização.");
+        const response=await fetch(`${endpoint}?mode=${album?"album":"upload"}&page=${page}`,{headers:{"x-pq-photo-key":token},cache:"no-store",signal:controller.signal});
+        const payload=await response.json() as Payload;
+        if(!response.ok) throw new Error(payload.error||"Link indisponível.");
+        if(!active) return;
+        setKey(token); setData(payload); setError("");
+        if(!album){
+          let previous:PhotoConsent|null=null;
+          try { previous=parsePhotoConsent(window.localStorage.getItem(storageKey)); } catch { /* Private browsing may deny access. */ }
+          setPrefs(previous); setSaved(previous!==null);
+          setConsent(previous?.storage===true); setShare(previous?.share===true); setEditing(false);
+        }
+      } catch(e){ if(active) setError(e instanceof Error?e.message:"Falha na consulta."); }
+      finally { if(active) setLoading(false); }
+    }
+    void load();
+    return()=>{active=false;controller.abort();};
+  },[endpoint,album,page,storageKey]);
+  function savePreferences(){
+    if(!consent){
+      // Revoking the required permission prevents new uploads until renewed.
+      setPrefs(null); setSaved(false); setShare(false);
+      try { window.localStorage.removeItem(storageKey); } catch { /* No persistent storage. */ }
+      setEditing(false);
+      return;
+    }
+    const next:PhotoConsent={storage:true,share};
+    let persisted=false;
+    try { window.localStorage.setItem(storageKey,JSON.stringify(next)); persisted=true; } catch { /* Keep in memory for this page. */ }
+    setPrefs(next);setSaved(persisted);setEditing(false);
   }
-  return <main className="min-h-screen bg-[#fffaf8] text-[#00334E]"><AeSolutionHeader solutionName="Presença Querida" logoSrc="/presenca-querida-logo.svg" logoAlt="Presença Querida" homeHref="/solucoes/presenca-querida" actions={[]} sectionLinks={[]}/><section className="mx-auto max-w-3xl space-y-5 px-4 py-8"><p className="text-sm font-bold uppercase tracking-widest text-[#a83e59]">{data?.name || "Presença Querida"}</p><h1 className="text-3xl font-black">{album?"Álbum de memórias":"Uma festa. Muitos olhares. Infinitas lembranças."}</h1>
-  {loading?<p>Carregando…</p>:error?<p role="alert" className="rounded-xl bg-rose-100 p-4">{error}</p>:!data?.open?<p className="rounded-xl bg-white p-5">{album?"O álbum ainda não foi liberado pela organização.":"O recebimento de fotos está fechado neste momento."}</p>:album?<><p>Momentos compartilhados com carinho pelos convidados e selecionados pela organização.</p><div className="grid grid-cols-2 gap-3">{data.photos?.map(p=><figure key={p.id} className="overflow-hidden rounded-xl bg-white p-2">
-    {/* URLs assinadas: acesso direto, sem passar pelo otimizador público. */}
-    {/* eslint-disable-next-line @next/next/no-img-element */}
-    <img src={p.url} alt={p.caption||"Memória do evento"} loading="lazy" referrerPolicy="no-referrer" className="aspect-square w-full object-cover"/>
-    <figcaption className="break-words text-sm">{p.caption}{p.author_name&&<p>— {p.author_name}</p>}</figcaption></figure>)}</div>{!data.photos?.length&&<p>Nenhuma foto publicada nesta página.</p>}<div className="flex gap-2"><button className={button} disabled={page===0} onClick={()=>setPage(p=>p-1)}>Anterior</button><button className={button} disabled={!data.more} onClick={()=>setPage(p=>p+1)}>Próxima</button><button className={button} onClick={()=>window.location.reload()}>Atualizar</button></div></>:<><p className="text-lg">Que tal ajudar a guardar essa história através do seu olhar? Compartilhe os abraços, sorrisos e reencontros que você registrar.</p><form onSubmit={send} className="space-y-4 rounded-2xl bg-white p-5 shadow-sm"><fieldset disabled={busy} className="space-y-4"><label className="block font-bold">Seu nome (opcional)<input className="mt-1 w-full rounded-lg border p-3" value={author} maxLength={80} onChange={e=>setAuthor(e.target.value)}/></label><label className="block font-bold">Legenda para este lote (opcional)<input className="mt-1 w-full rounded-lg border p-3" value={caption} maxLength={240} onChange={e=>setCaption(e.target.value)}/></label><label className="block rounded-xl border-2 border-dashed border-[#E85D75] p-4 font-bold">Escolha até 20 fotos<input type="file" multiple accept="image/*" className="mt-2 block w-full text-sm" onChange={e=>{select(e.target.files);e.target.value="";}}/></label><label className="block text-sm">Ou tire uma foto<input type="file" accept="image/*" capture="environment" className="mt-2 block w-full" onChange={e=>{select(e.target.files);e.target.value="";}}/></label><label className="flex gap-2 text-sm"><input type="checkbox" required checked={consent} onChange={e=>setConsent(e.target.checked)}/> Autorizo o armazenamento e acesso pela organização para compor as memórias privadas do evento. Tenho autorização das pessoas retratadas, especialmente responsáveis por menores.</label><label className="flex gap-2 text-sm"><input type="checkbox" checked={share} onChange={e=>setShare(e.target.checked)}/> Autorizo também a divulgação destas fotos, nome e legenda no álbum de convidados, após curadoria. Opcional; não inclui divulgação comercial.</label></fieldset><ul className="space-y-2" aria-live="polite">{items.map(x=><li key={x.id} className="flex items-start justify-between gap-2 break-all rounded-lg bg-slate-50 p-2 text-sm"><span>{x.file.name} — {({waiting:"Aguardando",sending:"Enviando…",done:"Enviada",failed:"Falhou"})[x.status]}{x.error&&<span className="block text-red-700">{x.error} (HEIC não suportado? Exporte como JPEG.)</span>}</span>{!busy&&x.status!=="done"&&<button type="button" onClick={()=>setItems(old=>old.filter(i=>i.id!==x.id))}>Remover</button>}</li>)}</ul><button className={`${button} w-full`} disabled={busy||!consent||!items.some(x=>x.status!=="done")}>{busy?"Enviando fotos…":"Compartilhar minhas fotos"}</button>{items.some(x=>x.status==="done")&&<p role="status" className="rounded-lg bg-green-50 p-3">Obrigada por ajudar a guardar esse momento! {items.filter(x=>x.status==="done").length} foto(s) recebida(s).</p>}<p className="text-xs text-slate-600">Sem cadastro. Para solicitar remoção, procure a organização. Não feche a página durante o envio.</p></form></>}
-  </section></main>;
+  function select(files:FileList|null){
+    if(!files?.length || busy || !prefs) return;
+    const remaining=items.filter(x=>x.status!=="done");
+    const added=Array.from(files).slice(0,Math.max(0,20-remaining.length)).map(file=>({id:crypto.randomUUID(),file,status:"waiting" as const}));
+    setItems([...remaining,...added]);
+    setNotice(added.length<files.length?"Limite de 20 fotos por envio. Envie o lote e selecione mais.":"");
+  }
+  async function send(e:FormEvent){
+    e.preventDefault();
+    if(busy||!prefs||editing||!data?.open)return;
+    setBusy(true);setNotice("");
+    try {
+      for(const item of items.filter(x=>x.status!=="done")){
+        setItems(old=>old.map(x=>x.id===item.id?{...x,status:"sending",error:undefined}:x));
+        try {
+          const blob=await jpeg(item.file);
+          const form=new FormData();
+          form.set("photo",blob,"foto.jpg"); form.set("author",author); form.set("caption",caption);
+          form.set("consent","yes"); form.set("share",prefs.share?"yes":"no"); form.set("consent_version",PHOTO_CONSENT_VERSION);
+          const r=await fetch(endpoint,{method:"POST",headers:{"x-pq-photo-key":key},body:form});
+          const p=await r.json(); if(!r.ok)throw new Error(p.error||"Falha no envio.");
+          setItems(old=>old.map(x=>x.id===item.id?{...x,status:"done"}:x));
+        } catch(e){setItems(old=>old.map(x=>x.id===item.id?{...x,status:"failed",error:e instanceof Error?e.message:"Falha no envio."}:x));}
+      }
+    } finally {setBusy(false);}
+  }
+  const pending=items.filter(x=>x.status!=="done").length;
+  const sent=items.filter(x=>x.status==="done").length;
+  return <main className="min-h-screen bg-[#fffaf8] text-[#00334E]">
+    <AeSolutionHeader solutionName={data?.name||"Presença Querida"} logoSrc="/presenca-querida-logo.svg" logoAlt="Presença Querida" homeHref="/solucoes/presenca-querida" actions={[]} sectionLinks={[]} showBrandStrip={false} subHeader={
+      <Link href="/" className="mx-auto flex min-h-8 max-w-3xl items-center justify-center gap-2 px-3 py-1 text-xs" aria-label="Conhecer a Automação Extrema">
+        <span>Desenvolvido por</span><Image src="/ae-logo-horizontal.png" alt="Automação Extrema" width={120} height={36} className="h-6 w-auto rounded-md bg-[#00334E] object-contain px-1"/>
+      </Link>
+    }/>
+    <section className="mx-auto max-w-3xl space-y-3 px-3 py-3 sm:px-5 sm:py-5">
+      <h1 className="text-xl font-black leading-tight sm:text-2xl">{album?"Álbum de memórias":"Seu olhar faz parte dessa história!"}</h1>
+      {loading?<p>Carregando…</p>:error?<p role="alert" className="rounded-xl bg-rose-100 p-3">{error} <button className="underline" onClick={()=>window.location.reload()}>Tentar novamente</button></p>:!data?.open?<p className="rounded-xl bg-white p-4">{album?"O álbum ainda não foi liberado pela organização.":"O recebimento de fotos está fechado neste momento."}</p>:album?<>
+        <p className="text-sm">Lembranças compartilhadas pelos convidados.</p>
+        <div className="grid grid-cols-2 gap-2">{data.photos?.map(p=><figure key={p.id} className="overflow-hidden rounded-xl bg-white p-2">
+          {/* URLs assinadas: não passar pelo otimizador público. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={p.url} alt={p.caption||"Memória do evento"} loading="lazy" referrerPolicy="no-referrer" className="aspect-square w-full object-cover"/>
+          <figcaption className="break-words text-sm">{p.caption}{p.author_name&&<span className="block">— {p.author_name}</span>}</figcaption>
+        </figure>)}</div>
+        {!data.photos?.length&&<p>Nenhuma foto publicada nesta página.</p>}
+        <div className="flex flex-wrap gap-2"><button className={button} disabled={page===0} onClick={()=>setPage(p=>p-1)}>Anterior</button><button className={button} disabled={!data.more} onClick={()=>setPage(p=>p+1)}>Próxima</button><button className={button} onClick={()=>window.location.reload()}>Atualizar</button></div>
+      </>:<>
+        <p className="text-sm leading-snug">Compartilhe seus melhores momentos. Cada foto é uma lembrança especial!</p>
+        {(!prefs||editing)?<section aria-label="Preferências de privacidade" className="space-y-3 rounded-xl bg-white p-3 shadow-sm">
+          <h2 className="font-bold">Como podemos guardar suas fotos?</h2>
+          <label className="flex items-start gap-2 text-sm leading-snug"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={e=>{setConsent(e.target.checked);if(!e.target.checked)setShare(false);}}/><span>Autorizo guardar minhas fotos nas memórias privadas do evento. Tenho autorização das pessoas retratadas, inclusive dos responsáveis por menores.</span></label>
+          <label className="flex items-start gap-2 text-sm leading-snug"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" disabled={!consent} checked={share} onChange={e=>setShare(e.target.checked)}/><span>Também autorizo a publicação automática no álbum dos convidados, com nome e legenda se informados. Opcional; sem uso comercial.</span></label>
+          <button type="button" className={`${button} w-full`} disabled={!consent&&!prefs} onClick={savePreferences}>{consent?"Salvar e continuar":"Retirar autorização"}</button>
+          {prefs&&<button type="button" className="min-h-10 text-sm underline" onClick={()=>{setConsent(true);setShare(prefs.share);setEditing(false);}}>Cancelar</button>}
+          <p className="text-xs text-slate-600">Lembramos sua escolha neste navegador, quando permitido. Você pode alterá-la a qualquer momento.</p>
+        </section>:<form onSubmit={send} className="space-y-2.5 rounded-xl bg-white p-3 shadow-sm">
+          <fieldset disabled={busy} className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" className={button} disabled={pending>=20} onClick={()=>cameraRef.current?.click()}>📷 Tirar foto</button>
+              <button type="button" className="min-h-11 rounded-xl bg-[#E85D75] px-3 py-2 font-bold text-[#00334E] disabled:opacity-50" disabled={pending>=20} onClick={()=>galleryRef.current?.click()}>▧ Galeria</button>
+            </div>
+            <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={e=>{select(e.target.files);e.target.value="";}}/>
+            <input ref={galleryRef} type="file" accept="image/*" multiple hidden onChange={e=>{select(e.target.files);e.target.value="";}}/>
+            <p className="text-center text-xs text-slate-600">Até 20 fotos por envio · {pending} selecionada(s)</p>
+            <details className="rounded-lg border border-slate-200 px-3 py-2">
+              <summary className="cursor-pointer text-sm font-bold">Nome e legenda (opcionais)</summary>
+              <label className="mt-2 block text-sm">Seu nome<input className="mt-1 w-full rounded-lg border p-2" value={author} maxLength={80} onChange={e=>setAuthor(e.target.value)}/></label>
+              <label className="mt-2 block text-sm">Legenda do lote<input className="mt-1 w-full rounded-lg border p-2" value={caption} maxLength={240} onChange={e=>setCaption(e.target.value)}/></label>
+            </details>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg bg-slate-50 px-2 py-1 text-xs">
+              <span>{prefs.share?"Álbum autorizado":"Somente organização"}{!saved?" (nesta página)":""}</span>
+              <button type="button" className="min-h-9 font-bold underline" onClick={()=>{setConsent(true);setShare(prefs.share);setEditing(true);}}>Alterar permissões</button>
+            </div>
+          </fieldset>
+          {notice&&<p role="status" className="text-xs text-amber-800">{notice}</p>}
+          {pending>0&&<details open={busy||items.some(x=>x.status==="failed")} className="rounded-lg bg-slate-50 p-2 text-xs">
+            <summary className="cursor-pointer font-bold">{pending} foto(s) no lote · detalhes e remoção</summary>
+            <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto" aria-live="polite">{items.filter(x=>x.status!=="done").map(x=><li key={x.id} className="flex items-start justify-between gap-2 break-all"><span>{x.file.name} — {({waiting:"Aguardando",sending:"Enviando…",done:"Enviada",failed:"Falhou"})[x.status]}{x.error&&<span className="block text-red-700">{x.error} (Se HEIC falhar, exporte como JPEG.)</span>}</span>{!busy&&<button type="button" className="underline" onClick={()=>setItems(old=>old.filter(i=>i.id!==x.id))}>Remover</button>}</li>)}</ul>
+          </details>}
+          <button className={`${button} w-full`} disabled={busy||pending===0}>{busy?"Enviando fotos…":pending&&items.some(x=>x.status==="failed")?"Tentar enviar novamente":"Compartilhar minhas fotos"}</button>
+          {sent>0&&<p role="status" className="rounded-lg bg-green-50 p-2 text-sm">Obrigada! {sent} foto(s) recebida(s). ❤️</p>}
+          <p className="text-xs text-slate-600">Sem cadastro. Não feche durante o envio. Para remoção, procure a organização.</p>
+        </form>}
+      </>}
+    </section>
+  </main>;
 }

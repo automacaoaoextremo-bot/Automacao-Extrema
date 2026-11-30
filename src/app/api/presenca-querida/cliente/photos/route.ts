@@ -12,7 +12,7 @@ export async function GET(request:Request){
     const rows=(data??[]) as PhotoRow[];
     const counts=await Promise.all(["pending","approved","hidden"].map(status=>supabaseAdmin.from("pq_event_photos").select("id",{count:"exact",head:true}).eq("event_id",eventId).eq("status",status)));
     if(counts.some(r=>r.error))throw new Error("count");
-    return photoJson({name:event.name,eventId,settings:{uploads_open:settings.uploads_open,album_open:settings.album_open},links:photoLinks(event.slug,settings),previewLinks:photoLinks(event.slug,settings,new URL(request.url).origin),photos:await signPhotoRows(rows),total:count??0,counts:{pending:counts[0].count,approved:counts[1].count,hidden:counts[2].count}});
+    return photoJson({name:event.name,eventId,settings:{uploads_open:settings.uploads_open,album_open:settings.album_open,auto_publish:settings.auto_publish===true},links:photoLinks(event.slug,settings),previewLinks:photoLinks(event.slug,settings,new URL(request.url).origin),photos:await signPhotoRows(rows),total:count??0,counts:{pending:counts[0].count,approved:counts[1].count,hidden:counts[2].count}});
   }catch{return photoJson({error:"Não foi possível carregar as memórias. Confira se o SQL foi aplicado."},503);}
 }
 export async function PATCH(request:Request){
@@ -25,6 +25,7 @@ export async function PATCH(request:Request){
     }
     if(body.action==="settings"){
       const patch:Record<string,boolean>={};if(typeof body.uploads_open==="boolean")patch.uploads_open=body.uploads_open;if(typeof body.album_open==="boolean")patch.album_open=body.album_open;
+      if(typeof body.auto_publish==="boolean")patch.auto_publish=body.auto_publish;
       if(!Object.keys(patch).length)return photoJson({error:"Nenhuma alteração."},400);
       const {data,error}=await supabaseAdmin.from("pq_event_photo_settings").update(patch).eq("event_id",eventId).select("event_id").maybeSingle();if(error)throw error;if(!data)return photoJson({error:"Inicialize primeiro."},404);return photoJson({ok:true});
     }
