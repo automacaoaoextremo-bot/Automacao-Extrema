@@ -12,7 +12,7 @@ function load(path, overrides={}) {
   return testModule.exports;
 }
 test('links usam chaves distintas no fragmento e não na query',()=>{
-  const {photoLinks}=load('src/lib/presenca-photos.ts',{'@/lib/supabase-admin':{},'next/server':{}});
+  const {photoLinks}=load('src/lib/presenca-photos.ts',{'@/lib/supabase-admin':{},'next/server':{},'@/lib/presenca-media':load('src/lib/presenca-media.ts')});
   const s={upload_token:'envio',album_token:'album'};
   const links=photoLinks('evento',s);
   assert.equal(new URL(links.upload).search,''); assert.equal(new URL(links.upload).hash,'#chave=envio');

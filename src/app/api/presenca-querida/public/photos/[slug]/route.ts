@@ -22,7 +22,7 @@ export async function GET(request: Request, { params }: Params) {
     const context = await access(request, (await params).slug, album);
     if (!context) return photoJson({ error: "Link inválido. Solicite o link à organização." }, 403);
     const { event, settings } = context;
-    if (!album) return photoJson({ name: event.name, open: settings.uploads_open,
+    if (!album) return photoJson({ name: event.name, open: settings.uploads_open, videosOpen: settings.videos_open === true,
       ...(settings.album_open ? { albumHref: `/solucoes/presenca-querida/evento/${encodeURIComponent(event.slug)}/memorias#chave=${context.token}` } : {}) });
     if (!settings.album_open) return photoJson({ name: event.name, open: false, photos: [] });
     const page = Math.max(0, Math.min(30, Number(new URL(request.url).searchParams.get("page")) || 0));
@@ -68,7 +68,7 @@ export async function POST(request: Request, { params }: Params) {
     const { error: uploadError } = await supabaseAdmin.storage.from(PHOTO_BUCKET).upload(path,image,{contentType:"image/jpeg",upsert:false,cacheControl:"0"});
     if (!uploadError) {
       // Publish only after successful Storage upload, explicit consent and event setting.
-      const publication = photoPublication(context.event.slug === "daniela-50-anos" || context.settings.auto_publish === true, share, form.get("consent_version"));
+      const publication = photoPublication(context.settings.auto_publish === true, share, form.get("consent_version"));
       const { data, error } = await supabaseAdmin.from("pq_event_photos").update(publication).eq("id",id).eq("event_id",context.event.id).eq("status","uploading").select("id").maybeSingle();
       if (!error && data) return photoJson({ok:true,id,published:publication.status === "approved"},201);
     }

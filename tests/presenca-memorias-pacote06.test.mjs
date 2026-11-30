@@ -18,5 +18,5 @@ test("source guards for album and automatic publication", () => {
   assert.ok(route.includes('settings.album_open ? { albumHref:'));
   assert.ok(route.includes('if (!settings.album_open)'));
   assert.ok(route.includes('.eq("status","approved").eq("share_allowed",true)'));
-  assert.ok(route.includes('context.event.slug === "daniela-50-anos" || context.settings.auto_publish === true'));
+  assert.ok(route.includes('photoPublication(context.settings.auto_publish === true'));
 });
