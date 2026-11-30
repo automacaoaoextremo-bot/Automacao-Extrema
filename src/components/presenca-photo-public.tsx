@@ -6,7 +6,7 @@ import { PHOTO_CONSENT_VERSION, photoConsentKey, parsePhotoConsent, type PhotoCo
 import { AeSolutionHeader } from "@/components/ae-solution-header";
 
 type Photo = { id: string; url: string; author_name: string; caption: string };
-type Payload = { name: string; open: boolean; photos?: Photo[]; more?: boolean; error?: string };
+type Payload = { name: string; open: boolean; photos?: Photo[]; more?: boolean; albumHref?: string; error?: string };
 type Item = { id: string; file: File; status: "waiting" | "sending" | "done" | "failed"; error?: string };
 async function jpeg(file: File) {
   if (file.size > 35*1024*1024) throw new Error("Arquivo acima de 35 MB.");
@@ -118,8 +118,8 @@ export function PresencaPhotoPublic({slug, album=false}:{slug:string;album?:bool
         <span>Desenvolvido por</span><Image src="/ae-logo-horizontal.png" alt="Automação Extrema" width={120} height={36} className="h-6 w-auto rounded-md bg-[#00334E] object-contain px-1"/>
       </Link>
     }/>
-    <section className="mx-auto max-w-3xl space-y-3 px-3 py-3 sm:px-5 sm:py-5">
-      <h1 className="text-xl font-black leading-tight sm:text-2xl">{album?"Álbum de memórias":"Seu olhar faz parte dessa história!"}</h1>
+    <section className="mx-auto max-w-3xl space-y-2 px-3 py-2 sm:px-5 sm:py-5">
+      <h1 className="text-xl font-black leading-tight sm:text-2xl">{album?"Álbum de memórias":"A festa passa. As lembranças ficam!"}</h1>
       {loading?<p>Carregando…</p>:error?<p role="alert" className="rounded-xl bg-rose-100 p-3">{error} <button className="underline" onClick={()=>window.location.reload()}>Tentar novamente</button></p>:!data?.open?<p className="rounded-xl bg-white p-4">{album?"O álbum ainda não foi liberado pela organização.":"O recebimento de fotos está fechado neste momento."}</p>:album?<>
         <p className="text-sm">Lembranças compartilhadas pelos convidados.</p>
         <div className="grid grid-cols-2 gap-2">{data.photos?.map(p=><figure key={p.id} className="overflow-hidden rounded-xl bg-white p-2">
@@ -131,14 +131,14 @@ export function PresencaPhotoPublic({slug, album=false}:{slug:string;album?:bool
         {!data.photos?.length&&<p>Nenhuma foto publicada nesta página.</p>}
         <div className="flex flex-wrap gap-2"><button className={button} disabled={page===0} onClick={()=>setPage(p=>p-1)}>Anterior</button><button className={button} disabled={!data.more} onClick={()=>setPage(p=>p+1)}>Próxima</button><button className={button} onClick={()=>window.location.reload()}>Atualizar</button></div>
       </>:<>
-        <p className="text-sm leading-snug">Compartilhe seus melhores momentos. Cada foto é uma lembrança especial!</p>
+        <p className="text-sm leading-snug">Me ajude a reviver esse dia pelo seu olhar. ❤️</p>
         {(!prefs||editing)?<section aria-label="Preferências de privacidade" className="space-y-3 rounded-xl bg-white p-3 shadow-sm">
-          <h2 className="font-bold">Como podemos guardar suas fotos?</h2>
-          <label className="flex items-start gap-2 text-sm leading-snug"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={e=>{setConsent(e.target.checked);if(!e.target.checked)setShare(false);}}/><span>Autorizo guardar minhas fotos nas memórias privadas do evento. Tenho autorização das pessoas retratadas, inclusive dos responsáveis por menores.</span></label>
-          <label className="flex items-start gap-2 text-sm leading-snug"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" disabled={!consent} checked={share} onChange={e=>setShare(e.target.checked)}/><span>Também autorizo a publicação automática no álbum dos convidados, com nome e legenda se informados. Opcional; sem uso comercial.</span></label>
+          <h2 className="font-bold">Autorize uma vez e aproveite a festa!</h2>
+          <label className="flex items-start gap-2 text-sm leading-snug"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={consent} onChange={e=>{setConsent(e.target.checked);if(!e.target.checked)setShare(false);}}/><span>Autorizo guardar minhas fotos no evento e tenho autorização das pessoas retratadas (ou dos responsáveis por menores).</span></label>
+          <label className="flex items-start gap-2 text-sm leading-snug"><input type="checkbox" className="mt-1 h-5 w-5 shrink-0" disabled={!consent} checked={share} onChange={e=>setShare(e.target.checked)}/><span>Também autorizo publicar automaticamente no álbum dos convidados, com nome e legenda se informados. Opcional; sem uso comercial.</span></label>
           <button type="button" className={`${button} w-full`} disabled={!consent&&!prefs} onClick={savePreferences}>{consent?"Salvar e continuar":"Retirar autorização"}</button>
           {prefs&&<button type="button" className="min-h-10 text-sm underline" onClick={()=>{setConsent(true);setShare(prefs.share);setEditing(false);}}>Cancelar</button>}
-          <p className="text-xs text-slate-600">Lembramos sua escolha neste navegador, quando permitido. Você pode alterá-la a qualquer momento.</p>
+          <p className="text-xs text-slate-600">Só uma vez neste navegador, se ele permitir salvar. Altere quando quiser.</p>
         </section>:<form onSubmit={send} className="space-y-2.5 rounded-xl bg-white p-3 shadow-sm">
           <fieldset disabled={busy} className="space-y-2">
             <div className="grid grid-cols-2 gap-2">
@@ -154,7 +154,7 @@ export function PresencaPhotoPublic({slug, album=false}:{slug:string;album?:bool
               <label className="mt-2 block text-sm">Legenda do lote<input className="mt-1 w-full rounded-lg border p-2" value={caption} maxLength={240} onChange={e=>setCaption(e.target.value)}/></label>
             </details>
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg bg-slate-50 px-2 py-1 text-xs">
-              <span>{prefs.share?"Álbum autorizado":"Somente organização"}{!saved?" (nesta página)":""}</span>
+              <span>{prefs.share?"Publicação autorizada":"Somente organização"}{!saved?" (nesta página)":""}</span>
               <button type="button" className="min-h-9 font-bold underline" onClick={()=>{setConsent(true);setShare(prefs.share);setEditing(true);}}>Alterar permissões</button>
             </div>
           </fieldset>
@@ -163,11 +163,14 @@ export function PresencaPhotoPublic({slug, album=false}:{slug:string;album?:bool
             <summary className="cursor-pointer font-bold">{pending} foto(s) no lote · detalhes e remoção</summary>
             <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto" aria-live="polite">{items.filter(x=>x.status!=="done").map(x=><li key={x.id} className="flex items-start justify-between gap-2 break-all"><span>{x.file.name} — {({waiting:"Aguardando",sending:"Enviando…",done:"Enviada",failed:"Falhou"})[x.status]}{x.error&&<span className="block text-red-700">{x.error} (Se HEIC falhar, exporte como JPEG.)</span>}</span>{!busy&&<button type="button" className="underline" onClick={()=>setItems(old=>old.filter(i=>i.id!==x.id))}>Remover</button>}</li>)}</ul>
           </details>}
-          <button className={`${button} w-full`} disabled={busy||pending===0}>{busy?"Enviando fotos…":pending&&items.some(x=>x.status==="failed")?"Tentar enviar novamente":"Compartilhar minhas fotos"}</button>
-          {sent>0&&<p role="status" className="rounded-lg bg-green-50 p-2 text-sm">Obrigada! {sent} foto(s) recebida(s). ❤️</p>}
-          <p className="text-xs text-slate-600">Sem cadastro. Não feche durante o envio. Para remoção, procure a organização.</p>
+          <button className={`${button} w-full`} disabled={busy||pending===0}>{busy?"Enviando fotos…":pending&&items.some(x=>x.status==="failed")?"Tentar enviar novamente":"Compartilhar minhas lembranças"}</button>
+          {sent>0&&<p role="status" className="rounded-lg bg-green-50 p-2 text-sm">Obrigada por guardar esse momento! {sent} foto(s) recebida(s). ❤️</p>}
+          <p className="text-xs text-slate-600">Sem cadastro. Não feche durante o envio.</p>
         </form>}
       </>}
+      {!album && data?.albumHref && <a href={data.albumHref} className="flex min-h-11 items-center justify-center rounded-xl border border-[#00334E] px-3 py-2 font-bold">Ver nosso álbum</a>}
+      {!album && data && !data.albumHref && <p className="text-center text-xs text-slate-600">Álbum ainda não liberado.</p>}
+      <p className="text-xs leading-snug text-slate-600">{slug === "daniela-50-anos" ? "Quer remover uma publicação? Procure Márcio Alexandre, esposo da Daniela." : "Quer remover uma publicação? Procure a organização."}</p>
     </section>
   </main>;
 }

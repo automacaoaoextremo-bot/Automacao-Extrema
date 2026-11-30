@@ -7,9 +7,9 @@ const require=createRequire(import.meta.url);
 function load(path, overrides={}) {
   const src=fs.readFileSync(new URL('../'+path,import.meta.url),'utf8');
   const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2017,esModuleInterop:true}}).outputText;
-  const module={exports:{}};
-  new Function('require','module','exports',js)(id=>id==='server-only'?{}:Object.hasOwn(overrides,id)?overrides[id]:require(id),module,module.exports);
-  return module.exports;
+  const testModule={exports:{}};
+  new Function('require','module','exports',js)(id=>id==='server-only'?{}:Object.hasOwn(overrides,id)?overrides[id]:require(id),testModule,testModule.exports);
+  return testModule.exports;
 }
 test('links usam chaves distintas no fragmento e não na query',()=>{
   const {photoLinks}=load('src/lib/presenca-photos.ts',{'@/lib/supabase-admin':{},'next/server':{}});
