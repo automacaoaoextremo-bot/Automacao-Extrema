@@ -44,7 +44,7 @@ async function send(route,share,version,allow=true,slug='daniela-50-anos'){
 test('POST real com serviços simulados: publica automaticamente apenas após envio bem-sucedido e autorização',async()=>{
   for(const [slug,auto,share,version,expected] of [
     ['daniela-50-anos',true,true,consent.PHOTO_CONSENT_VERSION,'approved'],
-    ['daniela-50-anos',false,true,consent.PHOTO_CONSENT_VERSION,'approved'],
+    ['daniela-50-anos',false,true,consent.PHOTO_CONSENT_VERSION,'pending'],
     ['daniela-50-anos',true,false,consent.PHOTO_CONSENT_VERSION,'pending'],
     ['daniela-50-anos',true,true,null,'pending'],
     ['outro-evento',false,true,consent.PHOTO_CONSENT_VERSION,'pending'],
