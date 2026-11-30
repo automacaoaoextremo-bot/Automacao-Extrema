@@ -43,18 +43,55 @@ type CalendarTone = {
 const compactWeekDays = ["D", "S", "T", "Q", "Q", "S", "S"];
 const assetRoot = "/organizacao-em-harmonia/tucxa/agenda-viva";
 
+/** Cores homologáveis do calendário de Umbanda, compartilhadas por legenda, dias e PDF. */
+const UMBANDA_TONES = {
+  monday: { background: "#F4D77E", border: "#D2AD42", text: "#44360E" },
+  tuesday: { background: "#2C714C", border: "#195336", text: "#FFFFFF" },
+  spiritual: { background: "#F3A89E", border: "#CD766A", text: "#54271F" },
+  group1: { background: "#AA80CF", border: "#8053A9", text: "#301B45" },
+  group2: { background: "#ACDEA2", border: "#6FA56B", text: "#23462B" },
+  meetings: { background: "#BBCAD9", border: "#839BAC", text: "#263547" },
+  workParties: { background: "#E9B173", border: "#C58D45", text: "#4B3014" },
+} satisfies Record<string, CalendarTone>;
+
+/** Datas homologadas com presença conjunta dos dois grupos da Corrente. */
+const JOINT_GROUP_DATES_2027 = new Set(["2027-01-28", "2027-07-29"]);
+const jointGroupGradient = `linear-gradient(to right, ${UMBANDA_TONES.group1.background} 0%, ${UMBANDA_TONES.group1.background} 50%, ${UMBANDA_TONES.group2.background} 50%, ${UMBANDA_TONES.group2.background} 100%)`;
+
+function mentionsBothGroups(event: AnnualCalendarEvent) {
+  const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
+  return (text.includes("cavalinh") && text.includes("cambon")) ||
+    ((text.includes("grupo 1") || text.includes("grupo-1")) && (text.includes("grupo 2") || text.includes("grupo-2")));
+}
+
+function isJointGroupDate(isoDate: string, events: AnnualCalendarEvent[]) {
+  if (!JOINT_GROUP_DATES_2027.has(isoDate)) return false;
+  const active = events.filter((event) => !isInactive(event));
+  if (active.some(mentionsBothGroups)) return true;
+  // Também contempla cadastros em que cada grupo aparece como evento separado.
+  const mentionsGroup = (event: AnnualCalendarEvent, group: 1 | 2) => {
+    const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
+    return text.includes(`grupo ${group}`) || text.includes(`grupo-${group}`);
+  };
+  return active.some((event) => mentionsGroup(event, 1)) && active.some((event) => mentionsGroup(event, 2));
+}
+
+/** Legenda das demais agendas mantida para não alterar as cores já aprovadas. */
 const activityLegend = [
-  { label: "Atendimento · Segunda", color: "#E3A2A6", text: "#54222E" },
-  { label: "Atendimento · Terça", color: "#ABD0EC", text: "#12384B" },
-  { label: "Tratamento espiritual", color: "#C6E3BE", text: "#274B2C" },
-  { label: "Filhos da Corrente · Grupo 1", color: "#649C70", text: "#FFFFFF" },
-  { label: "Filhos da Corrente · Grupo 2", color: "#348EC0", text: "#FFFFFF" },
+  { label: "Atendimento · Segunda", color: UMBANDA_TONES.monday.background, text: UMBANDA_TONES.monday.text },
+  { label: "Atendimento · Terça", color: UMBANDA_TONES.tuesday.background, text: UMBANDA_TONES.tuesday.text },
+  { label: "Tratamento espiritual", color: UMBANDA_TONES.spiritual.background, text: UMBANDA_TONES.spiritual.text },
+  { label: "Filhos da Corrente · Grupo 1", color: UMBANDA_TONES.group1.background, text: UMBANDA_TONES.group1.text },
+  { label: "Filhos da Corrente · Grupo 2", color: UMBANDA_TONES.group2.background, text: UMBANDA_TONES.group2.text },
   { label: "Social / Comunidade", color: "#E7D9F1", text: "#43245C" },
   { label: "Eventos e confraternizações", color: "#EDC68F", text: "#58351C" },
   { label: "Cursos e estudos", color: "#71C7BA", text: "#103D36" },
   { label: "Reuniões e mutirões", color: "#BCCBD9", text: "#263547" },
   { label: "Férias / recesso", color: "#F7E2A8", text: "#594410" },
 ] as const;
+
+/** Mantém os seis espaços originais da legenda Umbanda; o último é dividido ao meio. */
+const umbandaLegend = [...activityLegend.slice(0, 5), activityLegend[8]];
 
 /** Paleta semântica única para Outras Agendas: calendário, legenda, popup e PDF. */
 const featuredOtherActivities = [
@@ -90,7 +127,7 @@ function intersectsCalendarPeriod(start: string, end: string, year: number, mont
 
 function specialAgendaNotes(events: AnnualCalendarEvent[], year: number, month?: number) {
   const seen = new Set<string>();
-  const notes: { date: string; label: string; color: string; textColor: string }[] = [];
+  const notes: { date: string; label: string; color: string; textColor: string; jointGroups: boolean }[] = [];
   for (const event of events) {
     if (isInactive(event) || !isImportantAgendaEvent(event)) continue;
     const date = eventDateOnly(event.startsAt);
@@ -111,6 +148,7 @@ function specialAgendaNotes(events: AnnualCalendarEvent[], year: number, month?:
       label: `${startLabel}${endLabel} · ${title}`,
       color: tone.background,
       textColor: tone.text,
+      jointGroups: isJointGroupDate(date, [event]),
     });
   }
   return notes.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label, "pt-BR"));
@@ -125,7 +163,8 @@ export function AgendaImportantDates({ events, year, month }: { events: AnnualCa
     <div className="grid gap-2" aria-label={`Datas importantes ${period}`}>
       {notes.map((item) => (
         <div key={`${item.date}:${item.label}`} className="rounded-xl px-3 py-3 text-center text-sm font-semibold"
-          style={{ backgroundColor: item.color, color: item.textColor }}>{item.label}</div>
+          style={{ background: item.jointGroups ? jointGroupGradient : item.color,
+            color: item.jointGroups ? UMBANDA_TONES.group1.text : item.textColor }}>{item.label}</div>
       ))}
     </div>
   );
@@ -207,7 +246,7 @@ function ActivityLegend({ mode, events, year, month, onOpenDetails }: { mode: "t
   // As seis atividades têm legenda fixa; categorias adicionais só entram se houver
   // evento correspondente, para não estourar a paginação do PDF no celular/A4.
   const visibleCategories = mode === "tucxa"
-    ? [...activityLegend.slice(0, 5), activityLegend[8]]
+    ? umbandaLegend
     : [
         ...featuredOtherActivities.map((item) => ({ label: item.label, color: item.background, text: item.text })),
         ...activityLegend.slice(5, 9).filter((item) =>
@@ -230,10 +269,20 @@ function ActivityLegend({ mode, events, year, month, onOpenDetails }: { mode: "t
       </div>
       <div className="grid grid-cols-2 gap-2">
         {visibleCategories.map((item) => (
-          <span key={item.label} className="flex min-h-8 items-center justify-center rounded-full px-2 py-1 text-center text-[clamp(0.58rem,2.3vw,0.82rem)] font-bold leading-tight"
-            style={{ backgroundColor: item.color, color: item.text }}>
-            {item.label}
-          </span>
+          mode === "tucxa" && item.label === "Reuniões e mutirões" ? (
+            <span key={item.label} role="group" aria-label="Reuniões e Mutirões"
+              className="flex min-h-8 overflow-hidden rounded-full text-center text-[clamp(0.58rem,2.3vw,0.82rem)] font-bold leading-tight">
+              <span className="flex min-w-0 flex-1 items-center justify-center px-1 py-1"
+                style={{ backgroundColor: UMBANDA_TONES.meetings.background, color: UMBANDA_TONES.meetings.text }}>Reuniões</span>
+              <span className="flex min-w-0 flex-1 items-center justify-center px-1 py-1"
+                style={{ backgroundColor: UMBANDA_TONES.workParties.background, color: UMBANDA_TONES.workParties.text }}>Mutirões</span>
+            </span>
+          ) : (
+            <span key={item.label} className="flex min-h-8 items-center justify-center rounded-full px-2 py-1 text-center text-[clamp(0.58rem,2.3vw,0.82rem)] font-bold leading-tight"
+              style={{ backgroundColor: item.color, color: item.text }}>
+              {item.label}
+            </span>
+          )
         ))}
       </div>
       {/* Preserva a legenda histórica de rotas que ainda não usam as janelas da Evolução 06. */}
@@ -348,21 +397,18 @@ function isInactive(event: AnnualCalendarEvent) {
 
 function umbandaTone(event: AnnualCalendarEvent): CalendarTone {
   const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
-  // Inicio e retorno dos trabalhos de Cavalinhos/Cambonos usam a MESMA cor,
-  // mesmo quando o titulo do retorno menciona "ferias".
-  if (text.includes("cavalinh") && text.includes("cambon")) {
-    return { background: "#E7B16F", border: "#C89555", text: "#573718" };
-  }
-  // Ferias e mutiroes tem cores proprias; palavras do tipo de atividade
-  // nao devem substituir a categoria especial.
+  // 28/01 e 29/07 são divididos em duas metades no desenho do dia.
+  // A cor simples de fallback para eventos conjuntos usa o Grupo 1.
+  if (mentionsBothGroups(event)) return UMBANDA_TONES.group1;
   if (text.includes("ferias") || text.includes("recesso")) return { background: "#F7E2A8", border: "#D9B85F", text: "#594410" };
-  if (text.includes("mutirao") || text.includes("limpeza")) return { background: "#BCCBD9", border: "#7A9BAE", text: "#263547" };
-  if (text.includes("grupo 1") || text.includes("grupo-1")) return { background: "#649C70", border: "#377146", text: "#FFFFFF" };
-  if (text.includes("grupo 2") || text.includes("grupo-2")) return { background: "#348EC0", border: "#226D98", text: "#FFFFFF" };
-  if (text.includes("segunda")) return { background: "#E3A2A6", border: "#D27670", text: "#54222E" };
-  if (text.includes("terca")) return { background: "#ABD0EC", border: "#5D9FC6", text: "#12384B" };
-  if (text.includes("tratamento") || text.includes("quarta")) return { background: "#C6E3BE", border: "#78AF78", text: "#274B2C" };
-  return { background: "#E7B16F", border: "#D8B956", text: "#573718" };
+  if (text.includes("mutirao") || text.includes("limpeza")) return UMBANDA_TONES.workParties;
+  if (text.includes("reuniao") || text.includes("reunioes")) return UMBANDA_TONES.meetings;
+  if (text.includes("grupo 1") || text.includes("grupo-1")) return UMBANDA_TONES.group1;
+  if (text.includes("grupo 2") || text.includes("grupo-2")) return UMBANDA_TONES.group2;
+  if (text.includes("segunda")) return UMBANDA_TONES.monday;
+  if (text.includes("terca")) return UMBANDA_TONES.tuesday;
+  if (text.includes("tratamento") || text.includes("quarta")) return UMBANDA_TONES.spiritual;
+  return UMBANDA_TONES.meetings;
 }
 
 function socialTone(event: AnnualCalendarEvent): CalendarTone {
@@ -467,6 +513,7 @@ function MiniMonth({
   allowEmptyDaySelection = false,
   onlyEventDays = false,
   expanded = false,
+  showJointGroupDays = false,
 }: {
   events: AnnualCalendarEvent[];
   year: number;
@@ -478,6 +525,7 @@ function MiniMonth({
   allowEmptyDaySelection?: boolean;
   onlyEventDays?: boolean;
   expanded?: boolean;
+  showJointGroupDays?: boolean;
 }) {
   const days = useMemo(() => buildMonthDays(events, year, month), [events, month, year]);
   const isEvents = variant === "events";
@@ -535,7 +583,8 @@ function MiniMonth({
           }
           const firstEvent = prioritizedDayEvents(day.events)[0];
           const firstTone = firstEvent ? toneFor(firstEvent) : null;
-          const background = dayBackground(day.events, toneFor);
+          const jointGroups = showJointGroupDays && isJointGroupDate(day.isoDate, day.events);
+          const background = jointGroups ? jointGroupGradient : dayBackground(day.events, toneFor);
           const clickable = Boolean(onSelectDay) && (day.events.length > 0 || allowEmptyDaySelection);
           return (
             <button
@@ -544,12 +593,15 @@ function MiniMonth({
               disabled={!clickable}
               onClick={() => onSelectDay?.(day.isoDate, day.events)}
               title={day.events.length ? day.events.map((event) => event.title).join(" • ") : undefined}
+              aria-label={jointGroups ? `${day.dayNumber}: Filhos da Corrente, Grupos 1 e 2` : undefined}
+              data-joint-groups={jointGroups ? "true" : undefined}
               className={`relative flex min-w-0 items-center justify-center overflow-hidden rounded-[2px] font-bold ${clickable ? "cursor-pointer" : "cursor-default"}`}
               style={{
                 ...dayStyle,
                 background,
-                color: firstTone?.text ?? "#26352D",
-                border: firstTone ? `1px solid ${firstTone.border}` : "1px solid transparent",
+                color: jointGroups ? UMBANDA_TONES.group1.text : (firstTone?.text ?? "#26352D"),
+                border: jointGroups ? `1px solid ${UMBANDA_TONES.group1.border}` :
+                  (firstTone ? `1px solid ${firstTone.border}` : "1px solid transparent"),
               }}
             >
               <span className="block min-w-0">{day.dayNumber}</span>
@@ -573,6 +625,7 @@ function AnnualGrid({
   minDate,
   allowEmptyDaySelection = false,
   onlyEventDays = false,
+  showJointGroupDays = false,
 }: {
   events: AnnualCalendarEvent[];
   year: number;
@@ -583,6 +636,7 @@ function AnnualGrid({
   minDate?: string;
   allowEmptyDaySelection?: boolean;
   onlyEventDays?: boolean;
+  showJointGroupDays?: boolean;
 }) {
   const months = visibleMonths ?? Array.from({ length: 12 }, (_, month) => month);
   return (
@@ -600,6 +654,7 @@ function AnnualGrid({
           allowEmptyDaySelection={allowEmptyDaySelection}
           onlyEventDays={onlyEventDays}
           expanded={months.length === 1}
+          showJointGroupDays={showJointGroupDays}
         />
       ))}
     </div>
@@ -623,7 +678,7 @@ function TucxaCalendar({ events, year, onSelectDay, display = "annual", month = 
       <CalendarDisplayToolbar year={year} onChangeDisplay={onChangeDisplay} />
       {display === "monthly" && <p className="mb-2 text-center text-sm font-black text-[#123D2C]">{MONTHS_PT[month]} de {year}</p>}
       <AnnualGrid events={events} year={year} toneFor={umbandaTone} variant="umbanda" onSelectDay={onSelectDay}
-        visibleMonths={display === "monthly" ? [month] : undefined} />
+        visibleMonths={display === "monthly" ? [month] : undefined} showJointGroupDays />
       <ActivityLegend mode="tucxa" events={events} year={year} month={display === "monthly" ? month : undefined} onOpenDetails={onShowDetails} />
     </section>
   );
