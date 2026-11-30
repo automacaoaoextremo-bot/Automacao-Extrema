@@ -16,8 +16,13 @@ export function tucxaAppointmentCommunicationStatus(item: Pick<ReceptionSummaryA
     ? "confirmado" : "solicitado";
 }
 
-export function tucxaConsulenteNameWithStatus(item: Pick<ReceptionSummaryAppointment, "consulente_name" | "status" | "confirmation_status">): string {
-  return `${item.consulente_name || "Consulente não informado"} (${tucxaAppointmentCommunicationStatus(item)})`;
+export function tucxaConsulenteNameWithStatus(item: Pick<ReceptionSummaryAppointment, "consulente_name" | "status" | "confirmation_status" | "metadata">): string {
+  // AG35: mesmo indicador ativo usado na triagem; nao inferir pelo nome da Entidade.
+  const metadata = item.metadata;
+  const firstTime = metadata !== null && typeof metadata === "object" && !Array.isArray(metadata)
+    && (metadata as Record<string, unknown>).firstTimeIndicatorActive === true;
+  const suffix = firstTime ? " — *PRIMEIRA VEZ*" : "";
+  return `${item.consulente_name || "Consulente não informado"} (${tucxaAppointmentCommunicationStatus(item)})${suffix}`;
 }
 
 /** Totais idênticos para prévia e disparo; vagas vêm da disponibilidade da escala. */
