@@ -1,3 +1,4 @@
+import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
@@ -363,6 +364,7 @@ export async function GET(request: Request) {
             _previousEntityName: previousEntityName,
             _entityChangeReason: changeReason,
             _cancellationReason: cancellationReason,
+            _excessAuthorizationLabel: tucxaExcessAuthorizationLabel(item.metadata),
             _firstTimeIndicatorActive: (item.metadata as Record<string, unknown> | null)?.firstTimeIndicatorActive === true ? "1" : "0",
             _servicePriority: Number(item.priority_order ?? 0) || 0,
             Data: dateLabel(item.appointment_date),
@@ -381,6 +383,7 @@ export async function GET(request: Request) {
             Data: dateLabel(item.appointment_date),
             Entidade: entity,
             Consulente: firstTwoPersonNames(consulenteName),
+            "Autorização excedente": tucxaExcessAuthorizationLabel(item.metadata),
             "Contato responsável": text(item.notification_contact_name),
             "WhatsApp do contato responsável": phoneLabel(item.notification_contact_whatsapp || item.whatsapp),
             "Parentesco / vínculo": text(item.notification_contact_relationship),
@@ -390,6 +393,7 @@ export async function GET(request: Request) {
           Data: dateLabel(item.appointment_date),
           Horário: text(item.appointment_time),
           Consulente: firstTwoPersonNames(consulenteName),
+          "Autorização excedente": tucxaExcessAuthorizationLabel(item.metadata),
           Entidade: entity,
           WhatsApp: phoneLabel(item.whatsapp),
           Status: text(item.status),
@@ -447,6 +451,7 @@ export async function GET(request: Request) {
               _previousEntityName: "",
               _entityChangeReason: "",
               _cancellationReason: "",
+              _excessAuthorizationLabel: "",
               _firstTimeIndicatorActive: "0",
               _servicePriority: 0,
               Data: dateLabel(date),

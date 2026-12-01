@@ -96,6 +96,19 @@ export function activeFunctionIdsForProfile(profileValue: AppointmentProfile, ro
     .map((role) => role.id);
 }
 
+/** AG36B: only explicitly approved, active functions; no support/subfunction aliases. */
+export function approvedPilotExcessRole(profileValue: AppointmentProfile, roles: AppointmentRole[]): "recepcao" | "coordenacao" | null {
+  const profile = asRecord(profileValue);
+  const approved = new Set([
+    ...asList(profile.functionSlugs),
+    ...(Array.isArray(profile.selectedFunctions) ? profile.selectedFunctions.map((item) => asText(asRecord(item).slug)) : []),
+  ]);
+  for (const slug of ["recepcao", "coordenacao"] as const) {
+    if (approved.has(slug) && roles.some((role) => role.active === true && role.slug === slug)) return slug;
+  }
+  return null;
+}
+
 export function resolveAppointmentCapabilities(input: {
   profile: AppointmentProfile;
   roles?: AppointmentRole[];
@@ -109,7 +122,7 @@ export function resolveAppointmentCapabilities(input: {
   const canCavalinho = profileHasCavalinho(input.profile);
   const authorizedIds = new Set([...(input.wednesdayAuthorizedFunctionIds ?? []), ...receptionRoleIds]);
   const canBookWednesday = canReception || activeFunctionIds.some((id) => authorizedIds.has(id));
-  const consultationScope = canReception ? "manage" : canCambono ? "read_all" : canCavalinho ? "linked_entities" : "none";
+  const consultationScope = (canReception || approvedPilotExcessRole(input.profile, roles) === "coordenacao") ? "manage" : canCambono ? "read_all" : canCavalinho ? "linked_entities" : "none";
   return {
     canReception,
     canCambono,
