@@ -203,7 +203,7 @@ function printableEntityCard(entity: string, items: Row[]) {
             const firstTimeBadge = String(item._firstTimeIndicatorActive ?? "0") === "1"
               ? `<span class="status-badge status-first-time">Primeira vez</span>`
               : "";
-            return `<tr class="${String(item.Status ?? "").toLowerCase() === "cancelado" ? "cancelled-row" : ""}"><td class="order">&nbsp;</td><td><div class="consulente-name">${escapeHtml(firstTwoPersonNames(item.Consulente))}${item._dualAttendanceLabel ? ` <span class="dual-label">(${escapeHtml(String(item._dualAttendanceLabel))})</span>` : ""}</div>${status ? `<span class="status-badge ${status.printClass}">${escapeHtml(status.label)}</span>` : ""}${firstTimeBadge}${priorityBadge}${note ? `<div class="row-note">${escapeHtml(note)}</div>` : ""}</td></tr>`;
+            return `<tr class="${String(item.Status ?? "").toLowerCase() === "cancelado" ? "cancelled-row" : ""}"><td class="order">&nbsp;</td><td><div class="consulente-name">${escapeHtml(firstTwoPersonNames(item.Consulente))}${item._dualAttendanceLabel ? ` <span class="dual-label">(${escapeHtml(String(item._dualAttendanceLabel))})</span>` : ""}</div>${status ? `<span class="status-badge ${status.printClass}">${escapeHtml(status.label)}</span>` : ""}${firstTimeBadge}${item._excessAuthorizationLabel ? `<span class="status-badge">${escapeHtml(String(item._excessAuthorizationLabel))}</span>` : ""}${priorityBadge}${note ? `<div class="row-note">${escapeHtml(note)}</div>` : ""}</td></tr>`;
           }).join("")}
           ${Array.from({ length: blankSlots }).map(() => `<tr class="available-slot"><td class="order">&nbsp;</td><td>&nbsp;</td></tr>`).join("")}
         </tbody>
@@ -515,6 +515,7 @@ export function TucxaPilotReports() {
                                       Primeira vez
                                     </span>
                                   )}
+                                  {item._excessAuthorizationLabel && <span className="ml-1 mt-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{String(item._excessAuthorizationLabel)}</span>}
                                   {Number(item._servicePriority ?? 0) > 0 && <span className="ml-1 mt-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">Prioridade {Number(item._servicePriority)}</span>}
                                   {note && <p className="mt-1 text-[10px] font-semibold text-slate-600">{note}</p>}
                                 </div>

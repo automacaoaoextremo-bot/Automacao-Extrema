@@ -1,6 +1,7 @@
+import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { createHash, randomBytes } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { resolveAppointmentCapabilities } from "@/lib/organizacao-em-harmonia/appointment-permissions";
+import { approvedPilotExcessRole, resolveAppointmentCapabilities } from "@/lib/organizacao-em-harmonia/appointment-permissions";
 import { isTucxaCalendarDateOpen, loadTucxaCalendarEvents, tucxaCalendarPermitsDate } from "@/lib/organizacao-em-harmonia/tucxa-pilot-calendar";
 
 const SAO_PAULO_TIME_ZONE = "America/Sao_Paulo";
@@ -84,6 +85,7 @@ type PilotReceptionContext = {
   personId: string;
   fullName: string;
   canManage: boolean;
+  excessRole: "recepcao" | "coordenacao" | null;
 };
 
 type PilotConsulenteContext = {
@@ -806,6 +808,7 @@ export async function currentPilotReception(request: Request): Promise<PilotRece
       .eq("person_id", person.id)
       .eq("active", true)
       .order("updated_at", { ascending: false })
+      .order("id", { ascending: false })
       .limit(1)
       .maybeSingle(),
     supabaseAdmin
@@ -829,6 +832,7 @@ export async function currentPilotReception(request: Request): Promise<PilotRece
     personId: person.id as string,
     fullName: asText(person.full_name) || "Recepção",
     canManage,
+    excessRole: approvedPilotExcessRole(asRecord(membership.agenda_viva_profile), roles ?? []),
   };
 }
 
@@ -1246,6 +1250,7 @@ export async function loadPilotAppointments(organizationId: string, startDate: s
       order: Number(metadata.order ?? 0) || null,
       isFirstTimeAppointment: firstTime.isFirstTimeAppointment,
       firstTimeIndicatorActive: firstTime.indicatorActive,
+      excessAuthorizationLabel: tucxaExcessAuthorizationLabel(metadata),
       priorityFirstService: Number(item.priority_order ?? 0) > 0,
       servicePriority: Number(item.priority_order ?? 0) || null,
       firstTimeOriginalEntityId: firstTime.originalEntityId,

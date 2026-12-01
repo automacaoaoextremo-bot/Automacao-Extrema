@@ -79,6 +79,7 @@ type Appointment = {
   entityChangedAt: string;
   isFirstTimeAppointment: boolean;
   firstTimeIndicatorActive: boolean;
+  excessAuthorizationLabel?: string;
   priorityFirstService: boolean;
   servicePriority: number | null;
   firstTimeOriginalEntityId: string;
@@ -156,7 +157,7 @@ type Settings = {
 };
 type ReceptionPreferences = { receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
 type Payload = {
-  profile: { fullName: string; canManage: boolean };
+  profile: { fullName: string; canManage: boolean; excessRole?: "recepcao" | "coordenacao" | null };
   settings: Settings;
   dates: DateOption[];
   selectedDate: string;
@@ -719,7 +720,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
     return () => { document.body.style.overflow = previous; };
   }, [modal]);
 
-  const usableEntities = useMemo(() => (payload?.entities ?? []).filter((item) => item.isAvailable && item.available > 0), [payload?.entities]);
+  const canAuthorizeExcess = Boolean(payload?.profile.excessRole);
+  const usableEntities = useMemo(() => (payload?.entities ?? []).filter((item) => item.isAvailable && (item.available > 0 || canAuthorizeExcess)), [payload?.entities, canAuthorizeExcess]);
   const selectedRelatedForBooking = useMemo(
     () => foundPerson?.relatedConsulentes?.find((item) => relatedConsulenteKey(item) === selectedRelatedKey) ?? null,
     [foundPerson?.relatedConsulentes, selectedRelatedKey],
@@ -780,7 +782,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const entityCalendarMonths = useMemo(() => {
     const groups = new Map<string, EntityAvailableDate[]>();
     for (const item of entityCalendar?.dates ?? []) {
-      if (!item.date || item.available < 1) continue;
+      if (!item.date || (item.available < 1 && !canAuthorizeExcess)) continue;
       const monthKey = item.date.slice(0, 7);
       const current = groups.get(monthKey) ?? [];
       current.push(item);
@@ -793,7 +795,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
         label: monthYearLabel(`${month}-01`),
         dates: [...dates].sort((left, right) => left.date.localeCompare(right.date)),
       }));
-  }, [entityCalendar?.dates]);
+  }, [entityCalendar?.dates, canAuthorizeExcess]);
   const effectiveSummaryDate = summaryDate || payload?.selectedDate || todaySaoPaulo();
   const displayedSummary = summaryOverride ?? payload?.summary ?? {
     mode: "date" as const,
@@ -1089,14 +1091,28 @@ export default function AgendamentoPilotoRecepcaoPage() {
   async function postPilot(body: Record<string, unknown>) {
     const token = await authToken();
     if (!token) throw new Error("Sessão expirada. Entre novamente.");
-    const response = await fetch(API_PATH, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify(body),
-    });
-    const data = (await response.json().catch(() => ({}))) as Record<string, unknown> & { error?: string; requestId?: string };
-    if (!response.ok) throw new Error(`${data.error || "Não foi possível concluir a ação."}${data.requestId ? ` Código: ${data.requestId}` : ""}`);
-    return data;
+    let requestBody = { ...body };
+    // Retry ONLY on an explicit transactional confirmation response, never on an unknown failure.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const response = await fetch(API_PATH, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(requestBody),
+      });
+      const data = (await response.json().catch(() => ({}))) as Record<string, unknown> & { error?: string; requestId?: string };
+      if (response.ok) return data;
+      const confirmation = data.excessConfirmation as { required?: number; capacity?: number; booked?: number; moving?: number; date?: string; role?: string; entityId?: string; appointmentIds?: string[]; challenge?: string } | undefined;
+      if (response.status === 409 && confirmation && Number.isSafeInteger(confirmation.required) && Number(confirmation.required) > 0 && typeof confirmation.challenge === "string" && attempt < 2) {
+        const destination = payload?.entityCatalog.find((item) => item.id === confirmation.entityId)?.name || "Entidade selecionada";
+        const role = confirmation.role === "coordenacao" ? "Coordenação" : "Recepção";
+        const accepted = window.confirm(`ATENDIMENTO ACIMA DO LIMITE\n\n${destination} — ${formatDateInputPtBr(confirmation.date || "")}\nLimite previsto: ${confirmation.capacity}\nOcupação atual: ${confirmation.booked}\nApós a operação: ${Number(confirmation.booked) + Number(confirmation.moving)}\nNovos excedentes: ${confirmation.required}\n\nAutorizar como ${role}? A capacidade normal não será alterada; a autorização ficará registrada.`);
+        if (!accepted) throw new Error("Autorização excepcional cancelada. Nenhum agendamento foi concluído.");
+        requestBody = { ...body, maxConfirmedExcess: confirmation.required, excessAppointmentIds: confirmation.appointmentIds || [], excessChallenge: confirmation.challenge };
+        continue;
+      }
+      throw new Error(`${data.error || "Não foi possível concluir a ação."}${data.requestId ? ` Código: ${data.requestId}` : ""}`);
+    }
+    throw new Error("A ocupação mudou. Atualize a tela e tente novamente.");
   }
 
   async function postLegacy(body: Record<string, unknown>) {
@@ -1263,7 +1279,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   // Ajuste 09: o botao da Triagem reutiliza o formulario existente, com
   // a Entidade e a data travadas. A API valida novamente capacidade e escala.
   function openBookingFromTriage(entity: Entity) {
-    if (!payload || !entity.isAvailable || entity.available <= 0 || triageFinalized) return;
+    if (!payload || !entity.isAvailable || (entity.available <= 0 && !canAuthorizeExcess) || triageFinalized) return;
     const selectedDate = payload.selectedDate;
     resetBookingForm();
     setBookingResult(null);
@@ -1562,7 +1578,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           item && typeof item === "object" &&
           typeof (item as EntityAvailableDate).date === "string" &&
           typeof (item as EntityAvailableDate).available === "number" &&
-          (item as EntityAvailableDate).available > 0 &&
+          ((item as EntityAvailableDate).available > 0 || canAuthorizeExcess) &&
           (item as EntityAvailableDate).date >= todaySaoPaulo(),
         ))
         .sort((left, right) => left.date.localeCompare(right.date));
@@ -1571,7 +1587,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       const chosen = dates[0];
       const loaded = await load(chosen.date);
       const actualEntity = loaded?.entities.find((entity) => entity.id === value);
-      if (loaded?.selectedDate !== chosen.date || !actualEntity?.isAvailable || actualEntity.available < 1) {
+      if (loaded?.selectedDate !== chosen.date || !actualEntity?.isAvailable || (actualEntity.available < 1 && !canAuthorizeExcess)) {
         throw new Error("A disponibilidade mudou. Escolha novamente a Entidade e a data.");
       }
       setBookingEntityDateLabel(chosen.label || shortDate(chosen.date));
@@ -1598,7 +1614,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
     try {
       const loaded = await load(date);
       const actualEntity = loaded?.entities.find((entity) => entity.id === selectedEntityId);
-      if (loaded?.selectedDate !== date || !actualEntity?.isAvailable || actualEntity.available < 1) {
+      if (loaded?.selectedDate !== date || !actualEntity?.isAvailable || (actualEntity.available < 1 && !canAuthorizeExcess)) {
         throw new Error("A Entidade não está mais disponível nesta data. Escolha uma data com vaga.");
       }
       setBookingEntityDateLabel(chosen.label || shortDate(date));
@@ -2772,7 +2788,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         aria-label="Escolher data do agendamento para a Entidade"
                       >
                         <option value="" disabled>Escolha uma data disponível</option>
-                        {groupedDateOptions(bookingEntityDates.map((item) => ({ date: item.date, label: `${item.label || formatDateInputPtBr(item.date)} · ${item.available} vaga(s)` })))}
+                        {groupedDateOptions(bookingEntityDates.map((item) => ({ date: item.date, label: `${item.label || formatDateInputPtBr(item.date)} · ${item.available > 0 ? `${item.available} vaga(s)` : "Lotada — autorização necessária"}` })))}
                       </select>
                     </label>
                   )}
@@ -2889,7 +2905,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         className="rounded-xl border border-[#123D2C]/15 bg-white p-3 font-semibold disabled:bg-slate-100 disabled:text-slate-500"
                       >
                         <option value="">Escolha uma Entidade</option>
-                        {usableEntities.map((entity) => <option key={entity.id} value={entity.id}>{entity.name} · {entity.available} vaga(s)</option>)}
+                        {usableEntities.map((entity) => <option key={entity.id} value={entity.id}>{entity.name} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
                       </select>
                       {contactMode !== "alternate" && foundPerson.defaultEntityId && foundPerson.allowDifferentEntity === false && (
                         <span className="text-xs font-semibold text-slate-500">Entidade definida pelo cadastro deste Consulente.</span>
@@ -3023,12 +3039,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <section key={`triagem-caderno-amplo-${key}`} className="min-w-0 self-start overflow-hidden rounded-xl border border-[#123D2C]/25 bg-white">
                         <div className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 ${entity?.isAvailable === false ? "bg-red-50 text-red-800" : "bg-[#E9F2E7] text-[#123D2C]"}`}>
                           <h3 className="min-w-0 text-xs font-black uppercase">{entityHeading(entityName)}</h3>
-                          {entity?.isAvailable && entity.available > 0 && (
+                          {entity?.isAvailable && (entity.available > 0 || canAuthorizeExcess) && (
                             <button type="button" disabled={saving || triageFinalized}
                               onClick={() => openBookingFromTriage(entity)}
                               aria-label={`Agendar para ${entityName} em ${shortDate(payload.selectedDate)}`}
                               className="rounded-lg bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">
-                              Agendar · {entity.available} vaga(s)
+                              {entity.available > 0 ? `Agendar · ${entity.available} vaga(s)` : "Agendar excedente"}
                             </button>
                           )}
                         </div>
@@ -3041,7 +3057,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                                 <span className={`rounded-full px-2 py-0.5 text-[9px] font-black ring-1 ${statusClasses(appointment)}`}>{statusLabel(appointment)}</span>
                               </div>
                               <div className="flex flex-wrap items-center gap-1">
-                                <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />
+                                <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                                 {(appointment.servicePriority ?? 0) > 0 && <span className="rounded bg-amber-100 px-1 text-[9px] font-black text-amber-900">Prioridade {appointment.servicePriority}</span>}
                               </div>
                               {appointment.status !== "cancelado" && (
@@ -3096,12 +3112,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
                           <>
                             <div className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 ${entity?.isAvailable === false ? "bg-red-50 text-red-800" : "bg-[#E9F2E7] text-[#123D2C]"}`}>
                               <h3 className="text-sm font-black uppercase">{entityHeading(entityName)}</h3>
-                              {entity?.isAvailable && entity.available > 0 && (
+                              {entity?.isAvailable && (entity.available > 0 || canAuthorizeExcess) && (
                                 <button type="button" disabled={saving || triageFinalized}
                                   onClick={() => openBookingFromTriage(entity)}
                                   aria-label={`Agendar para ${entityName} em ${shortDate(payload.selectedDate)}`}
                                   className="rounded-lg bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">
-                                  Agendar · {entity.available} vaga(s)
+                                  {entity.available > 0 ? `Agendar · ${entity.available} vaga(s)` : "Agendar excedente"}
                                 </button>
                               )}
                             </div>
@@ -3123,7 +3139,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                               {(appointment.status === "cancelado" || appointment.arrivalStatus === "arrived" || appointment.arrivalStatus === "absent") && (
                                 <span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[9px] font-black ring-1 ${statusClasses(appointment)}`}>{statusLabel(appointment)}</span>
                               )}
-                              <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />
+                              <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                         {(appointment.servicePriority ?? 0) > 0 && <span className="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-900">PRIORIDADE {appointment.servicePriority}</span>}
                               {appointment.status === "cancelado" && <p className="mt-1 text-[10px] font-semibold text-red-700">Vaga liberada{appointment.cancellationReason ? ` · ${cancellationDisplayReason(appointment.cancellationReason)}` : ""}</p>}
                               {appointment.previousEntityName && <p className="mt-1 text-[10px] font-semibold text-blue-800">Realocado de: {appointment.previousEntityName}{appointment.entityChangeReason ? ` · ${appointment.entityChangeReason}` : ""}</p>}
@@ -3186,7 +3202,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                                 <button type="button" disabled={saving || triageFinalized} onClick={() => void markArrival(appointment.id, "arrived")} className="shrink-0 rounded-lg bg-emerald-700 px-2 py-1 text-[10px] font-black text-white disabled:opacity-50" aria-label={`Registrar chegada de ${appointment.consulenteName}`}>Chegou</button>
                               )}
                             </div>
-                            <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />
+                            <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                         {(appointment.servicePriority ?? 0) > 0 && <span className="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-900">PRIORIDADE {appointment.servicePriority}</span>}
                           </div>
                         </div>
@@ -3239,7 +3255,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                                 <button type="button" disabled={saving || triageFinalized} onClick={() => void markArrival(appointment.id, "arrived")} className="shrink-0 rounded-lg bg-emerald-700 px-2 py-1 text-[10px] font-black text-white disabled:opacity-50" aria-label={`Registrar chegada de ${appointment.consulenteName}`}>Chegou</button>
                               )}
                             </div>
-                            <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />
+                            <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                         {(appointment.servicePriority ?? 0) > 0 && <span className="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-900">PRIORIDADE {appointment.servicePriority}</span>}
                           </div>
                         </div>
@@ -3396,7 +3412,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                                 <p className="text-[11px] font-semibold text-slate-600">
                                   {(appointment.servicePriority ?? 0) > 0 ? `Prioridade ${appointment.servicePriority}` : `Chegada ${appointment.arrivalOrder ?? "-"}`}
                                 </p>
-                                <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />
+                                <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                               </div>
                               <button
                                 type="button"
@@ -3426,7 +3442,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <div className="min-w-0 flex-1">
                         <h4 className="font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}</h4>
                         <p className="mt-1 text-sm font-semibold text-slate-600">{appointment.servicePriority ? `Prioridade ${appointment.servicePriority}` : `Chegada ${appointment.arrivalOrder ?? "-"}`}</p>
-                        <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />
+                        <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                       </div>
                       <button
                         type="button"
@@ -3448,7 +3464,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     <p className="mt-1 text-sm font-semibold text-slate-600">
                       {appointment.entityName} · {appointment.servicePriority ? `Prioridade ${appointment.servicePriority}` : `chegada ${appointment.arrivalOrder ?? "-"}`}
                     </p>
-                    <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />
+                    <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                   </div>
                   <button
                     type="button"
@@ -3511,7 +3527,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 </label>
                 <label className="mt-3 grid gap-1 text-sm font-black text-[#123D2C]">Nova data
                   <select value={rescheduleRequest.selectedDate} disabled={saving} onChange={(event) => setRescheduleRequest((current) => current ? { ...current, selectedDate: event.target.value } : current)} className="min-w-0 rounded-xl border border-[#123D2C]/15 bg-white p-3 text-sm">
-                    {(rescheduleRequest.options.find((item) => item.entityId === rescheduleRequest.selectedEntityId)?.dates ?? []).map((item) => <option key={item.date} value={item.date}>{item.label} · {item.available} vaga(s)</option>)}
+                    {(rescheduleRequest.options.find((item) => item.entityId === rescheduleRequest.selectedEntityId)?.dates ?? []).map((item) => <option key={item.date} value={item.date}>{item.label} · {item.available > 0 ? `${item.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
                   </select>
                 </label>
                 <button type="button" disabled={saving || !rescheduleRequest.selectedDate} onClick={() => void saveReschedule()} className="mt-4 w-full rounded-xl bg-[#123D2C] px-4 py-3 text-sm font-black text-white disabled:opacity-50">{saving ? "Salvando..." : "Confirmar reagendamento"}</button>
@@ -4120,7 +4136,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 <span className="break-words">{person?.fullName} — Entidade</span>
                 <select value={linkedBookingEntities[id] || ""} onChange={(e) => setLinkedBookingEntities((v) => ({ ...v, [id]: e.target.value }))} className="block w-full min-w-0 max-w-full truncate rounded-xl border p-3">
                   <option value="">Escolha uma Entidade</option>
-                  {usableEntities.map((entity) => <option key={entity.id} value={entity.id}>{entity.name} · {entity.available} vaga(s)</option>)}
+                  {usableEntities.map((entity) => <option key={entity.id} value={entity.id}>{entity.name} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
                 </select>
               </label>;
             })}
@@ -4291,7 +4307,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                           className="rounded-xl bg-white px-3 py-3 text-left ring-1 ring-[#123D2C]/15 transition hover:-translate-y-0.5 hover:shadow"
                         >
                           <span className="block text-sm font-black text-[#123D2C]">{shortDate(item.date)}</span>
-                          <span className="mt-1 block text-[11px] font-bold text-[#2F6B43]">{item.available} vaga(s) disponível(is)</span>
+                          <span className="mt-1 block text-[11px] font-bold text-[#2F6B43]">{item.available > 0 ? `${item.available} vaga(s) disponível(is)` : "Lotada — autorização necessária"}</span>
                         </button>
                       ))}
                     </div>
@@ -4559,24 +4575,24 @@ function EntityChangePopup({
             >
               <option value="">{loading ? "Consultando vagas e permissões..." : "Selecione..."}</option>
               {entities.filter((entity) => entity.id !== request.currentEntityId).map((entity) => (
-                <option key={entity.id} value={entity.id}>{entity.name} · {entity.available} vaga(s)</option>
+                <option key={entity.id} value={entity.id}>{entity.name} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>
               ))}
             </select>
           </label>
 
           {loadError && <p className="rounded-xl bg-red-50 p-3 text-xs font-semibold text-red-900" role="alert">Falha ao consultar destinos: {loadError}</p>}
           {noDestinationsMessage && <p className="rounded-xl bg-amber-50 p-3 text-xs font-semibold text-amber-950" role="status">{noDestinationsMessage}</p>}
-          {options && <p className="text-xs font-semibold text-slate-600">Disponibilidade conferida no servidor para {formatDateInputPtBr(options.appointmentDate)}. {options.entities.length} destino(s) com vagas.</p>}
+          {options && <p className="text-xs font-semibold text-slate-600">Disponibilidade conferida no servidor para {formatDateInputPtBr(options.appointmentDate)}. {options.entities.length} destino(s) elegíveis.</p>}
           {request.firstTimeCount > 0 && (
             <p className="rounded-xl bg-[#E9F2E7] p-3 text-xs font-semibold text-[#123D2C]">
               {request.firstTimeCount} atendimento(s) com histórico de Primeira Vez. Somente Entidades autorizadas no cadastro estão disponíveis como destino.
             </p>
           )}
 
-          {target && request.mode === "bulk" && target.available < request.appointmentIds.length && (
+          {target && target.available < request.appointmentIds.length && (
             <p className="rounded-xl bg-amber-50 p-3 text-sm font-bold text-amber-900">
               Atenção: {request.appointmentIds.length} agendamentos serão movidos, mas {target.name} mostra {target.available} vaga(s).
-              O servidor fará uma nova validação antes de alterar qualquer agendamento.
+              O servidor exigirá confirmação excepcional antes de alterar qualquer agendamento.
             </p>
           )}
 

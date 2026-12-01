@@ -128,7 +128,7 @@ export default function AtendimentoEmHarmoniaPage() {
         });
         const payload = (await response.json().catch(() => ({}))) as ProfileResponse;
         if (active && response.ok) {
-          setCanReception(payload.canReception === true);
+          setCanReception(payload.canReception === true || payload.consultationScope === "manage");
           setCanCambono(payload.canCambono === true);
           setCanCavalinho(payload.canCavalinho === true);
           setFunctionTokens(profileFunctionTokens(payload));

@@ -1,3 +1,4 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
@@ -44,6 +45,49 @@ function asText(value: unknown) {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+type ExcessActor = { organizationId: string; personId: string; excessRole: "recepcao" | "coordenacao" | null };
+
+// Challenge issued only after the database rejects an unconfirmed excess. The secret stays server-side.
+function ag36bChallengeSignature(actor: ExcessActor, body: Record<string, unknown>, maximum: number, appointmentIds: string[], expiresAt: number) {
+  const clean = { ...body };
+  delete clean.maxConfirmedExcess;
+  delete clean.excessAppointmentIds;
+  delete clean.excessChallenge;
+  const requestHash = createHash("sha256").update(JSON.stringify(clean)).digest("hex");
+  const scope = JSON.stringify(["tucxa-ag36b-v1", actor.organizationId, actor.personId, actor.excessRole, requestHash, maximum, [...appointmentIds].sort(), expiresAt]);
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!secret) throw new Error("AG36B signing key unavailable");
+  return createHmac("sha256", secret).update(scope).digest("hex");
+}
+
+function ag36bChallengeValid(actor: ExcessActor, body: Record<string, unknown>, maximum: number) {
+  const token = asText(body.excessChallenge);
+  const parts = token.split(".");
+  if (parts.length !== 2 || !/^\d{13}$/.test(parts[0]) || !/^[a-f0-9]{64}$/.test(parts[1])) return false;
+  const expiresAt = Number(parts[0]);
+  if (!Number.isSafeInteger(expiresAt) || expiresAt < Date.now() || expiresAt > Date.now() + 300000) return false;
+  const ids = Array.isArray(body.excessAppointmentIds) ? body.excessAppointmentIds.map(asText).filter(Boolean) : [];
+  const expected = ag36bChallengeSignature(actor, body, maximum, ids, expiresAt);
+  return timingSafeEqual(Buffer.from(parts[1], "hex"), Buffer.from(expected, "hex"));
+}
+
+function ag36bConfirmationResponse(error: unknown, code: string, actor: ExcessActor, body: Record<string, unknown>, appointmentIds: string[] = []) {
+  const info = asRecord(error);
+  if (asText(info.message).includes("AG36B_FORBIDDEN")) return NextResponse.json({ error: "A autorização de excedentes requer função ativa de Recepção ou Coordenação.", requestId: code }, { status: 403 });
+  if (asText(info.message).includes("AG36B_CONFIRMATION_ALREADY_USED")) return NextResponse.json({ error: "Esta confirmação já foi utilizada. Atualize a tela antes de tentar novamente.", requestId: code }, { status: 409 });
+  if (!asText(info.message).includes("AG36B_EXCESS_CONFIRMATION_REQUIRED")) return null;
+  try {
+    const detail = asRecord(JSON.parse(asText(info.details)));
+    const required = Number(detail.required), capacity = Number(detail.capacity), booked = Number(detail.booked), moving = Number(detail.moving);
+    if (![required, capacity, booked, moving].every(Number.isSafeInteger) || required < 1 || required > 1500 || capacity < 1 || booked < 0 || moving < 1) return null;
+    if (!actor.excessRole || detail.role !== actor.excessRole) return NextResponse.json({ error: "Sua função mudou. Atualize a sessão antes de autorizar.", requestId: code }, { status: 403 });
+    const expiresAt = Date.now() + 300000;
+    const challenge = `${expiresAt}.${ag36bChallengeSignature(actor, body, required, appointmentIds, expiresAt)}`;
+    return NextResponse.json({ error: "O limite de atendimentos será ultrapassado. Confirme a autorização excepcional.",
+      requestId: code, excessConfirmation: { required, capacity, booked, moving, entityId: asText(detail.entityId), date: asText(detail.date), role: asText(detail.role), appointmentIds, challenge } }, { status: 409 });
+  } catch { return null; }
 }
 
 function asBoolean(value: unknown, fallback = false) {
@@ -584,6 +628,7 @@ async function loadEntityAvailableDatesIndex(
   organizationId: string,
   daysAhead: number,
   confirmationCutoff: string,
+  includeFull = false,
 ) {
   const dates = await loadPilotDates(organizationId, daysAhead);
   const result = new Map<string, EntityAvailableDate[]>();
@@ -699,7 +744,7 @@ async function loadEntityAvailableDatesIndex(
       );
       const booked = bookedByEntityDate.get(`${schedule.entityId}:${date.date}`) ?? 0;
       const available = Math.max(capacity - booked, 0);
-      if (available < 1) continue;
+      if (available < 1 && !includeFull) continue;
 
       const current = result.get(schedule.entityId) ?? [];
       current.push({
@@ -889,7 +934,7 @@ export async function GET(request: Request) {
     const payload = await buildPayload(context.organizationId, context.personId, date);
     return NextResponse.json({
       ok: true,
-      profile: { fullName: context.fullName, canManage: context.canManage },
+      profile: { fullName: context.fullName, canManage: context.canManage, excessRole: context.excessRole },
       ...payload,
     });
   } catch (error) {
@@ -912,6 +957,16 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const action = asText(body.action);
     diagnosticAction = action;
+    const canAuthorizeExcess = context.excessRole !== null;
+    const requestedMaxExcess = body.maxConfirmedExcess === undefined ? 0 : body.maxConfirmedExcess;
+    if (typeof requestedMaxExcess !== "number" || !Number.isSafeInteger(requestedMaxExcess) || requestedMaxExcess < 0 || requestedMaxExcess > 1500) {
+      return NextResponse.json({ error: "Confirmação de excedente inválida.", requestId: code }, { status: 400 });
+    }
+    if (requestedMaxExcess > 0 && !canAuthorizeExcess) return NextResponse.json({ error: "Seu perfil não pode autorizar excedentes.", requestId: code }, { status: 403 });
+    if (requestedMaxExcess > 0 && !ag36bChallengeValid(context, body, requestedMaxExcess)) {
+      return NextResponse.json({ error: "Confirmação excepcional inválida ou expirada. Reabra a operação para confirmar novamente.", requestId: code }, { status: 409 });
+    }
+    const excessArgs = canAuthorizeExcess ? { p_max_excess: requestedMaxExcess, p_confirmation_nonce: requestedMaxExcess > 0 ? createHash("sha256").update(asText(body.excessChallenge)).digest("hex") : null } : {};
     const settings = await loadPilotSettings(context.organizationId);
 
     if (action === "set-service-priority") {
@@ -1224,6 +1279,7 @@ export async function POST(request: Request) {
         context.organizationId,
         settings.daysAhead,
         settings.confirmationCutoff,
+        canAuthorizeExcess,
       );
       const { data: entities, error: entityError } = await supabaseAdmin
         .from("oh_spiritual_entities")
@@ -1260,6 +1316,7 @@ export async function POST(request: Request) {
         context.organizationId,
         settings.daysAhead,
         settings.confirmationCutoff,
+        canAuthorizeExcess,
       );
       return NextResponse.json({
         ok: true,
@@ -1278,7 +1335,7 @@ export async function POST(request: Request) {
       for (const date of dates) {
         const dayEntities = await loadPilotDay(context.organizationId, date.date);
         const entity = dayEntities.find((item) => item.id === entityId);
-        if (!entity || !entity.isAvailable || entity.available < 1) continue;
+        if (!entity || !entity.isAvailable || (!canAuthorizeExcess && entity.available < 1)) continue;
         return NextResponse.json({
           ok: true,
           date: date.date,
@@ -1652,7 +1709,7 @@ export async function POST(request: Request) {
         const selectedIsPasse = /passe/i.test(asText(selectedEntity?.name));
         const defaultUnavailable = !requiredEntity || !requiredEntity.isAvailable || requiredEntity.available < 1;
 
-        if (defaultUnavailable && !selectedIsPasse) {
+        if (defaultUnavailable && !selectedIsPasse && !(canAuthorizeExcess && requiredEntity?.isAvailable && entityId === personBookingRule.defaultEntityId)) {
           return NextResponse.json(
             {
               error: `${asText(person.full_name) || "Este Consulente"} possui ${defaultEntityName} como Entidade padrão, mas ela não atende ou não possui vaga nesta data. Se houver vaga, a Recepção pode selecionar Passe.`,
@@ -1685,7 +1742,7 @@ export async function POST(request: Request) {
         const defaultUnavailable = !requiredEntity || !requiredEntity.isAvailable || requiredEntity.available < 1;
         const defaultEntityName = selectedRelatedOption.defaultEntityName || "a Entidade padrão cadastrada";
 
-        if (defaultUnavailable && !selectedIsPasse) {
+        if (defaultUnavailable && !selectedIsPasse && !(canAuthorizeExcess && requiredEntity?.isAvailable && entityId === selectedRelatedOption.defaultEntityId)) {
           return NextResponse.json(
             {
               error: `${selectedRelatedOption.fullName} possui ${defaultEntityName} como Entidade padrão, mas ela não atende ou não possui vaga nesta data. Se houver vaga, a Recepção pode selecionar Passe.`,
@@ -1709,7 +1766,7 @@ export async function POST(request: Request) {
       const entity = dayEntities.find((item) => item.id === entityId);
       if (!entity) return NextResponse.json({ error: "A Entidade escolhida não está prevista para esta data.", requestId: code }, { status: 409 });
       if (!entity.isAvailable) return NextResponse.json({ error: entity.suspendedReason || "Atendimento suspenso para esta Entidade.", requestId: code }, { status: 409 });
-      if (entity.available < 1) return NextResponse.json({ error: "Não há vagas disponíveis para esta Entidade nesta data.", requestId: code }, { status: 409 });
+      if (entity.available < 1 && !canAuthorizeExcess) return NextResponse.json({ error: "Não há vagas disponíveis para esta Entidade nesta data.", requestId: code }, { status: 409 });
 
       const firstTimeBooking = isPilotFirstTimeEntity(entity);
       if (firstTimeBooking && contactMode === "alternate" && !relatedPerson?.id) {
@@ -1764,7 +1821,8 @@ export async function POST(request: Request) {
         ? (relatedPerson.full_name || "Consulente") : (asText(person.full_name) || "Consulente");
       // Esta RPC e a unica fonte de verdade transacional para a regra AG31.
       bookingStep = "rpc-reserva";
-      const { data: reservationData, error: reservationError } = await supabaseAdmin.rpc("oh_tucxa_pilot_reserve_appointment", {
+      const { data: reservationData, error: reservationError } = await supabaseAdmin.rpc(canAuthorizeExcess ? "oh_tucxa_ag36b_reserve_appointment" : "oh_tucxa_pilot_reserve_appointment", {
+        ...excessArgs,
         p_organization_id: context.organizationId,
         // Quando a pessoa atendida já possui cadastro próprio e está vinculada
         // ao contato responsável, preservamos person_id. Para vínculos apenas
@@ -1782,7 +1840,11 @@ export async function POST(request: Request) {
         p_confirmation_expires_at: deadline,
         p_appointment_time: settings.appointmentTime,
       });
-      if (reservationError) throw reservationError;
+      if (reservationError) {
+        const confirmation = ag36bConfirmationResponse(reservationError, code, context, body);
+        if (confirmation) return confirmation;
+        throw reservationError;
+      }
       const reservation = (Array.isArray(reservationData) ? reservationData[0] : reservationData) as {
         appointment_id?: string;
         confirmed_order?: number;
@@ -2321,7 +2383,7 @@ export async function POST(request: Request) {
       }
       const { data: current, error: lookupError } = await supabaseAdmin
         .from("oh_consulente_appointments")
-        .select("id,person_id,entity_id,appointment_date,consulente_name,whatsapp,notification_contact_whatsapp,status,arrival_status,forwarded_at")
+        .select("id,person_id,entity_id,appointment_date,consulente_name,whatsapp,notification_contact_whatsapp,status,arrival_status,forwarded_at,metadata")
         .eq("organization_id", context.organizationId)
         .eq("id", appointmentId)
         .maybeSingle();
@@ -2338,23 +2400,26 @@ export async function POST(request: Request) {
       const otherEntityAllowed = Boolean(personId && preferences?.allowDifferentEntity === true
         && bookingRule?.mode !== "first_time_only");
       const availability = await loadEntityAvailableDatesIndex(
-        context.organizationId, settings.daysAhead, settings.confirmationCutoff,
+        context.organizationId, settings.daysAhead, settings.confirmationCutoff, canAuthorizeExcess,
       );
       const { data: catalog, error: catalogError } = await supabaseAdmin
         .from("oh_spiritual_entities")
-        .select("id,name,line,active,appointment_enabled")
+        .select("id,name,slug,line,active,appointment_enabled,pilot_accepts_first_time_transfers")
         .eq("organization_id", context.organizationId)
         .eq("active", true)
         .eq("appointment_enabled", true)
         .order("name");
       if (catalogError) throw catalogError;
+      const currentMetadata = asRecord(current.metadata);
+      const firstTimeSource = currentMetadata.firstTimeClassificationCorrected !== true &&
+        (currentMetadata.firstTimeAppointment === true || currentMetadata.firstTimeIndicatorActive === true || isPilotFirstTimeEntity((catalog ?? []).find((entity) => asText(entity.id) === asText(current.entity_id))));
       const availableOptions = (catalog ?? [])
-        .filter((entity) => otherEntityAllowed || asText(entity.id) === asText(current.entity_id))
+        .filter((entity) => asText(entity.id) === asText(current.entity_id) || (otherEntityAllowed && (!firstTimeSource || entity.pilot_accepts_first_time_transfers === true)))
         .map((entity) => ({
           entityId: asText(entity.id),
           name: asText(entity.name),
           line: asText(entity.line),
-          dates: (availability.get(asText(entity.id)) ?? []).filter((date) => date.available > 0 && new Date(confirmationDeadlineIso(date.date, settings.confirmationCutoff)).getTime() > Date.now())
+          dates: (availability.get(asText(entity.id)) ?? []).filter((date) => (date.available > 0 || canAuthorizeExcess) && new Date(confirmationDeadlineIso(date.date, settings.confirmationCutoff)).getTime() > Date.now())
             .map((date) => ({ date: date.date, label: date.label, available: date.available })),
         }))
         .filter((entity) => entity.dates.length > 0);
@@ -2381,7 +2446,8 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Confirme REAGENDAR para atualizar o agendamento.", requestId: code }, { status: 400 });
       }
       const token = createConfirmationToken();
-      const { data: changed, error: changeError } = await supabaseAdmin.rpc("oh_tucxa_pilot_reschedule_appointment", {
+      const { data: changed, error: changeError } = await supabaseAdmin.rpc(canAuthorizeExcess ? "oh_tucxa_ag36b_reschedule_appointment" : "oh_tucxa_pilot_reschedule_appointment", {
+        ...excessArgs,
         p_organization_id: context.organizationId,
         p_appointment_id: appointmentId,
         p_actor_person_id: context.personId,
@@ -2391,6 +2457,8 @@ export async function POST(request: Request) {
         p_confirmation_expires_at: confirmationDeadlineIso(targetDate, settings.confirmationCutoff),
       });
       if (changeError) {
+        const confirmation = ag36bConfirmationResponse(changeError, code, context, body);
+        if (confirmation) return confirmation;
         return NextResponse.json({ error: changeError.message, requestId: code }, { status: 409 });
       }
       const confirmed = Array.isArray(changed) ? changed[0] : changed;
@@ -2650,7 +2718,7 @@ export async function POST(request: Request) {
         .map((entity) => asText(entity.id)));
       const dayEntities = await loadPilotDay(context.organizationId, date);
       const scheduled = dayEntities.filter((entity) => permittedIds.has(entity.id) && entity.isAvailable);
-      const withCapacity = scheduled.filter((entity) => entity.available >= rows.length);
+      const withCapacity = scheduled.filter((entity) => canAuthorizeExcess || entity.available >= rows.length);
       return NextResponse.json({ ok: true, options: {
         appointmentDate: date,
         firstTimeCount,
@@ -2707,6 +2775,17 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Agendamentos cancelados não podem trocar de Entidade.", requestId: code }, { status: 409 });
       }
 
+      if (requestedMaxExcess > 0 && action === "change-entity-bulk") {
+        const confirmedIds = Array.isArray(body.excessAppointmentIds) ? body.excessAppointmentIds.map(asText).filter(Boolean) : [];
+        if (JSON.stringify([...confirmedIds].sort()) !== JSON.stringify([...appointmentIds].sort())) {
+          return NextResponse.json({ error: "Os agendamentos da troca em massa mudaram. Reabra a troca e confirme novamente.", requestId: code }, { status: 409 });
+        }
+      }
+      // Check the calendar, suspensions and active destination before any side effects.
+      const datesToMove = new Set(appointments.map((item) => asText(item.appointment_date)));
+      if (datesToMove.size !== 1) return NextResponse.json({ error: "A troca deve conter agendamentos da mesma data.", requestId: code }, { status: 409 });
+      const targetDay = (await loadPilotDay(context.organizationId, asText(appointments[0].appointment_date))).find((item) => item.id === entityId);
+      if (!targetDay?.isAvailable) return NextResponse.json({ error: "A Entidade de destino não atende nesta data ou está suspensa.", requestId: code }, { status: 409 });
       const sourceEntityIds = Array.from(new Set(appointments.map((item) => asText(item.entity_id)).filter(Boolean)));
       if (action === "change-entity-bulk" && sourceEntityIds.length !== 1) {
         return NextResponse.json({ error: "A troca em massa deve partir de uma única Entidade.", requestId: code }, { status: 400 });
@@ -2759,7 +2838,7 @@ export async function POST(request: Request) {
 
         const appointmentId = asText(appointment.id);
         firstTimeAppointmentIds.add(appointmentId);
-        if (metadata.firstTimeAppointment !== true) {
+        if (metadata.firstTimeAppointment !== true && !canAuthorizeExcess) {
           await markPilotFirstTimeAppointment(context.organizationId, appointmentId, {
             id: asText(appointment.entity_id),
             name: asText(sourceEntity?.name) || "Primeira Vez",
@@ -2791,7 +2870,8 @@ export async function POST(request: Request) {
         }
       }
 
-      const { data: changedRows, error: changeError } = await supabaseAdmin.rpc("oh_tucxa_change_appointment_entity", {
+      const { data: changedRows, error: changeError } = await supabaseAdmin.rpc(canAuthorizeExcess ? "oh_tucxa_ag36b_change_entity" : "oh_tucxa_change_appointment_entity", {
+        ...excessArgs,
         p_organization_id: context.organizationId,
         p_appointment_ids: appointmentIds,
         p_new_entity_id: entityId,
@@ -2804,7 +2884,10 @@ export async function POST(request: Request) {
       });
       if (changeError) {
         if (attachmentPath) await supabaseAdmin.storage.from("tucxa-agendamento-trocas-entidade").remove([attachmentPath]);
+        const confirmation = ag36bConfirmationResponse(changeError, code, context, body, appointmentIds);
+        if (confirmation) return confirmation;
         const message = asText(changeError.message);
+        if (message.includes("AG36B_FIRST_TIME_DESTINATION_FORBIDDEN")) return NextResponse.json({ error: "A Entidade de destino não está habilitada para Primeira Vez.", requestId: code }, { status: 409 });
         if (message.includes("PILOT_NO_AVAILABILITY")) {
           return NextResponse.json({ error: "A Entidade de destino não possui vagas suficientes para esta troca.", requestId: code }, { status: 409 });
         }
@@ -2917,8 +3000,8 @@ export async function POST(request: Request) {
 
       if (appointmentDate) {
         const dayEntities = await loadPilotDay(context.organizationId, appointmentDate);
-        const passeAvailable = dayEntities.some((item) => /passe/i.test(item.name) && item.isAvailable && item.available > 0);
-        const availableEntityIds = new Set(dayEntities.filter((item) => item.isAvailable && item.available > 0).map((item) => item.id));
+        const passeAvailable = dayEntities.some((item) => /passe/i.test(item.name) && item.isAvailable && (item.available > 0 || canAuthorizeExcess));
+        const availableEntityIds = new Set(dayEntities.filter((item) => item.isAvailable && (item.available > 0 || canAuthorizeExcess)).map((item) => item.id));
         const eligibility = await Promise.all(people.map(async (person) => {
           const preferences = await loadPilotPersonPreferences(context.organizationId, asText(person.id));
           if (!preferences.defaultEntityId) return { person, eligible: passeAvailable || availableEntityIds.size > 0 };
