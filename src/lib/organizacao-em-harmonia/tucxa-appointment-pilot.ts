@@ -978,6 +978,32 @@ export async function loadPilotDates(organizationId: string, daysAhead: number):
     (additions ?? []).some((special) => item.date >= special.starts_on && item.date <= special.ends_on));
 }
 
+/** AG36A: datas novas fora da escala, sem reabrir férias ou exceções. */
+export async function loadPilotExtraordinaryDateOptions(organizationId: string, entityId: string, daysAhead: number) {
+  const today = todayInSaoPaulo();
+  const last = addDaysIso(today, daysAhead);
+  const [schedule, overrides, events] = await Promise.all([
+    supabaseAdmin.from("oh_tucxa_pilot_entity_schedule").select("weekday,month_occurrence")
+      .eq("organization_id", organizationId).eq("entity_id", entityId).eq("active", true),
+    supabaseAdmin.from("oh_tucxa_pilot_entity_overrides").select("starts_on,ends_on")
+      .eq("organization_id", organizationId).eq("entity_id", entityId).lte("starts_on", last).gte("ends_on", today),
+    loadTucxaCalendarEvents(organizationId, last),
+  ]);
+  if (schedule.error) throw schedule.error;
+  if (overrides.error) throw overrides.error;
+  const regular = new Set((schedule.data ?? []).map((row) => `${row.weekday}:${row.month_occurrence}`));
+  const result: PilotDateOption[] = [];
+  for (let offset = 0; offset <= daysAhead; offset++) {
+    const date = addDaysIso(today, offset);
+    const weekday = pilotWeekday(date);
+    const occurrence = monthOccurrence(date);
+    if (!weekday || occurrence > 4 || isCampinasHoliday(date) || !tucxaCalendarPermitsDate(date, events)) continue;
+    if (regular.has(`${weekday}:${occurrence}`) || (overrides.data ?? []).some((row) => date >= row.starts_on && date <= row.ends_on)) continue;
+    result.push({ date, weekday, monthOccurrence: occurrence, label: longDateLabel(date) });
+  }
+  return result;
+}
+
 export async function loadPilotDay(organizationId: string, date: string): Promise<PilotEntityAvailability[]> {
   const weekday = pilotWeekday(date);
   const occurrence = monthOccurrence(date);

@@ -1,0 +1,1 @@
+SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='public.oh_tucxa_pilot_entity_overrides'::regclass AND tgname='trg_tucxa_ag36a_guard_extraordinary_date' AND tgenabled IN ('O','A')) AS ag36a_gatilho_ativo;
