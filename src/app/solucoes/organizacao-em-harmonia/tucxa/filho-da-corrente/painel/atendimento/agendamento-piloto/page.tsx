@@ -529,6 +529,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [entityEditorSection, setEntityEditorSection] = useState<"permissoes" | "dias" | "indisponibilidades" | "extraordinario" | null>(null);
   const [entityExceptionDate, setEntityExceptionDate] = useState(() => todaySaoPaulo());
   const [extraordinaryDate, setExtraordinaryDate] = useState("");
+  const [extraordinaryEligibleDates, setExtraordinaryEligibleDates] = useState<DateOption[]>([]);
+  const extraordinaryRequest = useRef(0);
   const [extraordinaryCapacity, setExtraordinaryCapacity] = useState("4");
   const [extraordinaryDates, setExtraordinaryDates] = useState<Array<{ id: string; starts_on: string; capacity: number | null }>>([]);
 
@@ -2366,8 +2368,14 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   async function loadExtraordinaryDates(entityId: string) {
+    const sequence = ++extraordinaryRequest.current;
+    setExtraordinaryDate("");
+    setExtraordinaryEligibleDates([]);
+    setExtraordinaryDates([]);
     try {
       const result = await postPilot({ action: "list-extraordinary-dates", entityId });
+      if (sequence !== extraordinaryRequest.current) return;
+      setExtraordinaryEligibleDates(Array.isArray(result.eligibleDates) ? result.eligibleDates as DateOption[] : []);
       setExtraordinaryDates(Array.isArray(result.dates) ? result.dates as Array<{ id: string; starts_on: string; capacity: number | null }> : []);
     } catch (err) { setError(err instanceof Error ? err.message : "Falha na consulta de datas extraordinárias."); }
   }
@@ -3928,7 +3936,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
                           <h3 className="text-sm font-black text-[#123D2C]">Atendimento extraordinário</h3>
                           <p className="mt-2 text-xs text-[#123D2C]">Somente segundas ou terças-feiras. Não modifica a escala mensal.</p>
-                          <label className="mt-2 grid gap-1 text-xs font-black">Data<input type="date" value={extraordinaryDate} min={todaySaoPaulo()} onChange={(event) => setExtraordinaryDate(event.target.value)} className="rounded-lg border p-2" /></label>
+                          <label className="mt-2 grid gap-1 text-xs font-black">Data<select value={extraordinaryDate} onChange={(event) => setExtraordinaryDate(event.target.value)} className="min-w-0 rounded-lg border p-2"><option value="">{extraordinaryEligibleDates.length ? "Selecione uma data fora da escala" : "Nenhuma data elegível"}</option>{extraordinaryEligibleDates.map((item) => <option key={item.date} value={item.date}>{item.label}</option>)}</select></label>
                           <label className="mt-2 grid gap-1 text-xs font-black">Vagas<input type="number" min={1} max={200} value={extraordinaryCapacity} onChange={(event) => setExtraordinaryCapacity(event.target.value)} className="rounded-lg border p-2" /></label>
                           <button type="button" disabled={saving || !extraordinaryDate} onClick={() => void saveExtraordinaryDate()} className="mt-2 rounded-lg bg-[#123D2C] px-4 py-2 text-xs font-black text-white disabled:opacity-50">Adicionar data excepcional</button>
                           {extraordinaryDates.map((special) => <div key={special.id} className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-white p-2 text-xs"><span>{special.starts_on.split("-").reverse().join("/")} · {special.capacity ?? "—"} vagas</span><button type="button" disabled={saving} onClick={() => void deleteExtraordinaryDate(special.starts_on)} className="font-black text-red-700">Remover</button></div>)}

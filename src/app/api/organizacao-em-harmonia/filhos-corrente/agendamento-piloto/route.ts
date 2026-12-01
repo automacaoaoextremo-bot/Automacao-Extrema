@@ -13,6 +13,7 @@ import {
   loadPilotConsulenteEligibilityIndex,
   loadPilotDates,
   loadPilotDay,
+  loadPilotExtraordinaryDateOptions,
   loadPilotPersonPreferences,
   loadPilotSettings,
   markPilotFirstTimeAppointment,
@@ -2057,7 +2058,9 @@ export async function POST(request: Request) {
           .eq("organization_id", context.organizationId).eq("entity_id", entityId)
           .eq("available", true).order("starts_on", { ascending: true });
         if (error) throw error;
-        return NextResponse.json({ ok: true, dates: (data ?? []).filter((item) => item.starts_on === item.ends_on) });
+        const eligibleDates = entity.active && entity.appointment_enabled
+          ? await loadPilotExtraordinaryDateOptions(context.organizationId, entityId, settings.daysAhead) : [];
+        return NextResponse.json({ ok: true, dates: (data ?? []).filter((item) => item.starts_on === item.ends_on), eligibleDates });
       }
       const date = asText(body.date);
       const parsed = new Date(`${date}T12:00:00Z`);
@@ -2079,17 +2082,15 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true });
       }
       if (!entity.active || !entity.appointment_enabled) return NextResponse.json({ error: "Entidade não está ativa para agendamentos.", requestId: code }, { status: 409 });
-      const { data: existing, error: existingError } = await supabaseAdmin.from("oh_tucxa_pilot_entity_overrides")
-        .select("id,available").eq("organization_id", context.organizationId).eq("entity_id", entityId)
-        .eq("starts_on", date).eq("ends_on", date).limit(1).maybeSingle();
-      if (existingError) throw existingError;
-      if (existing?.available === false) return NextResponse.json({ error: "A data está bloqueada; reative a indisponibilidade antes.", requestId: code }, { status: 409 });
+      const eligibleDates = await loadPilotExtraordinaryDateOptions(context.organizationId, entityId, settings.daysAhead);
+      if (!eligibleDates.some((item) => item.date === date)) {
+        return NextResponse.json({ error: "Data indisponível para inclusão extraordinária: escala regular, exceção existente ou calendário fechado.", requestId: code }, { status: 409 });
+      }
       const capacity = Number(body.capacity);
       if (!Number.isInteger(capacity) || capacity < 1 || capacity > 200) return NextResponse.json({ error: "Capacidade deve ser entre 1 e 200.", requestId: code }, { status: 400 });
       const payload = { available: true, capacity, reason: asText(body.reason) || "Atendimento extraordinário", updated_at: new Date().toISOString() };
-      const { error } = existing?.id
-        ? await supabaseAdmin.from("oh_tucxa_pilot_entity_overrides").update(payload).eq("id", existing.id).eq("organization_id", context.organizationId)
-        : await supabaseAdmin.from("oh_tucxa_pilot_entity_overrides").insert({ ...payload, organization_id: context.organizationId, entity_id: entityId, starts_on: date, ends_on: date, created_by_person_id: context.personId });
+      const { error } = await supabaseAdmin.from("oh_tucxa_pilot_entity_overrides").insert({ ...payload, organization_id: context.organizationId, entity_id: entityId, starts_on: date, ends_on: date, created_by_person_id: context.personId });
+      if (error && error.message.includes("AG36_EXTRAORDINARY")) return NextResponse.json({ error: "Data já prevista ou indisponível para inclusão extraordinária. Atualize a lista.", requestId: code }, { status: 409 });
       if (error) throw error;
       return NextResponse.json({ ok: true });
     }
