@@ -128,6 +128,37 @@ button {
     line-height: 1 !important;
   }
 
+  /* Agenda unificada Evo15: manter 12 meses e filtros na area impressa. */
+  [data-agenda-print-root] [data-agenda-calendar="all"] [data-agenda-months-grid] {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 4px !important;
+  }
+  [data-agenda-print-root] [data-agenda-calendar="all"] [data-agenda-months-grid] .grid-cols-7 button,
+  [data-agenda-print-root] [data-agenda-calendar="all"] [data-agenda-months-grid] .grid-cols-7 > span {
+    height: 12px !important;
+    min-height: 12px !important;
+    font-size: 6pt !important;
+  }
+  [data-agenda-print-root] [data-agenda-calendar="all"] [aria-label="Classificacoes exibidas"] {
+    font-size: 7pt !important;
+    gap: 3px !important;
+    padding: 4px !important;
+  }
+
+  [data-agenda-print-root] [data-agenda-print-extra] {
+    gap: 3px !important;
+    margin-top: 3px !important;
+  }
+  [data-agenda-print-root] [data-agenda-print-extra] [data-agenda-responsibles] {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    gap: 3px !important;
+  }
+  [data-agenda-print-root] [data-agenda-print-extra] [data-agenda-responsibles] > article {
+    padding: 2px 4px !important;
+    font-size: 6.5pt !important;
+    line-height: 1.12 !important;
+  }
+
   /* Outras Agendas: meses compactos deixam a lista de atividades e
      responsaveis na mesma pagina sem cortar nenhum registro. */
   [data-agenda-print-root] [data-agenda-calendar="others"] [data-agenda-months-grid] {
