@@ -13,6 +13,7 @@ import {
   requireBazarSession,
   sessionErrorStatus,
 } from "@/lib/bazar-sementinha";
+import { validateSectorOrder, SectorOrderError } from "@/lib/bazar-sector-order";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
@@ -120,15 +121,19 @@ export async function POST(request: Request) {
           unitPrice: Number(item.unitPrice || 0),
           categoryPath: item.categoryPath || null,
           sourceId: item.sourceId || null,
+          sectorKey: typeof item.sectorKey === "string" ? item.sectorKey : null,
+          originalItemId: typeof item.originalItemId === "string" ? item.originalItemId : null,
         };
       })
       .filter((item): item is BazarItemInput => item.name.length > 0 && item.quantity > 0 && item.unitPrice >= 0);
 
-    if (validItems.length === 0) {
+    if (validItems.length === 0 || validItems.length !== items.length) {
       return NextResponse.json({ error: "Inclua pelo menos um item no pedido." }, { status: 400 });
     }
 
     const event = await getBazarEvent();
+    if (body.eventId && body.eventId !== event.id) return NextResponse.json({error:"Evento mudou. Recarregue Pedidos antes de continuar."},{status:409});
+    await validateSectorOrder(event, validItems);
     const normalizedName = normalizeClientName(clientName);
     const totalAmount = orderTotal(validItems);
     const signature = orderSignature({ ...body, clientName, items: validItems });
@@ -176,7 +181,7 @@ export async function POST(request: Request) {
 
     const { data: existingClient, error: existingClientError } = await supabaseAdmin
       .from("bazar_clients")
-      .select("id,is_corrente,corrente_identified_at")
+      .select("id,is_corrente,corrente_identified_at,whatsapp")
       .eq("event_id", event.id)
       .eq("normalized_name", normalizedName)
       .maybeSingle();
@@ -198,7 +203,7 @@ export async function POST(request: Request) {
       event_id: event.id,
       name: clientName,
       normalized_name: normalizedName,
-      whatsapp: body.whatsapp ? onlyDigits(body.whatsapp) : null,
+      whatsapp: body.whatsapp ? onlyDigits(body.whatsapp) : existingClient?.whatsapp || null,
       updated_at: nowIso,
     };
 
@@ -239,6 +244,9 @@ export async function POST(request: Request) {
       source_id: item.sourceId || null,
       name: item.name,
       category_path: item.categoryPath || null,
+      sector_key: item.sectorKey || null,
+      sector_name: item.sectorName || null,
+      sector_unit: item.sectorUnit || null,
       quantity: item.quantity,
       unit_price: item.unitPrice,
       total_price: item.quantity * item.unitPrice,
@@ -257,7 +265,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ order: created, reused: false });
   } catch (error) {
     console.error("[bazar-sementinha/orders][POST]", error);
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Erro ao criar pedido." }, { status: 500 });
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Erro ao criar pedido." }, { status: error instanceof SectorOrderError ? 400 : 500 });
   }
 }
 
@@ -315,6 +323,33 @@ export async function PATCH(request: Request) {
 
     if ("notes" in body) patch.notes = body.notes ? String(body.notes) : null;
 
+    let validatedItems: BazarItemInput[] | null = null;
+    if ("items" in body) {
+      const items: Partial<BazarItemInput>[] = Array.isArray(body.items) ? body.items : [];
+      const validItems: BazarItemInput[] = items
+        .map((item: Partial<BazarItemInput>): BazarItemInput => {
+          const kind: BazarItemInput["kind"] = item.kind === "menu" ? "menu" : "bazar";
+          return {
+            kind,
+            name: String(item.name || "").trim(),
+            quantity: Number(item.quantity || 0),
+            unitPrice: Number(item.unitPrice || 0),
+            categoryPath: item.categoryPath || null,
+            sourceId: item.sourceId || null,
+          sectorKey: typeof item.sectorKey === "string" ? item.sectorKey : null,
+          originalItemId: typeof item.originalItemId === "string" ? item.originalItemId : null,
+          };
+        })
+        .filter((item: BazarItemInput): item is BazarItemInput => item.name.length > 0 && item.quantity > 0 && item.unitPrice >= 0);
+
+      if (validItems.length === 0 || validItems.length !== items.length) {
+        return NextResponse.json({ error: "Mantenha pelo menos um item válido no pedido." }, { status: 400 });
+      }
+
+      await validateSectorOrder(event, validItems, id);
+      validatedItems = validItems;
+    }
+
     let clientNameForSignature = "";
 
     if ("clientName" in body || "whatsapp" in body) {
@@ -325,7 +360,7 @@ export async function PATCH(request: Request) {
         const normalizedName = normalizeClientName(requestedClientName);
         const { data: currentClientForEdit, error: currentClientForEditError } = await supabaseAdmin
           .from("bazar_clients")
-          .select("is_corrente,corrente_identified_at")
+          .select("is_corrente,corrente_identified_at,whatsapp")
           .eq("id", currentOrder.client_id)
           .maybeSingle();
         if (currentClientForEditError) throw currentClientForEditError;
@@ -334,7 +369,7 @@ export async function PATCH(request: Request) {
           event_id: event.id,
           name: requestedClientName,
           normalized_name: normalizedName,
-          whatsapp: body.whatsapp ? onlyDigits(String(body.whatsapp)) : null,
+          whatsapp: "whatsapp" in body ? (body.whatsapp ? onlyDigits(String(body.whatsapp)) : null) : currentClientForEdit?.whatsapp || null,
           updated_at: new Date().toISOString(),
         };
         if (typeof currentClientForEdit?.is_corrente === "boolean") {
@@ -369,32 +404,11 @@ export async function PATCH(request: Request) {
       clientNameForSignature = String(currentClient?.name || body.clientName || "Cliente");
     }
 
-    if ("items" in body) {
-      const items: Partial<BazarItemInput>[] = Array.isArray(body.items) ? body.items : [];
-      const validItems: BazarItemInput[] = items
-        .map((item: Partial<BazarItemInput>): BazarItemInput => {
-          const kind: BazarItemInput["kind"] = item.kind === "menu" ? "menu" : "bazar";
-          return {
-            kind,
-            name: String(item.name || "").trim(),
-            quantity: Number(item.quantity || 0),
-            unitPrice: Number(item.unitPrice || 0),
-            categoryPath: item.categoryPath || null,
-            sourceId: item.sourceId || null,
-          };
-        })
-        .filter((item: BazarItemInput): item is BazarItemInput => item.name.length > 0 && item.quantity > 0 && item.unitPrice >= 0);
-
-      if (validItems.length === 0) {
-        return NextResponse.json({ error: "Mantenha pelo menos um item válido no pedido." }, { status: 400 });
-      }
-
+    if (validatedItems) {
+      const validItems = validatedItems;
       const totalAmount = orderTotal(validItems);
       patch.total_amount = totalAmount;
       patch.dedupe_signature = orderSignature({ clientName: clientNameForSignature, whatsapp: body.whatsapp || null, notes: body.notes || null, items: validItems });
-
-      const { error: deleteItemsError } = await supabaseAdmin.from("bazar_order_items").delete().eq("order_id", id);
-      if (deleteItemsError) throw deleteItemsError;
 
       const rows = validItems.map((item) => ({
         event_id: event.id,
@@ -403,13 +417,20 @@ export async function PATCH(request: Request) {
         source_id: item.sourceId || null,
         name: item.name,
         category_path: item.categoryPath || null,
+      sector_key: item.sectorKey || null,
+      sector_name: item.sectorName || null,
+      sector_unit: item.sectorUnit || null,
         quantity: item.quantity,
         unit_price: item.unitPrice,
         total_price: item.quantity * item.unitPrice,
       }));
 
-      const { error: insertItemsError } = await supabaseAdmin.from("bazar_order_items").insert(rows);
-      if (insertItemsError) throw insertItemsError;
+      const { error: replaceError } = await supabaseAdmin.rpc("bazar_bs_replace_items", {p_id:id,p_event:event.id,p_updated_at:currentOrder.updated_at,p_items:rows,p_patch:patch});
+      if (replaceError) {
+        if (replaceError.code === "40001") return NextResponse.json({error:"Pedido alterado ou pago durante a edição. Atualize e tente novamente."},{status:409});
+        throw replaceError;
+      }
+      return NextResponse.json({order:await readOrder(id)});
     }
 
     const { data: order, error: orderError } = await supabaseAdmin.from("bazar_orders").update(patch).eq("id", id).select("*").single();
@@ -418,7 +439,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ order: await readOrder(id) });
   } catch (error) {
     console.error("[bazar-sementinha/orders][PATCH]", error);
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Erro ao atualizar pedido." }, { status: sessionErrorStatus(error) });
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Erro ao atualizar pedido." }, { status: error instanceof SectorOrderError ? 400 : sessionErrorStatus(error) });
   }
 }
 

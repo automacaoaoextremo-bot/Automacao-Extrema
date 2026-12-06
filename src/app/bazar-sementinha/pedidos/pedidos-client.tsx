@@ -3,6 +3,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { SectorPicker, type SectorSelection } from "@/components/bazar-sementinha/sector-picker";
+import type { Sector } from "@/lib/bazar-sectors";
 import { AE_SITE_URL } from "@/lib/ae-public-links";
 
 type Price = { id: string; amount: number; label?: string | null; is_active: boolean };
@@ -21,7 +23,7 @@ type Client = {
   is_corrente?: boolean | null;
   corrente_identified_at?: string | null;
 };
-type CartItem = { key: string; kind: "bazar" | "menu"; name: string; quantity: number; unitPrice: number; categoryPath?: string | null; sourceId?: string | null };
+type CartItem = { sectorKey?: string | null; key: string; kind: "bazar" | "menu"; name: string; quantity: number; unitPrice: number; categoryPath?: string | null; sourceId?: string | null };
 type CreatedOrder = {
   id: string;
   code: string;
@@ -36,6 +38,7 @@ type CreatedOrder = {
     id: string;
     kind?: "bazar" | "menu" | string | null;
     source_id?: string | null;
+    sector_key?: string | null;
     name: string;
     quantity: number;
     unit_price?: number | string | null;
@@ -45,6 +48,8 @@ type CreatedOrder = {
 };
 type OrderMode = "bazar" | "menu";
 type EditableItem = {
+  sectorKey?: string | null;
+  originalItemId?: string | null;
   id: string;
   kind: "bazar" | "menu";
   sourceId: string | null;
@@ -55,7 +60,8 @@ type EditableItem = {
 };
 
 type Bootstrap = {
-  event?: { id: string; name: string; event_date: string; slug: string; require_corrente_identification?: boolean };
+  
+  event?: { id: string; name: string; event_date: string; slug: string; require_corrente_identification?: boolean; sector_config?: Sector[] };
   prices?: Price[];
   categories?: Category[];
   menuItems?: MenuItem[];
@@ -129,6 +135,8 @@ function formatDateTime(value?: string | null) {
 export function PedidosClient() {
   const [eventName, setEventName] = useState("Bazar do Sementinha");
   const [requireCorrenteIdentification, setRequireCorrenteIdentification] = useState(false);
+  const [sectors, setSectors] = useState<Sector[]>([]);
+  const [eventId, setEventId] = useState("");
   const [prices, setPrices] = useState<Price[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
@@ -170,8 +178,10 @@ export function PedidosClient() {
     fetch("/api/bazar-sementinha/bootstrap", { cache: "no-store", headers: getSessionHeaders() })
       .then((res) => res.json())
       .then((data: Bootstrap) => {
-        setEventName(data.event?.name || "Bazar do Sementinha");
+        setEventName(data.event?.name ? `${data.event.name} · ${formatEventDate(data.event.event_date)}` : "Bazar do Sementinha");
         setRequireCorrenteIdentification(data.event?.require_corrente_identification === true);
+        setSectors(data.event?.sector_config || []);
+        setEventId(data.event?.id || "");
         setPrices((data.prices || []).filter((item) => item.is_active));
         setCategories((data.categories || []).filter((item) => item.is_active && item.is_visible));
         setMenuItems((data.menuItems || []).filter((item) => item.is_active));
@@ -381,6 +391,11 @@ export function PedidosClient() {
     setMessage("Novo cliente: informe nome, WhatsApp e, no primeiro pedido, a identificação de Filho da Corrente.");
   }
 
+  function addSectorItem(item:SectorSelection) {
+    setCreatedOrder(null);setCartCollapsed(false);
+    const key=`sector-${item.sectorKey}-${item.unitPrice}-${item.categoryPath||"sem-categoria"}`;
+    setCart(old=>old.some(i=>i.key===key)?old.map(i=>i.key===key?{...i,quantity:i.quantity+1}:i):[...old,{...item,key,kind:"bazar",quantity:1}]);
+  }
   function addBazarItem(price: Price) {
     setCreatedOrder(null);
     setCartCollapsed(false);
@@ -449,6 +464,8 @@ export function PedidosClient() {
       id: item.id || nextEditableItemId(),
       kind: item.kind === "menu" ? "menu" : "bazar",
       sourceId: item.source_id || null,
+      sectorKey: item.sector_key || null,
+      originalItemId: item.id,
       name: item.name || "",
       quantity: String(item.quantity || 1),
       unitPrice: moneyInput(unitValue(item)),
@@ -499,7 +516,7 @@ export function PedidosClient() {
   }
 
   function addEditItem() {
-    setEditItems((current) => [...current, makeDefaultEditableItem(menuItems.length > 0 && prices.length === 0 ? "menu" : "bazar")]);
+    setEditItems((current) => [...current, makeDefaultEditableItem(menuItems.length > 0 && (prices.length === 0 || sectors.length>0) ? "menu" : "bazar")]);
   }
 
   function changeEditItemKind(id: string, kind: "bazar" | "menu") {
@@ -552,6 +569,8 @@ export function PedidosClient() {
         unitPrice: parseMoneyInput(item.unitPrice),
         categoryPath: item.categoryPath.trim() || null,
         sourceId: item.sourceId,
+        sectorKey: item.sectorKey,
+        originalItemId: item.originalItemId,
       }))
       .filter((item) => item.name && item.quantity > 0 && item.unitPrice >= 0);
 
@@ -561,7 +580,7 @@ export function PedidosClient() {
       return;
     }
 
-    if (payloadItems.length === 0) {
+    if (payloadItems.length === 0 || payloadItems.length !== editItems.length) {
       setMessage("Mantenha pelo menos um item válido no pedido.");
       setSaving(false);
       return;
@@ -571,7 +590,7 @@ export function PedidosClient() {
       const res = await fetch("/api/bazar-sementinha/orders", {
         method: "PATCH",
         headers: { "Content-Type": "application/json", ...getSessionHeaders() },
-        body: JSON.stringify({ id: editingOrder.id, attemptId: lastAttemptId, clientName: editClientName, whatsapp: editWhatsapp, notes: editNotes, items: payloadItems }),
+        body: JSON.stringify({ id: editingOrder.id, eventId, attemptId: lastAttemptId, clientName: editClientName, whatsapp: editWhatsapp, notes: editNotes, items: payloadItems }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Erro ao editar pedido.");
@@ -613,7 +632,7 @@ export function PedidosClient() {
       const res = await fetch("/api/bazar-sementinha/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clientName, whatsapp, isCorrente: clientIsCorrente, attemptId, items: cart }),
+        body: JSON.stringify({ eventId, clientName, whatsapp, isCorrente: clientIsCorrente, attemptId, items: cart }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Erro ao criar pedido.");
@@ -940,6 +959,7 @@ export function PedidosClient() {
           {mode === "bazar" ? (
             <div ref={catalogRef} className="min-w-0 rounded-3xl border border-[#dfe8df] bg-white p-4 shadow-sm sm:p-5">
               <h2 className="text-xl font-black sm:text-2xl">Catálogo do Bazar</h2>
+              {sectors.length>0 ? <SectorPicker sectors={sectors} categories={categories} onAdd={addSectorItem}/> : <>
               <p className="mt-2 text-sm leading-6 text-[#496451]">Caso orientado pela coordenação, selecione a categoria do item e ao clicar no valor, é adicionado ao resumo. Ao finalizar os itens a serem incluidos no pedido, clicar em Criar pedido.</p>
               <label className="mt-4 block max-w-md">
                 <span className="text-sm font-bold">Categoria, quando desejarem identificar</span>
@@ -970,6 +990,7 @@ export function PedidosClient() {
                   </button>
                 ))}
               </div>
+              </>}
             </div>
           ) : (
             <div className="min-w-0 rounded-3xl border border-[#dfe8df] bg-white p-3 shadow-sm sm:p-5">
@@ -1112,21 +1133,24 @@ export function PedidosClient() {
                     <h3 className="font-black">Itens do pedido</h3>
                     <p className="text-xs text-[#496451]">Selecione item, categoria e valor nos cadastros ativos. Ajuste a quantidade com + e -.</p>
                   </div>
-                  <button type="button" onClick={addEditItem} className="rounded-full bg-[#f4e7b3] px-3 py-2 text-xs font-black">Adicionar item</button>
+                  <button type="button" onClick={addEditItem} disabled={sectors.length>0 && !menuItems.length} className="rounded-full bg-[#f4e7b3] px-3 py-2 text-xs font-black">{sectors.length>0?"Adicionar cardápio":"Adicionar item"}</button>
                 </div>
+                {sectors.length>0 && <div className="mt-3 rounded-xl border border-[#dfe8df] p-3"><SectorPicker compact sectors={sectors} categories={categories} onAdd={(item)=>setEditItems(old=>[...old,{...item,id:nextEditableItemId(),kind:"bazar",quantity:"1",unitPrice:moneyInput(item.unitPrice),categoryPath:item.categoryPath||""}])}/></div>}
                 <div className="mt-3 space-y-3">
                   {editItems.map((item) => (
                     <div key={item.id} className="rounded-2xl bg-[#fffdf7] p-3 ring-1 ring-[#dfe8df]">
                       <div className="grid gap-2 sm:grid-cols-2">
                         <label className="text-xs font-black">
                           Tipo
-                          <select value={item.kind} onChange={(event) => changeEditItemKind(item.id, event.target.value === "menu" ? "menu" : "bazar")} className="mt-1 w-full rounded-xl border border-[#dfe8df] px-3 py-2 font-normal outline-none focus:border-[#2f7d45]">
-                            <option value="bazar">Bazar</option>
+                          <select disabled={sectors.length>0} value={item.kind} onChange={(event) => changeEditItemKind(item.id, event.target.value === "menu" ? "menu" : "bazar")} className="mt-1 w-full rounded-xl border border-[#dfe8df] px-3 py-2 font-normal outline-none focus:border-[#2f7d45]">
+                            <option value="bazar" disabled={sectors.length>0}>Bazar</option>
                             <option value="menu">Cardápio</option>
                           </select>
                         </label>
 
-                        {item.kind === "bazar" ? (
+                        {item.kind === "bazar" && sectors.length>0 ? (
+                          <p className="text-sm font-bold sm:col-span-2">{item.name} · {item.categoryPath || "Sem categoria"}. Para trocar valor/setor, remova o item e adicione outro abaixo.</p>
+                        ) : item.kind === "bazar" ? (
                           <>
                             <label className="text-xs font-black">
                               Valor cadastrado
