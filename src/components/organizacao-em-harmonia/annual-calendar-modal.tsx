@@ -618,8 +618,8 @@ function MiniMonth({
               type="button"
               disabled={!clickable}
               onClick={() => onSelectDay?.(day.isoDate, day.events)}
-              title={day.events.length ? day.events.map((event) => event.title).join(" • ") : undefined}
-              aria-label={jointGroups ? `${day.dayNumber}: Filhos da Corrente, Grupos 1 e 2` : undefined}
+              title={day.events.length ? day.events.filter((event) => !isInactive(event)).map((event) => `${event.title} — Responsável: ${event.responsiblePersonName?.trim() || "A definir"}`).join("\n") : "Sem atividades cadastradas"}
+              aria-label={day.events.length ? `${day.dayNumber}: ${day.events.filter((event) => !isInactive(event)).map((event) => `${event.title}, responsável ${event.responsiblePersonName?.trim() || "a definir"}`).join("; ")}` : `${day.dayNumber}: sem atividades cadastradas`}
               data-joint-groups={jointGroups ? "true" : undefined}
               className={`relative flex min-w-0 items-center justify-center overflow-hidden rounded-[2px] font-bold ${clickable ? "cursor-pointer" : "cursor-default"}`}
               style={{
@@ -879,6 +879,7 @@ function IntegratedCalendar({
   selectedClassifications = null,
   onToggleClassification,
   onSelectAllClassifications,
+  onOpenLegend,
   showTitle = true,
 }: {
   events: AnnualCalendarEvent[];
@@ -895,10 +896,11 @@ function IntegratedCalendar({
   selectedClassifications?: string[] | null;
   onToggleClassification?: (value: string) => void;
   onSelectAllClassifications?: () => void;
+  onOpenLegend?: () => void;
   showTitle?: boolean;
 }) {
   return (
-    <section className="overflow-hidden rounded-3xl bg-gradient-to-b from-[#EDF5EB] to-white p-2 ring-1 ring-[#123D2C]/10 sm:p-4" data-agenda-pdf data-agenda-calendar="all">
+    <section className="overflow-visible rounded-3xl bg-gradient-to-b from-[#EDF5EB] to-white p-2 ring-1 ring-[#123D2C]/10 sm:p-4" data-agenda-pdf data-agenda-calendar="all">
       {showTitle && (
         <div className="mb-2 text-center">
           <h2 className="text-base font-black text-[#123D2C]">{title || `Agenda Viva do TUCXA - ${year}`}</h2>
@@ -926,16 +928,22 @@ function IntegratedCalendar({
         </div>
       ) : (
       <div className="mt-2 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-[#123D2C] ring-1 ring-[#DCE8DF]" aria-label="Calendários disponíveis">
-        <div className="mb-1.5 flex items-center justify-between gap-2">
-          <strong>Calendários</strong>
-          {onSelectAllClassifications && (
-            <button type="button" onClick={onSelectAllClassifications}
-              className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.65rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC]">
-              Marcar todos
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="group relative inline-flex items-center">
+            <button type="button" onClick={onOpenLegend} title="Abrir a legenda de cores da Agenda Viva"
+              aria-label="Calendários e legendas: ver as cores das atividades"
+              className="rounded-full bg-[#F1F6F1] px-2.5 py-1 text-[0.65rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C]">
+              Calendários/legendas
             </button>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-1.5">
+            <div className="pointer-events-none absolute bottom-full left-0 z-30 mb-2 hidden max-h-64 w-[min(85vw,18rem)] overflow-y-auto rounded-xl border border-[#B6D0BC] bg-white p-2 shadow-xl group-hover:block group-focus-within:block" role="tooltip">
+              <p className="mb-1 text-[0.65rem] font-bold">Cores das atividades (toque para abrir)</p>
+              <div className="grid grid-cols-2 gap-1">
+                {activityLegend.slice(0, 5).map((item) => <span key={item.label} className="rounded-md px-1.5 py-1 text-[0.55rem] font-bold" style={{ background: item.color, color: item.text }}>{item.label}</span>)}
+                {featuredOtherActivities.map((item) => <span key={item.key} className="rounded-md px-1.5 py-1 text-[0.55rem] font-bold" style={{ background: item.background, color: item.text }}>{item.label}</span>)}
+                <span className="rounded-md bg-[#A8E2F3] px-1.5 py-1 text-[0.55rem] font-bold text-[#12485B]">Férias/recesso</span>
+              </div>
+            </div>
+          </div>
           {classificationOptions.length ? classificationOptions.map((item) => {
             const isSelected = selectedClassifications === null ||
               selectedClassifications.some((selected) => calendarClassificationKey(selected) === calendarClassificationKey(item.value));
@@ -953,6 +961,12 @@ function IntegratedCalendar({
               <span key={item.value} className={chipClass}>{item.label}</span>
             );
           }) : <span>Nenhum calendário cadastrado</span>}
+          {onSelectAllClassifications && (
+            <button type="button" onClick={onSelectAllClassifications}
+              className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.65rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC]">
+              Marcar todos
+            </button>
+          )}
         </div>
       </div>
       )}
@@ -986,6 +1000,7 @@ export function AnnualCalendarView({
   selectedClassifications,
   onToggleClassification,
   onSelectAllClassifications,
+  onOpenLegend,
   showTitle,
 }: {
   mode: AnnualCalendarMode;
@@ -1008,6 +1023,7 @@ export function AnnualCalendarView({
   selectedClassifications?: string[] | null;
   onToggleClassification?: (value: string) => void;
   onSelectAllClassifications?: () => void;
+  onOpenLegend?: () => void;
   showTitle?: boolean;
 }) {
   if (mode === "others") return <OthersCalendar events={events} year={year} onSelectDay={onSelectDay} display={display} month={month} onChangeDisplay={onChangeDisplay} onChangeMonth={onChangeMonth} onShowDetails={onShowDetails} />;
@@ -1031,6 +1047,7 @@ export function AnnualCalendarView({
         selectedClassifications={selectedClassifications}
         onToggleClassification={onToggleClassification}
         onSelectAllClassifications={onSelectAllClassifications}
+        onOpenLegend={onOpenLegend}
         showTitle={showTitle}
       />
     );
