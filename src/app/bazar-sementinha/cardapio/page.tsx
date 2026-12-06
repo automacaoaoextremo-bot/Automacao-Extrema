@@ -130,7 +130,7 @@ export default async function CardapioBazarSementinhaPage({ searchParams }: Card
           <div className="relative mx-auto w-full max-w-5xl">
             <div className="mb-4 text-center sm:mb-6">
               <p className="text-xs font-black uppercase tracking-[0.18em] text-[#779035] sm:text-sm">
-                Bazar do Sementinha · {eventDate}
+                {event.name} · {eventDate}
               </p>
               <h1 className="mt-2 text-2xl font-black sm:text-4xl">Cardápio da Cantina do Sementinha</h1>
               <p className="mx-auto mt-2 max-w-2xl text-sm leading-6 text-[#53644b] sm:text-base">

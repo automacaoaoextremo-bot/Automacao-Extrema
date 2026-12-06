@@ -3,12 +3,15 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { SectorPicker } from "@/components/bazar-sementinha/sector-picker";
+import type { Sector } from "@/lib/bazar-sectors";
 import { AE_SITE_URL } from "@/lib/ae-public-links";
 
 type OrderItem = {
   id: string;
   kind?: "bazar" | "menu" | string | null;
   source_id?: string | null;
+    sector_key?: string | null;
   name: string;
   quantity: number;
   unit_price?: number | string | null;
@@ -55,6 +58,8 @@ type MenuItemConfig = {
   is_active: boolean;
 };
 type Bootstrap = {
+  event?: {id:string;name:string;event_date:string;sector_config?:Sector[]};
+  
   orders: Order[];
   pix?: { payload: string; dataUrl: string };
   prices?: PricePoint[];
@@ -78,6 +83,8 @@ type ClientGroup = {
 };
 
 type EditableItem = {
+  sectorKey?: string | null;
+  originalItemId?: string | null;
   id: string;
   kind: "bazar" | "menu";
   sourceId: string | null;
@@ -141,6 +148,8 @@ function makeEditableItem(item: OrderItem): EditableItem {
     id: item.id,
     kind: item.kind === "menu" ? "menu" : "bazar",
     sourceId: item.source_id || null,
+      sectorKey: item.sector_key || null,
+      originalItemId: item.id,
     name: item.name || "",
     quantity: String(item.quantity || 1),
     unitPrice: String(unitValue(item).toFixed(2)).replace(".", ","),
@@ -176,6 +185,9 @@ export function CaixaClient() {
   const [editWhatsapp, setEditWhatsapp] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [editItems, setEditItems] = useState<EditableItem[]>([]);
+  const [sectors, setSectors] = useState<Sector[]>([]);
+  const [eventId, setEventId] = useState("");
+  const [eventName,setEventName]=useState("");
   const [prices, setPrices] = useState<PricePoint[]>([]);
   const [categories, setCategories] = useState<CategoryNode[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItemConfig[]>([]);
@@ -194,7 +206,10 @@ export function CaixaClient() {
     if (!res.ok) throw new Error("Não foi possível carregar os pedidos.");
     setOrders(data.orders || []);
     setPix(data.pix || null);
-    setPrices((data.prices || []).filter((item) => item.is_active));
+    setSectors(data.event?.sector_config || []);
+        setEventId(data.event?.id || "");
+        setEventName(data.event?.name ? `${data.event.name} · ${data.event.event_date.split("-").reverse().join("/")}` : "");
+        setPrices((data.prices || []).filter((item) => item.is_active));
     setCategories(
       (data.categories || []).filter(
         (item) => item.is_active && item.is_visible,
@@ -211,6 +226,9 @@ export function CaixaClient() {
         if (ignore) return;
         setOrders(data.orders || []);
         setPix(data.pix || null);
+        setSectors(data.event?.sector_config || []);
+        setEventId(data.event?.id || "");
+        setEventName(data.event?.name ? `${data.event.name} · ${data.event.event_date.split("-").reverse().join("/")}` : "");
         setPrices((data.prices || []).filter((item) => item.is_active));
         setCategories(
           (data.categories || []).filter(
@@ -443,6 +461,7 @@ export function CaixaClient() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          eventId,
           orderIds: selected,
           method,
           amount: selectedTotal,
@@ -531,7 +550,7 @@ export function CaixaClient() {
     setEditItems((current) => [
       ...current,
       makeDefaultEditableItem(
-        menuItems.length > 0 && prices.length === 0 ? "menu" : "bazar",
+        menuItems.length > 0 && (prices.length === 0 || sectors.length>0) ? "menu" : "bazar",
       ),
     ]);
   }
@@ -604,6 +623,8 @@ export function CaixaClient() {
         unitPrice: parseMoneyInput(item.unitPrice),
         categoryPath: item.categoryPath.trim() || null,
         sourceId: item.sourceId,
+        sectorKey: item.sectorKey,
+        originalItemId: item.originalItemId,
       }))
       .filter((item) => item.name && item.quantity > 0 && item.unitPrice >= 0);
 
@@ -613,7 +634,7 @@ export function CaixaClient() {
       return;
     }
 
-    if (payloadItems.length === 0) {
+    if (payloadItems.length === 0 || payloadItems.length !== editItems.length) {
       setMessage("Mantenha pelo menos um item válido no pedido.");
       setSaving(false);
       return;
@@ -625,6 +646,7 @@ export function CaixaClient() {
         headers: { "Content-Type": "application/json", ...getSessionHeaders() },
         body: JSON.stringify({
           id: editingOrder.id,
+          eventId,
           clientName: editClientName,
           whatsapp: editWhatsapp,
           notes: editNotes,
@@ -808,6 +830,7 @@ export function CaixaClient() {
             <h1 className="mt-2 text-2xl font-black sm:text-3xl">
               Caixa por cliente
             </h1>
+            {eventName && <p className="text-sm font-bold">{eventName}</p>}
             <p className="mt-2 text-sm leading-6 text-[#496451]">
               Selecione pedidos de um único cliente por vez para registrar o
               pagamento com segurança.
@@ -1075,12 +1098,13 @@ export function CaixaClient() {
                   </div>
                   <button
                     type="button"
-                    onClick={addEditItem}
+                    onClick={addEditItem} disabled={sectors.length>0 && !menuItems.length}
                     className="rounded-full bg-[#f4e7b3] px-3 py-2 text-xs font-black"
                   >
-                    Adicionar item
+                    {sectors.length>0?"Adicionar cardápio":"Adicionar item"}
                   </button>
                 </div>
+                {sectors.length>0 && <div className="mt-3 rounded-xl border border-[#dfe8df] p-3"><SectorPicker compact sectors={sectors} categories={categories} onAdd={(item)=>setEditItems(old=>[...old,{...item,id:nextEditableItemId(),kind:"bazar",quantity:"1",unitPrice:moneyInput(item.unitPrice),categoryPath:item.categoryPath||""}])}/></div>}
                 <div className="mt-3 space-y-3">
                   {editItems.map((item) => (
                     <div
@@ -1091,6 +1115,7 @@ export function CaixaClient() {
                         <label className="text-xs font-black">
                           Tipo
                           <select
+                            disabled={sectors.length>0}
                             value={item.kind}
                             onChange={(event) =>
                               changeEditItemKind(
@@ -1102,12 +1127,14 @@ export function CaixaClient() {
                             }
                             className="mt-1 w-full rounded-xl border border-[#dfe8df] px-3 py-2 font-normal outline-none focus:border-[#2f7d45]"
                           >
-                            <option value="bazar">Bazar</option>
+                            <option value="bazar" disabled={sectors.length>0}>Bazar</option>
                             <option value="menu">Cardápio</option>
                           </select>
                         </label>
 
-                        {item.kind === "bazar" ? (
+                        {item.kind === "bazar" && sectors.length>0 ? (
+                          <p className="text-sm font-bold sm:col-span-2">{item.name} · {item.categoryPath || "Sem categoria"}. Para trocar valor/setor, remova o item e adicione outro abaixo.</p>
+                        ) : item.kind === "bazar" ? (
                           <>
                             <label className="text-xs font-black">
                               Valor cadastrado

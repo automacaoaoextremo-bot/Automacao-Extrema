@@ -5,7 +5,11 @@ export async function POST(request: Request) {
   const body = await request.json();
   const email = String(body.email || "").trim().toLowerCase();
   const password = String(body.password || "");
-  const expectedPassword = process.env.BAZAR_SEMENTINHA_PASSWORD || "Sementinha@2026";
+  const expectedPassword = process.env.BAZAR_SEMENTINHA_PASSWORD;
+  // The management area exposes historical client data: never accept a source-code fallback.
+  if (!expectedPassword) {
+    return NextResponse.json({ error: "Acesso de gestão não configurado. Contate a Automação Extrema." }, { status: 503 });
+  }
 
   if (email !== BAZAR_CLIENT_EMAIL || password !== expectedPassword) {
     return NextResponse.json({ error: "E-mail ou senha inválidos." }, { status: 401 });

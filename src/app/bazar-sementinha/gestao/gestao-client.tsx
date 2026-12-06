@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { ClientesGestao } from "@/components/bazar-sementinha/clientes-gestao";
+import { SetoresGestao } from "@/components/bazar-sementinha/setores-gestao";
+import type { Sector } from "@/lib/bazar-sectors";
+
 type Price = { id: string; amount: number; label?: string | null; is_active: boolean };
 type Category = { id: string; path: string; is_active: boolean; is_visible: boolean; is_required: boolean };
 type MenuItem = { id: string; category: string; name: string; unit_label: string; price: number; is_active: boolean; description?: string | null };
@@ -18,6 +22,7 @@ type Order = {
 };
 type Expense = { id: string; category: string; description: string; amount: number; status: string; notes?: string | null; created_at?: string | null };
 type BazarEvent = {
+  sector_config?: Sector[];
   id: string;
   name: string;
   slug: string;
@@ -27,7 +32,7 @@ type BazarEvent = {
   source_event_id?: string | null;
   require_corrente_identification?: boolean;
 };
-type Section = "eventos" | "valores" | "categorias" | "cardapio" | "pedidos" | "despesas";
+type Section = "clientes" | "setores" | "eventos" | "valores" | "categorias" | "cardapio" | "pedidos" | "despesas";
 
 function brl(value: number) {
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value || 0);
@@ -66,6 +71,7 @@ export function GestaoClient() {
   const [selectedEventId, setSelectedEventId] = useState("");
   const [prices, setPrices] = useState<Price[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [configEventId, setConfigEventId] = useState("");
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
@@ -97,6 +103,7 @@ export function GestaoClient() {
     if (!res.ok) throw new Error(data.error || "Erro ao carregar cadastros.");
     setPrices(data.prices || []);
     setCategories(data.categories || []);
+    setConfigEventId(data.event?.id || "");
     setMenuItems(data.menuItems || []);
   }, [eventSuffix]);
 
@@ -286,6 +293,8 @@ export function GestaoClient() {
     { id: "eventos", label: "Eventos" },
     { id: "valores", label: "Valores do Bazar" },
     { id: "categorias", label: "Categorias" },
+    { id: "setores", label: "Setores" },
+    { id: "clientes", label: "Clientes" },
     { id: "cardapio", label: "Cardápio" },
     { id: "pedidos", label: "Pedidos" },
     { id: "despesas", label: "Despesas" },
@@ -297,7 +306,7 @@ export function GestaoClient() {
         <aside className="h-fit rounded-3xl bg-[#073f20] p-3 text-white shadow-sm lg:sticky lg:top-48">
           <div className="rounded-2xl bg-[#0f552d] p-4">
             <p className="text-xs font-black uppercase tracking-[0.16em] text-[#f4e7b3]">Sementinha</p>
-            <h2 className="mt-1 text-lg font-black leading-tight">{selectedEvent ? `Bazar ${eventDate(selectedEvent.event_date)}` : "Eventos do Bazar"}</h2>
+            <h2 className="mt-1 text-lg font-black leading-tight">{selectedEvent ? `${selectedEvent.name} · ${eventDate(selectedEvent.event_date)}` : "Eventos do Bazar"}</h2>
           </div>
           <nav className="mt-3 space-y-1" aria-label="Menu lateral da gestão">
             {menuLinks.map((link) => (
@@ -314,11 +323,14 @@ export function GestaoClient() {
         <div className="min-w-0 space-y-4 sm:space-y-5">
           <section className="min-w-0 rounded-3xl border border-[#dfe8df] bg-white p-4 shadow-sm sm:p-5">
             <p className="text-xs font-black uppercase tracking-[0.16em] text-[#83a847] sm:text-sm sm:tracking-[0.18em]">Cadastros do evento</p>
-            <h1 className="mt-2 text-2xl font-black leading-tight sm:text-3xl">{selectedEvent?.name || "Eventos do Bazar Sementinha"}</h1>
+            <h1 className="mt-2 text-2xl font-black leading-tight sm:text-3xl">{selectedEvent ? `${selectedEvent.name} · ${eventDate(selectedEvent.event_date)}` : "Eventos do Bazar Sementinha"}</h1>
             <p className="mt-2 text-sm text-[#496451]">Cada evento mantém pedidos, caixa, despesas e prestação separados. Selecione um evento no menu Eventos para consultar ou editar seu histórico.</p>
             {message && <p className="mt-4 rounded-2xl bg-[#f9f7ef] p-3 text-sm font-bold">{message}</p>}
           </section>
 
+          {section === "clientes" && <ClientesGestao events={events}/>}
+          {section === "setores" && selectedEvent && configEventId !== selectedEvent.id && <p className="rounded-xl bg-white p-4">Carregando cadastros do evento...</p>}
+          {section === "setores" && selectedEvent && configEventId === selectedEvent.id && <SetoresGestao key={selectedEvent.id} eventId={selectedEvent.id} eventName={selectedEvent.name} eventDate={selectedEvent.event_date} initial={selectedEvent.sector_config || []} categories={categories} onSaved={loadEvents}/>}
           {section === "eventos" && (
             <section className="min-w-0 rounded-3xl border border-[#dfe8df] bg-white p-4 shadow-sm sm:p-5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -345,6 +357,7 @@ export function GestaoClient() {
                       </div>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
+                      <button type="button" onClick={() => handle(async()=>{const name=prompt("Nome do evento:",item.name)?.trim();if(!name)return;const res=await fetch("/api/bazar-sementinha/events",{method:"PATCH",headers:bazarAuthHeaders({"Content-Type":"application/json"}),body:JSON.stringify({id:item.id,name})});const d=await res.json();if(!res.ok)throw new Error(d.error);await loadEvents();},"Nome atualizado.")} className="rounded-full bg-white px-3 py-2 text-xs font-black ring-1 ring-[#dfe8df]">Renomear</button>
                       <button type="button" onClick={() => setSelectedEventId(item.id)} className="rounded-full bg-white px-3 py-2 text-xs font-black text-[#214527] ring-1 ring-[#dfe8df]">Abrir na Gestão</button>
                       {!item.is_public && <button type="button" onClick={() => handle(() => makeEventPublic(item.id), "Evento definido como público.")} className="rounded-full bg-[#2f7d45] px-3 py-2 text-xs font-black text-white">Tornar público</button>}
                       <button

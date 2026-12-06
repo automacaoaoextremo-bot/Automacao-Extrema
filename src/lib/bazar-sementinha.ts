@@ -1,3 +1,4 @@
+import type { Sector } from "@/lib/bazar-sectors";
 import { cookies } from "next/headers";
 import { createHmac, randomUUID } from "crypto";
 import QRCode from "qrcode";
@@ -10,6 +11,7 @@ export const BAZAR_PIX_RECEIVER = "SEMENTINHA DO TUCXA";
 export const BAZAR_PIX_CITY = "CAMPINAS";
 
 export type BazarEvent = {
+  sector_config?: Sector[];
   id: string;
   client_name: string;
   name: string;
@@ -30,6 +32,10 @@ export type BazarEvent = {
 };
 
 export type BazarItemInput = {
+  sectorKey?: string | null;
+  sectorName?: string | null;
+  sectorUnit?: string | null;
+  originalItemId?: string | null;
   kind: "bazar" | "menu";
   name: string;
   quantity: number;
@@ -103,8 +109,9 @@ export function orderSignature(input: BazarOrderInput) {
       quantity: Number(item.quantity || 0),
       unitPrice: Number(item.unitPrice || 0),
       categoryPath: item.categoryPath?.trim() || "",
+      ...(item.sectorKey ? { sectorKey: item.sectorKey } : {}),
     }))
-    .sort((a, b) => `${a.kind}|${a.name}|${a.unitPrice}|${a.categoryPath}`.localeCompare(`${b.kind}|${b.name}|${b.unitPrice}|${b.categoryPath}`));
+    .sort((a, b) => `${a.kind}|${a.name}|${a.unitPrice}|${a.categoryPath}|${a.sectorKey || ""}`.localeCompare(`${b.kind}|${b.name}|${b.unitPrice}|${b.categoryPath}|${b.sectorKey || ""}`));
 
   return JSON.stringify({
     client: normalizeClientName(input.clientName),
@@ -254,7 +261,8 @@ export function getRequestSessionToken(request?: Request) {
 }
 
 export function signSession(email: string) {
-  const secret = process.env.BAZAR_SEMENTINHA_AUTH_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || "bazar-sementinha-dev";
+  const secret = process.env.BAZAR_SEMENTINHA_AUTH_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!secret) throw new Error("Bazar session secret not configured.");
   const exp = Date.now() + 1000 * 60 * 60 * 12;
   const payload = `${email}|${exp}`;
   const sig = createHmac("sha256", secret).update(payload).digest("hex");
@@ -263,7 +271,8 @@ export function signSession(email: string) {
 
 export function verifySession(token: string | null) {
   if (!token) return false;
-  const secret = process.env.BAZAR_SEMENTINHA_AUTH_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || "bazar-sementinha-dev";
+  const secret = process.env.BAZAR_SEMENTINHA_AUTH_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!secret) return false;
   try {
     const decoded = Buffer.from(token, "base64url").toString("utf8");
     const [email, expRaw, sig] = decoded.split("|");

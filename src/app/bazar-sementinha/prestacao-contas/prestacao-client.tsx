@@ -39,6 +39,9 @@ type Report = {
   metrics: { orders: number; clients: number; itemQuantity: number; averageTicket: number; paidOrders: number; pendingOrders: number };
   byPayment: Group[];
   byKind: Group[];
+  bySector?: Group[];
+  bySectorPaid?: Group[];
+  bySectorPrice?: Group[];
   byCategorySummary: CategorySummary[];
   byItem: Group[];
   byUnitPrice: Group[];
@@ -368,6 +371,9 @@ export function PrestacaoClient({ eventSelector = "" }: { eventSelector?: string
       ["Descrição", "Quantidade", "Receita", "Despesas", "Resultado", "% resultado"],
       ...report.byCategorySummary.map((item) => [item.label, item.quantity, item.revenue, item.expenses, item.result, percent(item.resultPercent)]),
       [],
+      ["Vendas por setor"], ["Setor", "Quantidade", "Vendas"], ...(report.bySector || []).map(item=>[item.label,item.quantity,item.total]), [],
+      ["Vendas pagas por setor"], ["Setor", "Quantidade", "Pago"], ...(report.bySectorPaid || []).map(item=>[item.label,item.quantity,item.total]), [],
+      ["Faixas de preço por setor"], ["Setor / preço", "Quantidade", "Vendas"], ...(report.bySectorPrice || []).map(item=>[item.label,item.quantity,item.total]), [],
       ["Itens vendidos do cardápio de alimentação"],
       ["Item", "Quantidade", "Total"],
       ...report.byItem.map((item) => [item.label, item.quantity, item.total]),
@@ -584,6 +590,9 @@ export function PrestacaoClient({ eventSelector = "" }: { eventSelector?: string
 
         <ReportTable title="1. Totais por forma de pagamento" rows={report.byPayment} />
         <CategorySummaryTable rows={report.byCategorySummary} />
+        <ReportTable title="Vendas por setor (inclui pendentes)" rows={report.bySector || []} totalHeader="Vendas"/>
+        <ReportTable title="Vendas pagas por setor" rows={report.bySectorPaid || []} totalHeader="Pago"/>
+        <ReportTable title="Faixas de preço por setor" rows={report.bySectorPrice || []} totalHeader="Vendas"/>
         <ReportTable title="3. Itens vendidos do cardápio de alimentação" rows={report.byItem} emptyText="Nenhum item de alimentação registrado." />
         <ParetoUnitPriceTable rows={report.byUnitPrice} />
         <PendingPaymentsTable rows={report.pendingPayments} />
@@ -1635,6 +1644,9 @@ function buildPrintHtml(report: Report, audience: AudienceFilter, comparisonRepo
     </div>
     ${htmlGroupTable("1. Totais por forma de pagamento", report.byPayment)}
     <section><h2>2. Totais por categoria/resumo</h2><table><thead><tr><th>Descrição</th><th>Qtd.</th><th>Receita</th><th>Despesas</th><th>Resultado</th><th>%</th></tr></thead><tbody>${report.byCategorySummary.map((row) => `<tr><td>${escapeHtml(row.label)}</td><td>${escapeHtml(number(row.quantity))}</td><td>${escapeHtml(brl(row.revenue))}</td><td>${escapeHtml(brl(row.expenses))}</td><td>${escapeHtml(brl(row.result))}</td><td>${escapeHtml(percent(row.resultPercent))}</td></tr>`).join("")}</tbody></table></section>
+    ${htmlGroupTable("Vendas por setor (inclui pendentes)", report.bySector || [])}
+    ${htmlGroupTable("Vendas pagas por setor", report.bySectorPaid || [])}
+    ${htmlGroupTable("Faixas de preço por setor", report.bySectorPrice || [])}
     ${htmlGroupTable("3. Itens vendidos do cardápio", report.byItem)}
     ${htmlParetoTable("4. Quantidade vendida por valor unitário — análise 80/20", report.byUnitPrice)}
     <section><h2>5. Pagamentos pendentes</h2><table><thead><tr><th>Cliente</th><th>Pedido</th><th>Itens</th><th>Data</th><th>Valor</th></tr></thead><tbody>${report.pendingPayments.map((row) => `<tr><td>${escapeHtml(row.clientName)}</td><td>#${escapeHtml(row.code)}</td><td>${escapeHtml(row.items)}</td><td>${escapeHtml(dateTime(row.createdAt))}</td><td>${escapeHtml(brl(row.total))}</td></tr>`).join("") || '<tr><td colspan="5">Não há pagamentos pendentes.</td></tr>'}</tbody></table></section>
