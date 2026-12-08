@@ -1405,11 +1405,11 @@ export default function AgendaVivaPublicaPage() {
             <div className="agenda-no-print flex flex-wrap items-center justify-center gap-1.5" aria-label="Visualização e período do calendário">
               <div className="inline-flex items-center gap-1" role="group" aria-label="Tipo de visualização">
                 <button type="button" onClick={() => setAnnualDisplay("monthly")} aria-pressed={annualDisplay === "monthly"}
-                  className={`rounded-full px-2 py-1 text-[0.65rem] font-bold ring-1 ${annualDisplay === "monthly" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>MENSAL</button>
+                  className={`rounded-full px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight ring-1 sm:px-2 sm:text-[0.65rem] ${annualDisplay === "monthly" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>MENSAL</button>
                 <button type="button" onClick={() => window.print()}
-                  className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.65rem] font-bold text-[#123D2C] ring-1 ring-[#B7D0BF]">PDF</button>
+                  className="rounded-full bg-[#E9F2E7] px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight text-[#123D2C] ring-1 ring-[#B7D0BF] sm:px-2 sm:text-[0.65rem]">PDF</button>
                 <button type="button" onClick={() => setAnnualDisplay("annual")} aria-pressed={annualDisplay === "annual"}
-                  className={`rounded-full px-2 py-1 text-[0.65rem] font-bold ring-1 ${annualDisplay === "annual" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>ANUAL</button>
+                  className={`rounded-full px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight ring-1 sm:px-2 sm:text-[0.65rem] ${annualDisplay === "annual" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>ANUAL</button>
               </div>
             </div>
             <AnnualCalendarView
@@ -1433,12 +1433,6 @@ export default function AgendaVivaPublicaPage() {
               }}
               showTitle={false}
             />
-            <div className="agenda-no-print flex flex-wrap justify-center gap-2" aria-label="Informações do calendário">
-              <button type="button" onClick={() => setHomePopup("legend")}
-                className="rounded-full border border-[#B7D0BF] bg-[#E9F2E7] px-3 py-1.5 text-xs font-bold text-[#123D2C]">Legendas e cores</button>
-              <button type="button" onClick={() => setHomePopup("responsible")}
-                className="rounded-full border border-[#B7D0BF] bg-white px-3 py-1.5 text-xs font-bold text-[#123D2C]">Responsáveis</button>
-            </div>
           </div>
         </ModalShell>
       )}
