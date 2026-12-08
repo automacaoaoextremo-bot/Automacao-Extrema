@@ -106,7 +106,6 @@ type EventTone = {
 const todayIso = saoPauloDateIso();
 // A Agenda Viva publica apresenta somente calendarios a partir de 2027.
 const MIN_PUBLIC_CALENDAR_YEAR = 2027;
-const MONTHS_PT = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 const saoPauloTimeZone = "America/Sao_Paulo";
 const weekDayLabels = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 const compactWeekDayLabels = ["D", "S", "T", "Q", "Q", "S", "S"];
@@ -829,7 +828,9 @@ export default function AgendaVivaPublicaPage() {
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [annualDisplay, setAnnualDisplay] = useState<AgendaCalendarDisplay>("annual");
   const [annualMonth, setAnnualMonth] = useState(0);
-  const [homePopup, setHomePopup] = useState<null | "legend" | "responsible" | "important">(null);
+  const [homePopup, setHomePopup] = useState<null | "legend" | "responsible" | "important" | "classification">(null);
+  const [introductionPopup, setIntroductionPopup] = useState<"why" | "how" | null>(null);
+  const [legendClassification, setLegendClassification] = useState<string | null>(null);
   const [annualGuideOpen, setAnnualGuideOpen] = useState(false);
   const [selectedDay, setSelectedDay] = useState<CalendarDay | null>(null);
   const [savingDefaults, setSavingDefaults] = useState(false);
@@ -1195,19 +1196,12 @@ export default function AgendaVivaPublicaPage() {
   }
 
 
-  /** Navegacao por seletores: menos espaco sem perder acesso a meses e anos. */
-  function selectCalendarYear(nextYear: number) {
-    if (!Number.isInteger(nextYear) || nextYear < MIN_PUBLIC_CALENDAR_YEAR) return;
-    setPeriodStart(new Date(Date.UTC(nextYear, annualMonth, 1, 12)));
-  }
-
+  /** Apenas os meses do calendário anual atualmente publicado, sem acesso a anos futuros não aprovados. */
   function selectCalendarMonth(nextMonth: number) {
     if (!Number.isInteger(nextMonth) || nextMonth < 0 || nextMonth > 11) return;
     setAnnualMonth(nextMonth);
-    setPeriodStart(new Date(Date.UTC(periodStart.getUTCFullYear(), nextMonth, 1, 12)));
+    setPeriodStart((current) => new Date(Date.UTC(current.getUTCFullYear(), nextMonth, 1, 12)));
   }
-
-  const calendarYears = Array.from({ length: 54 }, (_, index) => MIN_PUBLIC_CALENDAR_YEAR + index);
 
   function selectAnnualDay(isoDate: string, events: AnnualCalendarEvent[]) {
     if (events.length === 0) return;
@@ -1307,6 +1301,18 @@ export default function AgendaVivaPublicaPage() {
               <>
                 <section className="rounded-[1.75rem] bg-white/10 p-3 ring-1 ring-white/20 sm:p-4">
                   <div className="grid gap-3">
+                    <div className="grid gap-2" aria-label="Conheça a Agenda Viva">
+                      {([
+                        { key: "why" as const, label: "Por que consultar a Agenda Viva?" },
+                        { key: "how" as const, label: "Como consultar?" },
+                      ]).map((item) => (
+                        <button key={item.key} type="button" onClick={() => setIntroductionPopup(item.key)}
+                          className="flex min-h-17 flex-col items-center justify-center gap-1 rounded-2xl bg-[#E9F2E7] px-3 py-3 text-center text-sm font-semibold text-[#123D2C] ring-1 ring-white/30 transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+                          <span>{item.label}</span>
+                          <span className="text-[0.62rem] font-black tracking-widest text-[#3F6653]">TOQUE PARA CONTINUAR</span>
+                        </button>
+                      ))}
+                    </div>
                     <div className="grid grid-cols-1 gap-3" aria-label="Abrir calendário">
                       {calendarModeOptions.map((option) => (
                         <button
@@ -1322,16 +1328,6 @@ export default function AgendaVivaPublicaPage() {
                         </button>
                       ))}
                     </div>
-                    <div className="grid gap-2 text-left" aria-label="Conheça a Agenda Viva">
-                      <details className="group rounded-xl bg-white/10 px-3 py-3 text-white ring-1 ring-white/20">
-                        <summary className="cursor-pointer text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Por que consultar a Agenda Viva?</summary>
-                        <p className="mt-2 text-sm leading-6 text-white/95">Para organizar sua participação com antecedência, identificar dias de trabalhos e eventos e reduzir dúvidas sobre datas. Quando uma informação publicada é atualizada no sistema, a consulta passa a mostrar essa atualização.</p>
-                      </details>
-                      <details className="group rounded-xl bg-white/10 px-3 py-3 text-white ring-1 ring-white/20">
-                        <summary className="cursor-pointer text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">Como consultar?</summary>
-                        <p className="mt-2 text-sm leading-6 text-white/95">Toque em Agenda Viva do TUCXA, escolha a visão mensal ou anual e marque os calendários que deseja ver. Toque em um dia para consultar a atividade e o responsável. As cores ajudam a diferenciar os trabalhos e eventos.</p>
-                      </details>
-                    </div>
                   </div>
                 </section>
 
@@ -1340,6 +1336,47 @@ export default function AgendaVivaPublicaPage() {
           </div>
         </div>
       </section>
+
+      {introductionPopup && (
+        <ModalShell
+          title={introductionPopup === "why" ? "Por que consultar a Agenda Viva?" : "Como consultar a Agenda Viva?"}
+          onClose={() => setIntroductionPopup(null)}
+        >
+          {introductionPopup === "why" ? (
+            <section className="grid gap-3 rounded-2xl bg-[#E9F2E7] p-3 sm:p-5">
+              <p className="text-[0.65rem] font-black uppercase tracking-wider text-[#2F6B43]">Por que consultar</p>
+              <h3 className="text-lg font-black text-[#123D2C]">A informação certa facilita o planejamento de todos.</h3>
+              <p className="text-sm leading-6 text-[#395542]">A Agenda Viva reúne as datas dos trabalhos, eventos e atividades do TUCXA em um lugar só. Assim, é mais fácil se organizar e acompanhar alterações publicadas.</p>
+              {[
+                ["Para quem participa", "Consulte as datas e saiba quais atividades estão programadas antes de se deslocar."],
+                ["Para os Filhos da Corrente", "Acompanhe trabalhos, reuniões, mutirões e períodos de férias em um calendário compartilhado."],
+                ["Para a organização", "Utilize as informações publicadas para planejar responsabilidades e divulgar atividades com antecedência."],
+              ].map(([title, body]) => (
+                <article key={title} className="rounded-xl bg-white p-3 ring-1 ring-[#DCE8DF]">
+                  <h4 className="text-sm font-black text-[#123D2C]">{title}</h4>
+                  <p className="mt-1 text-xs leading-5 text-[#395542]">{body}</p>
+                </article>
+              ))}
+            </section>
+          ) : (
+            <section className="grid gap-3 rounded-2xl bg-[#E9F2E7] p-3 sm:p-5">
+              <p className="text-[0.65rem] font-black uppercase tracking-wider text-[#2F6B43]">Como consultar</p>
+              <h3 className="text-lg font-black text-[#123D2C]">Encontre as atividades em poucos toques.</h3>
+              {[
+                ["1. Abra o calendário", "Toque em Agenda Viva do TUCXA para consultar a programação."],
+                ["2. Escolha a visão", "Use MENSAL ou ANUAL. Na visão mensal, as setas ao lado do mês permitem avançar e voltar."],
+                ["3. Selecione os calendários", "Use a marca de seleção para mostrar ou ocultar atividades. Toque no nome de uma classificação para ver somente suas cores."],
+                ["4. Consulte os detalhes", "Toque em um dia para ver as atividades e os responsáveis disponíveis. Use PDF para imprimir ou salvar."],
+              ].map(([title, body]) => (
+                <article key={title} className="rounded-xl bg-white p-3 ring-1 ring-[#DCE8DF]">
+                  <h4 className="text-sm font-black text-[#123D2C]">{title}</h4>
+                  <p className="mt-1 text-xs leading-5 text-[#395542]">{body}</p>
+                </article>
+              ))}
+            </section>
+          )}
+        </ModalShell>
+      )}
 
       {annualGuideOpen && (
         <AnnualGuideModal
@@ -1374,22 +1411,6 @@ export default function AgendaVivaPublicaPage() {
                 <button type="button" onClick={() => setAnnualDisplay("annual")} aria-pressed={annualDisplay === "annual"}
                   className={`rounded-full px-2 py-1 text-[0.65rem] font-bold ring-1 ${annualDisplay === "annual" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>ANUAL</button>
               </div>
-              <label className="sr-only" htmlFor="agenda-viva-ano">Selecionar ano</label>
-              <select id="agenda-viva-ano" aria-label="Selecionar ano" value={periodStart.getUTCFullYear()}
-                onChange={(event) => selectCalendarYear(Number(event.target.value))}
-                className="max-w-[5.5rem] rounded-full border border-[#B7D0BF] bg-white px-1.5 py-1 text-[0.65rem] font-bold text-[#123D2C]">
-                {calendarYears.map((year) => <option key={year} value={year}>{year}</option>)}
-              </select>
-              {annualDisplay === "monthly" && (
-                <>
-                  <label className="sr-only" htmlFor="agenda-viva-mes">Selecionar mês</label>
-                  <select id="agenda-viva-mes" aria-label="Selecionar mês" value={annualMonth}
-                    onChange={(event) => selectCalendarMonth(Number(event.target.value))}
-                    className="max-w-[6.2rem] rounded-full border border-[#B7D0BF] bg-white px-1.5 py-1 text-[0.65rem] font-bold text-[#123D2C]">
-                    {MONTHS_PT.map((label, index) => <option key={label} value={index}>{label}</option>)}
-                  </select>
-                </>
-              )}
             </div>
             <AnnualCalendarView
               mode={calendarMode as AnnualCalendarMode}
@@ -1399,13 +1420,17 @@ export default function AgendaVivaPublicaPage() {
               display={annualDisplay}
               month={annualMonth}
               onChangeDisplay={setAnnualDisplay}
-              onChangeMonth={setAnnualMonth}
+              onChangeMonth={selectCalendarMonth}
               visibleMonths={annualDisplay === "monthly" ? [annualMonth] : undefined}
               classificationOptions={classificationOptions}
               selectedClassifications={selectedCalendarClassifications}
               onToggleClassification={toggleCalendarClassification}
               onSelectAllClassifications={() => setSelectedCalendarClassifications(null)}
               onOpenLegend={() => setHomePopup("legend")}
+              onOpenClassificationLegend={(value) => {
+                setLegendClassification(value);
+                setHomePopup("classification");
+              }}
               showTitle={false}
             />
             <div className="agenda-no-print flex flex-wrap justify-center gap-2" aria-label="Informações do calendário">
@@ -1420,7 +1445,7 @@ export default function AgendaVivaPublicaPage() {
 
       {homePopup && (
         <ModalShell
-          title={homePopup === "legend" ? "Legendas e cores" : homePopup === "important" ? "Datas Importantes" : "Atividades e Responsáveis"}
+          title={homePopup === "legend" ? "Legendas e cores" : homePopup === "important" ? "Datas Importantes" : homePopup === "classification" ? `Legenda de ${classificationOptions.find((item) => publicClassificationKey(item.value) === publicClassificationKey(legendClassification ?? ""))?.label ?? legendClassification ?? "Calendário"}` : "Atividades e Responsáveis"}
           onClose={() => setHomePopup(null)}
         >
           {homePopup === "legend" ? (
@@ -1431,6 +1456,11 @@ export default function AgendaVivaPublicaPage() {
                 Consultar Datas Importantes de {periodStart.getUTCFullYear()}
               </button>
             </div>
+          ) : homePopup === "classification" ? (
+            <AgendaUnifiedLegend
+              classification={legendClassification}
+              label={classificationOptions.find((item) => publicClassificationKey(item.value) === publicClassificationKey(legendClassification ?? ""))?.label}
+            />
           ) : homePopup === "important" ? (
             <AgendaImportantDates
               events={interactiveSourceEvents.filter((event) => publicClassificationKey(event.classification) === "umbanda" && !isAppointmentEvent(event))}

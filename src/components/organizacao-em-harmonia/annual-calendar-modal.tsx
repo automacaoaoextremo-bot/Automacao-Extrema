@@ -540,6 +540,7 @@ function MiniMonth({
   onlyEventDays = false,
   expanded = false,
   showJointGroupDays = false,
+  onChangeMonth,
 }: {
   events: AnnualCalendarEvent[];
   year: number;
@@ -552,6 +553,7 @@ function MiniMonth({
   onlyEventDays?: boolean;
   expanded?: boolean;
   showJointGroupDays?: boolean;
+  onChangeMonth?: (next: number) => void;
 }) {
   const days = useMemo(() => buildMonthDays(events, year, month), [events, month, year]);
   const isEvents = variant === "events";
@@ -576,18 +578,28 @@ function MiniMonth({
 
   return (
     <section className={`min-w-0 overflow-hidden ${isEvents ? "px-0.5" : "rounded-md bg-white/90 p-1 ring-1 ring-black/15"}`}>
-      <h3
-        className={`overflow-hidden text-ellipsis whitespace-nowrap text-center font-black uppercase ${
-          isEvents
-            ? "mb-1 font-serif normal-case text-[#4F4B4B]"
-            : isSementinha
-              ? "mb-1 bg-[#A7C494] py-1 tracking-[0.18em] text-white"
-              : "mb-1 border-b border-black/20 bg-[#EDE7DA] py-1 text-[#10251C]"
-        }`}
-        style={monthTitleStyle}
-      >
-        {monthName(month, isEvents)}
-      </h3>
+      <div className="relative">
+        <h3
+          className={`overflow-hidden text-ellipsis whitespace-nowrap text-center font-black uppercase ${
+            isEvents
+              ? "mb-1 font-serif normal-case text-[#4F4B4B]"
+              : isSementinha
+                ? "mb-1 bg-[#A7C494] py-1 tracking-[0.18em] text-white"
+                : "mb-1 border-b border-black/20 bg-[#EDE7DA] py-1 text-[#10251C]"
+          }`}
+          style={{ ...monthTitleStyle, ...(expanded && onChangeMonth ? { paddingLeft: "2.75rem", paddingRight: "2.75rem", minHeight: "2.25rem", display: "flex" as const, alignItems: "center" as const, justifyContent: "center" as const } : {}) }}
+        >
+          {monthName(month, isEvents)}
+        </h3>
+        {expanded && onChangeMonth && (
+          <div className="agenda-no-print pointer-events-none absolute inset-x-0 top-0 flex min-h-9 items-center justify-between px-1">
+            <button type="button" disabled={month === 0} onClick={() => onChangeMonth(month - 1)}
+              aria-label="Mês anterior" title="Mês anterior" className="pointer-events-auto flex min-h-9 min-w-10 items-center justify-center rounded-lg bg-white/90 text-lg font-bold text-[#123D2C] ring-1 ring-[#9EBCA5] disabled:cursor-not-allowed disabled:opacity-35">←</button>
+            <button type="button" disabled={month === 11} onClick={() => onChangeMonth(month + 1)}
+              aria-label="Próximo mês" title="Próximo mês" className="pointer-events-auto flex min-h-9 min-w-10 items-center justify-center rounded-lg bg-white/90 text-lg font-bold text-[#123D2C] ring-1 ring-[#9EBCA5] disabled:cursor-not-allowed disabled:opacity-35">→</button>
+          </div>
+        )}
+      </div>
       <div
         className={`grid min-w-0 grid-cols-7 text-center font-black ${
           isEvents
@@ -652,6 +664,7 @@ function AnnualGrid({
   allowEmptyDaySelection = false,
   onlyEventDays = false,
   showJointGroupDays = false,
+  onChangeMonth,
 }: {
   events: AnnualCalendarEvent[];
   year: number;
@@ -663,6 +676,7 @@ function AnnualGrid({
   allowEmptyDaySelection?: boolean;
   onlyEventDays?: boolean;
   showJointGroupDays?: boolean;
+  onChangeMonth?: (next: number) => void;
 }) {
   const months = visibleMonths ?? Array.from({ length: 12 }, (_, month) => month);
   return (
@@ -681,6 +695,7 @@ function AnnualGrid({
           onlyEventDays={onlyEventDays}
           expanded={months.length === 1}
           showJointGroupDays={showJointGroupDays}
+          onChangeMonth={months.length === 1 ? onChangeMonth : undefined}
         />
       ))}
     </div>
@@ -801,40 +816,43 @@ function calendarClassificationKey(value: string) {
   return key;
 }
 
-/** Uma legenda unica para a tela inicial: mesma paleta utilizada no calendario e PDF. */
-export function AgendaUnifiedLegend() {
-  const sections: Array<{ title: string; items: Array<{ label: string; color: string; text: string }> }> = [
-    {
-      title: "Umbanda",
-      items: [
-        ...activityLegend.slice(0, 5),
-        { label: "Reuniões", color: UMBANDA_TONES.meetings.background, text: UMBANDA_TONES.meetings.text },
-        { label: "Mutirões", color: UMBANDA_TONES.workParties.background, text: UMBANDA_TONES.workParties.text },
-        { label: "Férias / recesso", color: UMBANDA_TONES.vacation.background, text: UMBANDA_TONES.vacation.text },
-      ],
-    },
-    {
-      title: "Eventos",
-      items: [
-        ...featuredOtherActivities.map((item) => ({ label: item.label, color: item.background, text: item.text })),
-        { label: "Outros eventos", color: "#EDC68F", text: "#58351C" },
-      ],
-    },
-    {
-      title: "Demais calendários",
-      items: [
-        { label: "Social / comunidade", color: "#E7D9F1", text: "#43245C" },
-        { label: "Cursos / estudos", color: "#71C7BA", text: "#103D36" },
-        ...sementinhaLegend.map((item) => ({ label: `Sementinha · ${item.label}`, color: item.color, text: "#243129" })),
-        { label: "Outros", color: "#EDC68F", text: "#58351C" },
-      ],
-    },
+/** As legendas usam exatamente as cores homologadas do calendario; uma classificacao por vez no celular. */
+export function AgendaUnifiedLegend({ classification, label }: { classification?: string | null; label?: string }) {
+  type LegendItem = { label: string; color: string; text: string };
+  const umbanda: LegendItem[] = [
+    ...activityLegend.slice(0, 5),
+    { label: "Reuniões", color: UMBANDA_TONES.meetings.background, text: UMBANDA_TONES.meetings.text },
+    { label: "Mutirões", color: UMBANDA_TONES.workParties.background, text: UMBANDA_TONES.workParties.text },
+    { label: "Férias / recesso", color: UMBANDA_TONES.vacation.background, text: UMBANDA_TONES.vacation.text },
   ];
+  const eventos: LegendItem[] = [
+    ...featuredOtherActivities.map((item) => ({ label: item.label, color: item.background, text: item.text })),
+    { label: "Outros eventos", color: "#EDC68F", text: "#58351C" },
+  ];
+  const demais: LegendItem[] = [
+    { label: "Social / comunidade", color: "#E7D9F1", text: "#43245C" },
+    { label: "Cursos / estudos", color: "#71C7BA", text: "#103D36" },
+    ...sementinhaLegend.map((item) => ({ label: `Sementinha · ${item.label}`, color: item.color, text: "#243129" })),
+    { label: "Outros", color: "#EDC68F", text: "#58351C" },
+  ];
+  const sections: Array<{ title: string; items: LegendItem[] }> = classification == null ? [
+    { title: "Umbanda", items: umbanda },
+    { title: "Eventos", items: eventos },
+    { title: "Demais calendários", items: demais },
+  ] : (() => {
+    const key = calendarClassificationKey(classification);
+    if (key === "umbanda") return [{ title: label || "Umbanda", items: umbanda }];
+    if (key === "eventos") return [{ title: label || "Eventos", items: eventos }];
+    if (key === "social") return [{ title: label || "Social / comunidade", items: demais.slice(0, 1) }];
+    if (key.includes("estudo")) return [{ title: label || "Estudos", items: demais.slice(1, 2) }];
+    if (key.includes("sementinha")) return [{ title: label || "Sementinha", items: demais.slice(2, -1) }];
+    return [{ title: label || classification, items: demais.slice(-1) }];
+  })();
 
   return (
-    <div className="grid gap-4" aria-label="Cores das atividades da Agenda Viva">
+    <div className="grid gap-4" aria-label={classification ? `Legenda de ${label || classification}` : "Cores das atividades da Agenda Viva"}>
       <p className="text-xs font-semibold leading-5 text-[#395542]">
-        As cores identificam as atividades no calendário. Quando houver mais de uma atividade no mesmo dia, poderão aparecer duas ou mais cores.
+        {classification ? "Cores correspondentes ao calendário selecionado." : "As cores identificam as atividades no calendário. Quando houver mais de uma atividade no mesmo dia, poderão aparecer duas ou mais cores."}
       </p>
       {sections.map((section) => (
         <section key={section.title} className="rounded-2xl border border-[#DCE8DF] bg-white p-3">
@@ -880,6 +898,8 @@ function IntegratedCalendar({
   onToggleClassification,
   onSelectAllClassifications,
   onOpenLegend,
+  onOpenClassificationLegend,
+  onChangeMonth,
   showTitle = true,
 }: {
   events: AnnualCalendarEvent[];
@@ -897,6 +917,8 @@ function IntegratedCalendar({
   onToggleClassification?: (value: string) => void;
   onSelectAllClassifications?: () => void;
   onOpenLegend?: () => void;
+  onOpenClassificationLegend?: (value: string) => void;
+  onChangeMonth?: (next: number) => void;
   showTitle?: boolean;
 }) {
   return (
@@ -918,6 +940,7 @@ function IntegratedCalendar({
         allowEmptyDaySelection={allowEmptyDaySelection}
         onlyEventDays={onlyEventDays}
         showJointGroupDays
+        onChangeMonth={onChangeMonth}
       />
       {year < 2027 ? (
         <div className="mt-2 flex flex-wrap gap-1.5 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-[#123D2C] ring-1 ring-[#DCE8DF]" aria-label="Classificações exibidas">
@@ -944,29 +967,39 @@ function IntegratedCalendar({
               </div>
             </div>
           </div>
-          {classificationOptions.length ? classificationOptions.map((item) => {
-            const isSelected = selectedClassifications === null ||
-              selectedClassifications.some((selected) => calendarClassificationKey(selected) === calendarClassificationKey(item.value));
-            const chipClass = `rounded-full border px-2.5 py-1 text-[0.65rem] font-bold leading-tight transition sm:text-xs ${
-              isSelected
-                ? "border-[#9EBCA5] bg-[#E9F2E7] text-[#123D2C]"
-                : "border-[#CAD6CE] bg-[#F7F9F7] text-[#58685D] opacity-75"
-            }`;
-            return onToggleClassification ? (
-              <button key={item.value} type="button" aria-pressed={isSelected} onClick={() => onToggleClassification(item.value)}
-                className={chipClass} title={`${isSelected ? "Ocultar" : "Exibir"} ${item.label}`}>
-                {isSelected ? "✓ " : "○ "}{item.label}
-              </button>
-            ) : (
-              <span key={item.value} className={chipClass}>{item.label}</span>
-            );
-          }) : <span>Nenhum calendário cadastrado</span>}
           {onSelectAllClassifications && (
             <button type="button" onClick={onSelectAllClassifications}
-              className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.65rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC]">
+              className="rounded-full bg-[#E9F2E7] px-2.5 py-1.5 text-[0.65rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC]">
               Marcar todos
             </button>
           )}
+          {classificationOptions.length ? [...classificationOptions]
+            .sort((a, b) => Number(calendarClassificationKey(a.value) === "umbanda") - Number(calendarClassificationKey(b.value) === "umbanda"))
+            .map((item) => {
+            const isSelected = selectedClassifications === null ||
+              selectedClassifications.some((selected) => calendarClassificationKey(selected) === calendarClassificationKey(item.value));
+            const chipClass = `inline-flex min-h-8 items-center gap-0.5 rounded-full border text-[0.65rem] font-bold leading-tight transition sm:text-xs ${
+              isSelected
+                ? "border-[#9EBCA5] bg-[#E9F2E7] text-[#123D2C]"
+                : "border-[#CAD6CE] bg-[#F7F9F7] text-[#58685D]"
+            }`;
+            return onToggleClassification ? (
+              <span key={item.value} className={chipClass}>
+                <button type="button" aria-pressed={isSelected} onClick={() => onToggleClassification(item.value)}
+                  className="flex min-h-8 min-w-8 items-center justify-center rounded-l-full px-1.5 focus-visible:outline-2 focus-visible:outline-offset-2"
+                  aria-label={`${isSelected ? "Ocultar" : "Exibir"} eventos do calendário ${item.label}`}
+                  title={`${isSelected ? "Ocultar" : "Exibir"} eventos de ${item.label}`}>{isSelected ? "✓" : "○"}</button>
+                <button type="button" onClick={() => onOpenClassificationLegend?.(item.value)}
+                  disabled={!onOpenClassificationLegend}
+                  className="min-h-8 rounded-r-full py-1 pl-0.5 pr-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-default"
+                  aria-label={`Ver somente a legenda de ${item.label}`} title={`Legenda de ${item.label}`}>
+                  {item.label}
+                </button>
+              </span>
+            ) : (
+              <span key={item.value} className={`${chipClass} px-2.5 py-1.5`}>{item.label}</span>
+            );
+          }) : <span>Nenhum calendário cadastrado</span>}
         </div>
       </div>
       )}
@@ -1001,6 +1034,7 @@ export function AnnualCalendarView({
   onToggleClassification,
   onSelectAllClassifications,
   onOpenLegend,
+  onOpenClassificationLegend,
   showTitle,
 }: {
   mode: AnnualCalendarMode;
@@ -1024,6 +1058,7 @@ export function AnnualCalendarView({
   onToggleClassification?: (value: string) => void;
   onSelectAllClassifications?: () => void;
   onOpenLegend?: () => void;
+  onOpenClassificationLegend?: (value: string) => void;
   showTitle?: boolean;
 }) {
   if (mode === "others") return <OthersCalendar events={events} year={year} onSelectDay={onSelectDay} display={display} month={month} onChangeDisplay={onChangeDisplay} onChangeMonth={onChangeMonth} onShowDetails={onShowDetails} />;
@@ -1048,6 +1083,8 @@ export function AnnualCalendarView({
         onToggleClassification={onToggleClassification}
         onSelectAllClassifications={onSelectAllClassifications}
         onOpenLegend={onOpenLegend}
+        onOpenClassificationLegend={onOpenClassificationLegend}
+        onChangeMonth={onChangeMonth}
         showTitle={showTitle}
       />
     );
