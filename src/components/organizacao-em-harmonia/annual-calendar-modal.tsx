@@ -951,11 +951,11 @@ function IntegratedCalendar({
         </div>
       ) : (
       <div className="mt-2 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-[#123D2C] ring-1 ring-[#DCE8DF]" aria-label="Calendários disponíveis">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
           <div className="group relative inline-flex items-center">
             <button type="button" onClick={onOpenLegend} title="Abrir a legenda de cores da Agenda Viva"
               aria-label="Calendários e legendas: ver as cores das atividades"
-              className="rounded-full bg-[#F1F6F1] px-2.5 py-1 text-[0.65rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C]">
+              className="rounded-full bg-[#F1F6F1] px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C] sm:text-[0.65rem]">
               Calendários/legendas
             </button>
             <div className="pointer-events-none absolute bottom-full left-0 z-30 mb-2 hidden max-h-64 w-[min(85vw,18rem)] overflow-y-auto rounded-xl border border-[#B6D0BC] bg-white p-2 shadow-xl group-hover:block group-focus-within:block" role="tooltip">
@@ -969,37 +969,42 @@ function IntegratedCalendar({
           </div>
           {onSelectAllClassifications && (
             <button type="button" onClick={onSelectAllClassifications}
-              className="rounded-full bg-[#E9F2E7] px-2.5 py-1.5 text-[0.65rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC]">
+              className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] sm:text-[0.65rem]">
               Marcar todos
             </button>
           )}
+        </div>
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2" aria-label="Selecionar calendários por classificação">
           {classificationOptions.length ? [...classificationOptions]
             .sort((a, b) => Number(calendarClassificationKey(a.value) === "umbanda") - Number(calendarClassificationKey(b.value) === "umbanda"))
             .map((item) => {
-            const isSelected = selectedClassifications === null ||
-              selectedClassifications.some((selected) => calendarClassificationKey(selected) === calendarClassificationKey(item.value));
-            const chipClass = `inline-flex min-h-8 items-center gap-0.5 rounded-full border text-[0.65rem] font-bold leading-tight transition sm:text-xs ${
-              isSelected
-                ? "border-[#9EBCA5] bg-[#E9F2E7] text-[#123D2C]"
-                : "border-[#CAD6CE] bg-[#F7F9F7] text-[#58685D]"
-            }`;
-            return onToggleClassification ? (
-              <span key={item.value} className={chipClass}>
-                <button type="button" aria-pressed={isSelected} onClick={() => onToggleClassification(item.value)}
-                  className="flex min-h-8 min-w-8 items-center justify-center rounded-l-full px-1.5 focus-visible:outline-2 focus-visible:outline-offset-2"
-                  aria-label={`${isSelected ? "Ocultar" : "Exibir"} eventos do calendário ${item.label}`}
-                  title={`${isSelected ? "Ocultar" : "Exibir"} eventos de ${item.label}`}>{isSelected ? "✓" : "○"}</button>
-                <button type="button" onClick={() => onOpenClassificationLegend?.(item.value)}
-                  disabled={!onOpenClassificationLegend}
-                  className="min-h-8 rounded-r-full py-1 pl-0.5 pr-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-default"
-                  aria-label={`Ver somente a legenda de ${item.label}`} title={`Legenda de ${item.label}`}>
-                  {item.label}
-                </button>
-              </span>
-            ) : (
-              <span key={item.value} className={`${chipClass} px-2.5 py-1.5`}>{item.label}</span>
-            );
-          }) : <span>Nenhum calendário cadastrado</span>}
+              const isSelected = selectedClassifications === null ||
+                selectedClassifications.some((selected) => calendarClassificationKey(selected) === calendarClassificationKey(item.value));
+              const chipClass = `flex min-h-8 min-w-0 w-full items-stretch overflow-hidden rounded-lg border text-[0.55rem] font-bold leading-tight transition sm:text-[0.65rem] ${
+                isSelected
+                  ? "border-[#9EBCA5] bg-[#E9F2E7] text-[#123D2C]"
+                  : "border-[#CAD6CE] bg-[#F7F9F7] text-[#58685D]"
+              }`;
+              return onToggleClassification ? (
+                <div key={item.value} className={chipClass}>
+                  <button type="button" aria-pressed={isSelected} onClick={() => onToggleClassification(item.value)}
+                    className="flex w-6 shrink-0 items-center justify-center border-r border-[#B6D0BC]/60 focus-visible:outline-2 focus-visible:outline-offset-2"
+                    aria-label={`${isSelected ? "Ocultar" : "Exibir"} eventos do calendário ${item.label}`}
+                    title={`${isSelected ? "Ocultar" : "Exibir"} eventos de ${item.label}`}>{isSelected ? "✓" : "○"}</button>
+                  <button type="button" onClick={() => {
+                    onToggleClassification(item.value);
+                    onOpenClassificationLegend?.(item.value);
+                  }}
+                    className="min-w-0 flex-1 px-0.5 py-1 text-center [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 sm:px-1"
+                    aria-label={`Ver a legenda e ${isSelected ? "ocultar" : "exibir"} ${item.label}`}
+                    title={`Ver legenda e ${isSelected ? "ocultar" : "exibir"} ${item.label}`}>
+                    {item.label}
+                  </button>
+                </div>
+              ) : (
+                <span key={item.value} className={`${chipClass} items-center justify-center px-1 py-1 text-center [overflow-wrap:anywhere]`}>{item.label}</span>
+              );
+            }) : <span className="col-span-3">Nenhum calendário cadastrado</span>}
         </div>
       </div>
       )}
