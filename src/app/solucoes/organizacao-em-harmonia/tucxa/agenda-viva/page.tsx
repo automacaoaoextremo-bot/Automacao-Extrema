@@ -826,6 +826,9 @@ export default function AgendaVivaPublicaPage() {
   });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
+  // Feedback imediato enquanto a grade anual (12 meses) esta sendo preparada.
+  const [calendarOpening, setCalendarOpening] = useState(false);
+  const calendarOpeningTimer = useRef<number | null>(null);
   const [annualDisplay, setAnnualDisplay] = useState<AgendaCalendarDisplay>("annual");
   const [annualMonth, setAnnualMonth] = useState(0);
   const [homePopup, setHomePopup] = useState<null | "legend" | "responsible" | "important" | "classification">(null);
@@ -898,6 +901,13 @@ export default function AgendaVivaPublicaPage() {
       window.clearTimeout(timer);
     };
   }, [load]);
+
+  useEffect(() => () => {
+    if (calendarOpeningTimer.current !== null) {
+      window.clearTimeout(calendarOpeningTimer.current);
+      calendarOpeningTimer.current = null;
+    }
+  }, []);
 
   const eventTypeLabels = useMemo(() => {
     return new Map((payload?.filters?.eventTypes ?? []).map((option) => [option.value, option.label]));
@@ -1189,10 +1199,18 @@ export default function AgendaVivaPublicaPage() {
   }
 
   function openCalendarMode(nextMode: CalendarMode) {
-    selectCalendarMode(nextMode);
-    setAnnualDisplay("annual");
-    setAnnualMonth(periodStart.getUTCMonth());
-    setCalendarOpen(true);
+    if (calendarOpening || calendarOpeningTimer.current !== null) return;
+    // Primeiro pinta o estado de carregamento no botao. Montar o calendario
+    // no mesmo clique pode bloquear o primeiro feedback em celulares lentos.
+    setCalendarOpening(true);
+    calendarOpeningTimer.current = window.setTimeout(() => {
+      calendarOpeningTimer.current = null;
+      selectCalendarMode(nextMode);
+      setAnnualDisplay("annual");
+      setAnnualMonth(periodStart.getUTCMonth());
+      setCalendarOpen(true);
+      setCalendarOpening(false);
+    }, 80);
   }
 
 
@@ -1320,11 +1338,23 @@ export default function AgendaVivaPublicaPage() {
                           type="button"
                           onClick={() => openCalendarMode(option.value)}
                           title={option.description}
-                          aria-label={`Abrir ${option.label}`}
-                          className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl bg-white px-2 py-4 text-center text-sm font-black leading-tight text-[#123D2C] shadow-sm ring-1 ring-[#123D2C]/15 transition hover:bg-[#E9F2E7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C] sm:text-lg"
+                          disabled={calendarOpening}
+                          aria-busy={calendarOpening}
+                          aria-label={calendarOpening ? "Abrindo Agenda Viva do TUCXA" : `Abrir ${option.label}`}
+                          className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl bg-white px-2 py-4 text-center text-sm font-black leading-tight text-[#123D2C] shadow-sm ring-1 ring-[#123D2C]/15 transition hover:bg-[#E9F2E7] disabled:cursor-progress focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C] sm:text-lg"
                         >
-                          <span>{option.label}</span>
-                          <span className="text-[0.6rem] font-black uppercase tracking-widest text-[#2F6B43]">CONSULTAR O CALENDÁRIO</span>
+                          {calendarOpening ? (
+                            <span role="status" aria-live="polite" className="flex flex-col items-center gap-2">
+                              <span aria-hidden="true" className="h-5 w-5 animate-spin rounded-full border-2 border-[#123D2C]/20 border-t-[#123D2C]" />
+                              <span>Abrindo Agenda Viva...</span>
+                              <span className="text-[0.62rem] font-semibold text-[#2F6B43]">Preparando o calendário para consulta</span>
+                            </span>
+                          ) : (
+                            <>
+                              <span>{option.label}</span>
+                              <span className="text-[0.6rem] font-black uppercase tracking-widest text-[#2F6B43]">CONSULTAR O CALENDÁRIO</span>
+                            </>
+                          )}
                         </button>
                       ))}
                     </div>
