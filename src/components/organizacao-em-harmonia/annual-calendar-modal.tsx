@@ -974,6 +974,9 @@ function IntegratedCalendar({
             </button>
           )}
         </div>
+        <p className="mb-2 rounded-lg bg-[#F1F6F1] px-2 py-1.5 text-[0.62rem] font-medium leading-snug text-[#355743]" aria-label="Orientações para selecionar calendários">
+          Toque no ✓ para mostrar ou ocultar os eventos de um calendário. Toque no nome para consultar a legenda de cores.
+        </p>
         <div className="grid grid-cols-3 gap-1.5 sm:gap-2" aria-label="Selecionar calendários por classificação">
           {classificationOptions.length ? [...classificationOptions]
             .sort((a, b) => Number(calendarClassificationKey(a.value) === "umbanda") - Number(calendarClassificationKey(b.value) === "umbanda"))
@@ -991,13 +994,11 @@ function IntegratedCalendar({
                     className="flex w-6 shrink-0 items-center justify-center border-r border-[#B6D0BC]/60 focus-visible:outline-2 focus-visible:outline-offset-2"
                     aria-label={`${isSelected ? "Ocultar" : "Exibir"} eventos do calendário ${item.label}`}
                     title={`${isSelected ? "Ocultar" : "Exibir"} eventos de ${item.label}`}>{isSelected ? "✓" : "○"}</button>
-                  <button type="button" onClick={() => {
-                    onToggleClassification(item.value);
-                    onOpenClassificationLegend?.(item.value);
-                  }}
+                  <button type="button" onClick={() => onOpenClassificationLegend?.(item.value)}
+                    disabled={!onOpenClassificationLegend}
                     className="min-w-0 flex-1 px-0.5 py-1 text-center [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 sm:px-1"
-                    aria-label={`Ver a legenda e ${isSelected ? "ocultar" : "exibir"} ${item.label}`}
-                    title={`Ver legenda e ${isSelected ? "ocultar" : "exibir"} ${item.label}`}>
+                    aria-label={`Ver a legenda de cores de ${item.label}`}
+                    title={`Ver legenda de cores de ${item.label}`}>
                     {item.label}
                   </button>
                 </div>
