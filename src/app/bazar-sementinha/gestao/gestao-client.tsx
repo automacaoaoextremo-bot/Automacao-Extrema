@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { CardapioImagemGestao } from "@/components/bazar-sementinha/cardapio-imagem-gestao";
 import { ClientesGestao } from "@/components/bazar-sementinha/clientes-gestao";
 import { SetoresGestao } from "@/components/bazar-sementinha/setores-gestao";
 import type { Sector } from "@/lib/bazar-sectors";
@@ -22,6 +23,7 @@ type Order = {
 };
 type Expense = { id: string; category: string; description: string; amount: number; status: string; notes?: string | null; created_at?: string | null };
 type BazarEvent = {
+  menu_poster?: { path: string | null; showImage: boolean; showText: boolean } | null;
   sector_config?: Sector[];
   id: string;
   name: string;
@@ -451,6 +453,7 @@ export function GestaoClient() {
           {section === "cardapio" && (
             <section className="min-w-0 rounded-3xl border border-[#dfe8df] bg-white p-4 shadow-sm sm:p-5">
               <h2 className="text-xl font-black sm:text-2xl">Cardápio</h2>
+              {selectedEvent && <CardapioImagemGestao key={selectedEvent.id} eventId={selectedEvent.id} eventName={`${selectedEvent.name} · ${eventDate(selectedEvent.event_date)}`} initial={selectedEvent.menu_poster} onSaved={loadEvents} />}
               <div className="mt-4 grid min-w-0 gap-2 md:grid-cols-[1fr_1.4fr_1fr_1fr_auto]">
                 <input value={menu.category} onChange={(e) => setMenu({ ...menu, category: e.target.value })} placeholder="Categoria" className="rounded-2xl border border-[#dfe8df] px-4 py-3" />
                 <input value={menu.name} onChange={(e) => setMenu({ ...menu, name: e.target.value })} placeholder="Item" className="rounded-2xl border border-[#dfe8df] px-4 py-3" />

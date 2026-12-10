@@ -1,7 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { BazarHeader } from "@/components/bazar-sementinha/bazar-header";
-import { formatBazarDate, getBazarEvent, LEGACY_BAZAR_EVENT_SLUG } from "@/lib/bazar-sementinha";
+import { formatBazarDate, LEGACY_BAZAR_EVENT_SLUG } from "@/lib/bazar-sementinha";
+import { getPublicMenuEvent, readMenuPoster } from "@/lib/bazar-menu-poster";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
@@ -32,17 +33,6 @@ type MenuItemView = {
   sort_order: number;
 };
 
-const fallbackMenuItems: MenuItemView[] = [
-  { id: "fallback-torta", category: "Tortas", name: "Torta salgada", description: "Torta salgada.", unit_label: "pedaço", price: 10, sort_order: 10 },
-  { id: "fallback-salgados", category: "Salgados", name: "Salgados assado/frito", description: "Salgados assados ou fritos.", unit_label: "unidade", price: 10, sort_order: 10 },
-  { id: "fallback-pudim", category: "Doces", name: "Pudim", description: "Pudim.", unit_label: "pedaço", price: 10, sort_order: 10 },
-  { id: "fallback-bolo", category: "Doces", name: "Bolo", description: "Bolo.", unit_label: "pedaço", price: 12, sort_order: 20 },
-  { id: "fallback-morango", category: "Doces", name: "Morango com chocolate no palito", description: "Morango com chocolate no palito.", unit_label: "unidade", price: 12, sort_order: 30 },
-  { id: "fallback-refrigerante", category: "Bebidas", name: "Refrigerante", description: "Refrigerante.", unit_label: "unidade", price: 7, sort_order: 10 },
-  { id: "fallback-suco", category: "Bebidas", name: "Suco", description: "Suco.", unit_label: "copo", price: 6, sort_order: 20 },
-  { id: "fallback-agua", category: "Bebidas", name: "Água com e sem gás", description: "Água com ou sem gás.", unit_label: "unidade", price: 5, sort_order: 30 },
-];
-
 function formatBRL(value: number) {
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value || 0);
 }
@@ -56,7 +46,7 @@ function slugify(value: string) {
     .replace(/(^-|-$)/g, "");
 }
 
-async function getMenuItems(eventId: string): Promise<MenuItemView[]> {
+async function getMenuItems(eventId: string): Promise<MenuItemView[] | null> {
   try {
     const { data, error } = await supabaseAdmin
       .from("bazar_menu_items")
@@ -78,9 +68,9 @@ async function getMenuItems(eventId: string): Promise<MenuItemView[]> {
       sort_order: Number(item.sort_order || 50),
     }));
 
-    return items.length > 0 ? items : fallbackMenuItems;
+    return items;
   } catch {
-    return fallbackMenuItems;
+    return null;
   }
 }
 
@@ -94,13 +84,16 @@ export default async function CardapioBazarSementinhaPage({ searchParams }: Card
   const publicContextSuffix = publicContextToken ? `?cliente=${encodeURIComponent(publicContextToken)}` : "";
   const pedidoHref = `/bazar-sementinha/pedidos${publicContextSuffix}`;
 
-  const event = await getBazarEvent();
+  const event = await getPublicMenuEvent().catch(() => null);
+  if (!event) return <><BazarHeader active="cardapio" publicView={Boolean(publicContextToken)} publicContextToken={publicContextToken}/><main className="mx-auto max-w-3xl p-6"><h1 className="text-2xl font-black">Cardápio temporariamente indisponível</h1><p>Não foi possível identificar o evento público. Tente novamente em instantes.</p></main></>;
   const eventDate = formatBazarDate(event.event_date);
   const isCurrentPosterEvent = event.event_date?.slice(0, 10) === "2026-08-29";
   const showLegacyMedia = event.slug === LEGACY_BAZAR_EVENT_SLUG;
-  const posterSrc = isCurrentPosterEvent ? CURRENT_POSTER_SRC : showLegacyMedia ? LEGACY_POSTER_SRC : null;
-
-  const menuItems = await getMenuItems(event.id);
+  const posterConfig = readMenuPoster(event.menu_poster, event.id);
+  const loadedMenu = await getMenuItems(event.id);
+  const menuItems = loadedMenu || [];
+  const posterSrc = loadedMenu === null ? null : posterConfig ? (posterConfig.showImage && posterConfig.path ? `/api/bazar-sementinha/menu-poster?v=${encodeURIComponent(posterConfig.path)}` : null) : isCurrentPosterEvent ? CURRENT_POSTER_SRC : showLegacyMedia ? LEGACY_POSTER_SRC : null;
+  const expandMenu = !posterSrc || posterConfig?.showText !== false;
   const categories = [
     ...categoryOrder.filter((category) => menuItems.some((item) => item.category === category)),
     ...Array.from(new Set(menuItems.map((item) => item.category))).filter((category) => !categoryOrder.includes(category)),
@@ -142,6 +135,7 @@ export default async function CardapioBazarSementinhaPage({ searchParams }: Card
               <figure className="mx-auto max-w-[760px] overflow-hidden rounded-[2rem] border border-[#aab977]/60 bg-[#fffaf0] p-1.5 shadow-[0_22px_55px_rgba(61,78,33,0.18)] sm:p-2">
                 <Image
                   src={posterSrc}
+                  unoptimized={posterSrc.startsWith("/api/")}
                   alt={`Cardápio da Cantina do Sementinha - ${eventDate}`}
                   width={1024}
                   height={1536}
@@ -154,7 +148,7 @@ export default async function CardapioBazarSementinhaPage({ searchParams }: Card
               <div className="mx-auto max-w-3xl rounded-[2rem] border border-[#d6dec5] bg-[#fffaf0] p-6 text-center shadow-sm">
                 <p className="text-sm font-black uppercase tracking-[0.16em] text-[#779035]">Cardápio do evento</p>
                 <h2 className="mt-2 text-2xl font-black">{event.name}</h2>
-                <p className="mt-3 text-[#60705a]">Os itens cadastrados para este evento estão disponíveis logo abaixo.</p>
+                <p className="mt-3 text-[#60705a]">{loadedMenu === null ? "Não foi possível consultar os preços atuais. Tente novamente em instantes." : "Os itens cadastrados para este evento estão disponíveis logo abaixo."}</p>
               </div>
             )}
 
@@ -166,7 +160,7 @@ export default async function CardapioBazarSementinhaPage({ searchParams }: Card
                 Fazer pedido
               </Link>
               <a
-                href="#cardapio-operacional"
+                href="#lista-cardapio"
                 className="rounded-full border border-[#7f9946]/35 bg-[#fffaf0] px-6 py-3.5 text-center text-sm font-black uppercase tracking-[0.1em] text-[#395d26] shadow-sm"
               >
                 Ver itens em texto
@@ -180,6 +174,8 @@ export default async function CardapioBazarSementinhaPage({ searchParams }: Card
           </div>
         </section>
 
+        <details id="lista-cardapio" open={expandMenu} className="bg-[#fffdf7]">
+          <summary className="mx-auto max-w-5xl cursor-pointer px-4 py-3 font-bold">Consultar lista de produtos e preços</summary>
         <section id="cardapio-operacional" className="scroll-mt-44 border-t border-[#d6dec5] bg-[#fffdf7] px-3 py-8 sm:px-5 sm:py-12">
           <div className="mx-auto w-full max-w-5xl">
             <div className="mx-auto max-w-3xl text-center">
@@ -190,6 +186,7 @@ export default async function CardapioBazarSementinhaPage({ searchParams }: Card
               </p>
             </div>
 
+            {loadedMenu === null ? <p role="status" className="mt-4 text-center text-red-800">Cardápio temporariamente indisponível. Nenhum preço antigo será apresentado.</p> : menuItems.length === 0 ? <p className="mt-4 text-center">Nenhum produto ativo neste evento.</p> : null}
             <div className="mt-7 flex flex-wrap justify-center gap-2">
               {categories.map((category) => (
                 <a
@@ -244,7 +241,9 @@ export default async function CardapioBazarSementinhaPage({ searchParams }: Card
           </div>
         </section>
 
-        {showLegacyMedia ? (
+        </details>
+
+        {showLegacyMedia && loadedMenu !== null ? (
           <section className="border-t border-[#d6dec5] bg-[#f5f0df] px-3 py-8 sm:px-5">
             <div className="mx-auto max-w-4xl rounded-[2rem] border border-[#d7dfca] bg-white p-4 shadow-sm sm:p-6">
               <h2 className="text-xl font-black">Material histórico do bazar de 04/07/2026</h2>
