@@ -11,6 +11,7 @@ export const BAZAR_PIX_RECEIVER = "SEMENTINHA DO TUCXA";
 export const BAZAR_PIX_CITY = "CAMPINAS";
 
 export type BazarEvent = {
+  menu_poster?: unknown;
   sector_config?: Sector[];
   id: string;
   client_name: string;
