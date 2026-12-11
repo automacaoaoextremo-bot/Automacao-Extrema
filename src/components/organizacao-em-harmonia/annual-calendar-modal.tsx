@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 
 export type AnnualCalendarMode = "tucxa" | "others" | "events" | "sementinha" | "mine" | "all";
 
@@ -653,7 +653,7 @@ function MiniMonth({
   );
 }
 
-function AnnualGrid({
+const AnnualGrid = memo(function AnnualGrid({
   events,
   year,
   toneFor,
@@ -700,7 +700,7 @@ function AnnualGrid({
       ))}
     </div>
   );
-}
+});
 
 type FocusedCalendarProps = {
   events: AnnualCalendarEvent[];
@@ -900,6 +900,8 @@ function IntegratedCalendar({
   onOpenLegend,
   onOpenClassificationLegend,
   onChangeMonth,
+  filtersUpdating = false,
+  pendingClassification = null,
   showTitle = true,
 }: {
   events: AnnualCalendarEvent[];
@@ -919,6 +921,8 @@ function IntegratedCalendar({
   onOpenLegend?: () => void;
   onOpenClassificationLegend?: (value: string) => void;
   onChangeMonth?: (next: number) => void;
+  filtersUpdating?: boolean;
+  pendingClassification?: string | null;
   showTitle?: boolean;
 }) {
   return (
@@ -929,6 +933,9 @@ function IntegratedCalendar({
           {subtitle && <p className="mt-1 text-xs font-semibold text-slate-600">{subtitle}</p>}
         </div>
       )}
+      <p className="agenda-no-print mb-2 rounded-lg bg-white/80 px-2 py-1.5 text-center text-[0.68rem] font-semibold text-[#355743] ring-1 ring-[#DCE8DF]" role="note">
+        Toque na data para detalhes
+      </p>
       <AnnualGrid
         events={events}
         year={year}
@@ -968,21 +975,26 @@ function IntegratedCalendar({
             </div>
           </div>
           {onSelectAllClassifications && (
-            <button type="button" onClick={onSelectAllClassifications}
-              className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] sm:text-[0.65rem]">
-              Marcar todos
+            <button type="button" onClick={onSelectAllClassifications} disabled={filtersUpdating}
+              className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 sm:text-[0.65rem]">
+              {filtersUpdating && !pendingClassification ? "Atualizando..." : "Marcar todos"}
             </button>
           )}
         </div>
         <p className="mb-2 rounded-lg bg-[#F1F6F1] px-2 py-1.5 text-[0.62rem] font-medium leading-snug text-[#355743]" aria-label="Orientações para selecionar calendários">
           Toque no ✓ para mostrar ou ocultar os eventos de um calendário. Toque no nome para consultar a legenda de cores.
         </p>
-        <div className="grid grid-cols-3 gap-1.5 sm:gap-2" aria-label="Selecionar calendários por classificação">
+        <p className="agenda-no-print text-[0.6rem] font-semibold text-[#355743]" role="status" aria-live="polite" aria-atomic="true">
+          {filtersUpdating ? "Atualizando calendários..." : ""}
+        </p>
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2" aria-label="Selecionar calendários por classificação" aria-busy={filtersUpdating}>
           {classificationOptions.length ? [...classificationOptions]
             .sort((a, b) => Number(calendarClassificationKey(a.value) === "umbanda") - Number(calendarClassificationKey(b.value) === "umbanda"))
             .map((item) => {
               const isSelected = selectedClassifications === null ||
                 selectedClassifications.some((selected) => calendarClassificationKey(selected) === calendarClassificationKey(item.value));
+              const updatingThisItem = filtersUpdating && Boolean(pendingClassification) &&
+                calendarClassificationKey(pendingClassification ?? "") === calendarClassificationKey(item.value);
               const chipClass = `flex min-h-8 min-w-0 w-full items-stretch overflow-hidden rounded-lg border text-[0.55rem] font-bold leading-tight transition sm:text-[0.65rem] ${
                 isSelected
                   ? "border-[#9EBCA5] bg-[#E9F2E7] text-[#123D2C]"
@@ -990,10 +1002,15 @@ function IntegratedCalendar({
               }`;
               return onToggleClassification ? (
                 <div key={item.value} className={chipClass}>
-                  <button type="button" aria-pressed={isSelected} onClick={() => onToggleClassification(item.value)}
-                    className="flex w-6 shrink-0 items-center justify-center border-r border-[#B6D0BC]/60 focus-visible:outline-2 focus-visible:outline-offset-2"
+                  <button type="button" aria-pressed={isSelected} aria-busy={Boolean(updatingThisItem)}
+                    onClick={() => onToggleClassification(item.value)} disabled={filtersUpdating}
+                    className="flex w-6 shrink-0 items-center justify-center border-r border-[#B6D0BC]/60 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait"
                     aria-label={`${isSelected ? "Ocultar" : "Exibir"} eventos do calendário ${item.label}`}
-                    title={`${isSelected ? "Ocultar" : "Exibir"} eventos de ${item.label}`}>{isSelected ? "✓" : "○"}</button>
+                    title={`${isSelected ? "Ocultar" : "Exibir"} eventos de ${item.label}`}>
+                    {updatingThisItem ? (
+                      <span aria-hidden="true" className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-[#123D2C] border-t-transparent" />
+                    ) : isSelected ? "✓" : "○"}
+                  </button>
                   <button type="button" onClick={() => onOpenClassificationLegend?.(item.value)}
                     disabled={!onOpenClassificationLegend}
                     className="min-w-0 flex-1 px-0.5 py-1 text-center [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 sm:px-1"
@@ -1041,6 +1058,8 @@ export function AnnualCalendarView({
   onSelectAllClassifications,
   onOpenLegend,
   onOpenClassificationLegend,
+  filtersUpdating,
+  pendingClassification,
   showTitle,
 }: {
   mode: AnnualCalendarMode;
@@ -1065,6 +1084,8 @@ export function AnnualCalendarView({
   onSelectAllClassifications?: () => void;
   onOpenLegend?: () => void;
   onOpenClassificationLegend?: (value: string) => void;
+  filtersUpdating?: boolean;
+  pendingClassification?: string | null;
   showTitle?: boolean;
 }) {
   if (mode === "others") return <OthersCalendar events={events} year={year} onSelectDay={onSelectDay} display={display} month={month} onChangeDisplay={onChangeDisplay} onChangeMonth={onChangeMonth} onShowDetails={onShowDetails} />;
@@ -1091,6 +1112,8 @@ export function AnnualCalendarView({
         onOpenLegend={onOpenLegend}
         onOpenClassificationLegend={onOpenClassificationLegend}
         onChangeMonth={onChangeMonth}
+        filtersUpdating={filtersUpdating}
+        pendingClassification={pendingClassification}
         showTitle={showTitle}
       />
     );

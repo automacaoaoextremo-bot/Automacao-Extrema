@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode, type TouchEvent } from "react";
 import { createPortal } from "react-dom";
 import { TucxaPublicHeader } from "@/components/organizacao-em-harmonia/tucxa-public-header";
 import { instantToSaoPauloDateIso, saoPauloDateIso } from "@/lib/organizacao-em-harmonia/sao-paulo-date";
@@ -818,6 +818,9 @@ export default function AgendaVivaPublicaPage() {
   const [calendarMode, setCalendarMode] = useState<CalendarMode>("all");
   // null significa todas; [] significa nenhuma. Nao afeta filtros administrativos.
   const [selectedCalendarClassifications, setSelectedCalendarClassifications] = useState<string[] | null>(null);
+  // Atualizacao concorrente: permite mostrar o feedback antes de renderizar a grade filtrada.
+  const [filterUpdating, startFilterTransition] = useTransition();
+  const [filterUpdateTarget, setFilterUpdateTarget] = useState<string | null>(null);
   const [periodStart, setPeriodStart] = useState(() => {
     const today = dateFromIso(todayIso);
     return today.getUTCFullYear() < MIN_PUBLIC_CALENDAR_YEAR
@@ -831,6 +834,8 @@ export default function AgendaVivaPublicaPage() {
   const calendarOpeningTimer = useRef<number | null>(null);
   const [annualDisplay, setAnnualDisplay] = useState<AgendaCalendarDisplay>("annual");
   const [annualMonth, setAnnualMonth] = useState(0);
+  // Evita recriar o array de meses enquanto apenas o feedback do filtro muda.
+  const calendarVisibleMonths = useMemo(() => annualDisplay === "monthly" ? [annualMonth] : undefined, [annualDisplay, annualMonth]);
   const [homePopup, setHomePopup] = useState<null | "legend" | "responsible" | "important" | "classification">(null);
   const [introductionPopup, setIntroductionPopup] = useState<"why" | "how" | null>(null);
   const [legendClassification, setLegendClassification] = useState<string | null>(null);
@@ -1181,21 +1186,32 @@ export default function AgendaVivaPublicaPage() {
     focusAvailableYear(nextMode);
   }
 
-  /** Seleção imediata e múltipla: null = todos; [] = nenhum. */
+  /** null = todos; [] = nenhum. Renderizacao da grade em transicao nao bloqueante. */
   function toggleCalendarClassification(value: string) {
+    if (filterUpdating) return;
     const normalizedValue = publicClassificationKey(value);
-    setSelectedCalendarClassifications((current) => {
-      const selected = current === null
-        ? classificationOptions.map((item) => item.value)
-        : classificationOptions
-          .filter((item) => current.some((entry) => publicClassificationKey(entry) === publicClassificationKey(item.value)))
-          .map((item) => item.value);
-      const enabled = selected.some((entry) => publicClassificationKey(entry) === normalizedValue);
-      const next = enabled
-        ? selected.filter((entry) => publicClassificationKey(entry) !== normalizedValue)
-        : [...selected, value];
-      return next.length === classificationOptions.length ? null : next;
+    // Atualizacao urgente para o estado visual; filtragem pesada em uma transicao.
+    setFilterUpdateTarget(normalizedValue);
+    startFilterTransition(() => {
+      setSelectedCalendarClassifications((current) => {
+        const selected = current === null
+          ? classificationOptions.map((item) => item.value)
+          : classificationOptions
+            .filter((item) => current.some((entry) => publicClassificationKey(entry) === publicClassificationKey(item.value)))
+            .map((item) => item.value);
+        const enabled = selected.some((entry) => publicClassificationKey(entry) === normalizedValue);
+        const next = enabled
+          ? selected.filter((entry) => publicClassificationKey(entry) !== normalizedValue)
+          : [...selected, value];
+        return next.length === classificationOptions.length ? null : next;
+      });
     });
+  }
+
+  function selectAllCalendarClassifications() {
+    if (filterUpdating) return;
+    setFilterUpdateTarget(null);
+    startFilterTransition(() => setSelectedCalendarClassifications(null));
   }
 
   function openCalendarMode(nextMode: CalendarMode) {
@@ -1215,13 +1231,13 @@ export default function AgendaVivaPublicaPage() {
 
 
   /** Apenas os meses do calendário anual atualmente publicado, sem acesso a anos futuros não aprovados. */
-  function selectCalendarMonth(nextMonth: number) {
+  const selectCalendarMonth = useCallback((nextMonth: number) => {
     if (!Number.isInteger(nextMonth) || nextMonth < 0 || nextMonth > 11) return;
     setAnnualMonth(nextMonth);
     setPeriodStart((current) => new Date(Date.UTC(current.getUTCFullYear(), nextMonth, 1, 12)));
-  }
+  }, []);
 
-  function selectAnnualDay(isoDate: string, events: AnnualCalendarEvent[]) {
+  const selectAnnualDay = useCallback((isoDate: string, events: AnnualCalendarEvent[]) => {
     if (events.length === 0) return;
 
     const completeEvents = events.map((annualEvent): AgendaEvent => {
@@ -1260,7 +1276,7 @@ export default function AgendaVivaPublicaPage() {
       isToday: isoDate === todayIso,
       events: completeEvents,
     });
-  }
+  }, [payload?.events]);
 
 
   const modalCalendar = (
@@ -1451,11 +1467,13 @@ export default function AgendaVivaPublicaPage() {
               month={annualMonth}
               onChangeDisplay={setAnnualDisplay}
               onChangeMonth={selectCalendarMonth}
-              visibleMonths={annualDisplay === "monthly" ? [annualMonth] : undefined}
+              visibleMonths={calendarVisibleMonths}
               classificationOptions={classificationOptions}
               selectedClassifications={selectedCalendarClassifications}
               onToggleClassification={toggleCalendarClassification}
-              onSelectAllClassifications={() => setSelectedCalendarClassifications(null)}
+              onSelectAllClassifications={selectAllCalendarClassifications}
+              filtersUpdating={filterUpdating}
+              pendingClassification={filterUpdateTarget}
               onOpenLegend={() => setHomePopup("legend")}
               onOpenClassificationLegend={(value) => {
                 setLegendClassification(value);
