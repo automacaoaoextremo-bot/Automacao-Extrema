@@ -897,6 +897,7 @@ function IntegratedCalendar({
   selectedClassifications = null,
   onToggleClassification,
   onSelectAllClassifications,
+  onDeselectAllClassifications,
   onOpenLegend,
   onOpenClassificationLegend,
   onChangeMonth,
@@ -918,6 +919,7 @@ function IntegratedCalendar({
   selectedClassifications?: string[] | null;
   onToggleClassification?: (value: string) => void;
   onSelectAllClassifications?: () => void;
+  onDeselectAllClassifications?: () => void;
   onOpenLegend?: () => void;
   onOpenClassificationLegend?: (value: string) => void;
   onChangeMonth?: (next: number) => void;
@@ -974,14 +976,24 @@ function IntegratedCalendar({
               </div>
             </div>
           </div>
-          {onSelectAllClassifications && (
-            <button type="button" onClick={onSelectAllClassifications} disabled={filtersUpdating}
-              className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 sm:text-[0.65rem]">
-              {filtersUpdating && !pendingClassification ? "Atualizando..." : "Marcar todos"}
-            </button>
+          {(onSelectAllClassifications || onDeselectAllClassifications) && (
+            <div className="flex flex-wrap items-center justify-end gap-1" role="group" aria-label="Seleção rápida dos calendários">
+              {onDeselectAllClassifications && (
+                <button type="button" onClick={onDeselectAllClassifications} disabled={filtersUpdating}
+                  className="rounded-full bg-white px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 sm:text-[0.65rem]">
+                  Desmarcar todos
+                </button>
+              )}
+              {onSelectAllClassifications && (
+                <button type="button" onClick={onSelectAllClassifications} disabled={filtersUpdating}
+                  className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 sm:text-[0.65rem]">
+                  Marcar todos
+                </button>
+              )}
+            </div>
           )}
         </div>
-        <p className="mb-2 rounded-lg bg-[#F1F6F1] px-2 py-1.5 text-[0.62rem] font-medium leading-snug text-[#355743]" aria-label="Orientações para selecionar calendários">
+        <p className="agenda-no-print mb-2 rounded-lg bg-[#F1F6F1] px-2 py-1.5 text-[0.62rem] font-medium leading-snug text-[#355743]" aria-label="Orientações para selecionar calendários">
           Toque no ✓ para mostrar ou ocultar os eventos de um calendário. Toque no nome para consultar a legenda de cores.
         </p>
         <p className="agenda-no-print text-[0.6rem] font-semibold text-[#355743]" role="status" aria-live="polite" aria-atomic="true">
@@ -1056,6 +1068,7 @@ export function AnnualCalendarView({
   selectedClassifications,
   onToggleClassification,
   onSelectAllClassifications,
+  onDeselectAllClassifications,
   onOpenLegend,
   onOpenClassificationLegend,
   filtersUpdating,
@@ -1082,6 +1095,7 @@ export function AnnualCalendarView({
   selectedClassifications?: string[] | null;
   onToggleClassification?: (value: string) => void;
   onSelectAllClassifications?: () => void;
+  onDeselectAllClassifications?: () => void;
   onOpenLegend?: () => void;
   onOpenClassificationLegend?: (value: string) => void;
   filtersUpdating?: boolean;
@@ -1109,6 +1123,7 @@ export function AnnualCalendarView({
         selectedClassifications={selectedClassifications}
         onToggleClassification={onToggleClassification}
         onSelectAllClassifications={onSelectAllClassifications}
+        onDeselectAllClassifications={onDeselectAllClassifications}
         onOpenLegend={onOpenLegend}
         onOpenClassificationLegend={onOpenClassificationLegend}
         onChangeMonth={onChangeMonth}
