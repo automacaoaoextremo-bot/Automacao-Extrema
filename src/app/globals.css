@@ -207,6 +207,7 @@ button {
     margin-bottom: 5px !important;
   }
 
+  [data-agenda-print-root] [aria-label="Orientações para selecionar calendários"],
   [data-agenda-print-root] .agenda-no-print,
   [data-agenda-print-root] button[aria-label^="Abrir "] {
     display: none !important;
