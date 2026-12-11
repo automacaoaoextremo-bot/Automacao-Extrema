@@ -1,5 +1,11 @@
 // Shared, browser-safe event pricing rules. Amounts are represented in reais at the API boundary.
 export type Sector = { key: string; name: string; mode: 'fixed' | 'preset' | 'variable' | 'mixed'; prices: number[]; unit: string; active: boolean; categories: string[]; categoryRequired: boolean };
+// Reserved sector stored in the existing per-event sector_config. Never a normal grid button.
+export const QUICK_VALUE_KEY = 'valor-livre';
+export const QUICK_VALUE_NAME = 'Valor livre';
+export function quickValueSector(active: boolean): Sector {
+  return { key: QUICK_VALUE_KEY, name: QUICK_VALUE_NAME, mode: 'variable', prices: [], unit: 'unidade', active, categories: [], categoryRequired: false };
+}
 export const NATAL_SECTORS: Sector[] = [
   { key: 'cinco', name: 'Setor R$ 5,00', mode: 'fixed', prices: [5], unit: 'unidade', active: true, categories: [], categoryRequired: false },
   { key: 'roupas', name: 'Roupas', mode: 'preset', prices: [10,15,20,25], unit: 'peça', active: true, categories: [], categoryRequired: false },
@@ -15,7 +21,7 @@ export function validateSectors(raw: unknown): Sector[] {
   if (!Array.isArray(raw) || raw.length > 30) throw new Error('Informe até 30 setores.');
   const keys = new Set<string>();
   const names = new Set<string>();
-  return raw.map(v => {
+  const sectors: Sector[] = raw.map(v => {
     if (!v || typeof v !== 'object') throw new Error('Setor inválido.');
     const { key, name, mode, prices, unit, active, categories, categoryRequired } = v;
     if (typeof key !== 'string' || !/^[a-z0-9-]{1,64}$/.test(key) || keys.has(key)) throw new Error('Identificador de setor inválido ou duplicado.');
@@ -25,7 +31,10 @@ export function validateSectors(raw: unknown): Sector[] {
     const uniquePrices = [...new Set<number>(prices)].sort((a,b) => a-b);
     if ((mode === 'fixed' && uniquePrices.length !== 1) || ((mode === 'preset' || mode === 'mixed') && !uniquePrices.length) || (mode === 'variable' && uniquePrices.length)) throw new Error('Confira os preços do modo selecionado.');
     if (!Array.isArray(categories) || categories.length > 100 || !categories.every(c => typeof c === 'string' && c.trim() && c.length <= 300)) throw new Error('Categorias inválidas.');
+    if (key === QUICK_VALUE_KEY && (name.trim() !== QUICK_VALUE_NAME || mode !== 'variable' || unit.trim() !== 'unidade' || categories.length !== 0 || categoryRequired)) throw new Error('Registro rápido possui configuração fixa (valor livre, sem categoria).');
     keys.add(key); names.add(name.trim().toLowerCase());
     return { key, name: name.trim(), mode, prices: uniquePrices, unit: unit.trim(), active, categories: [...new Set<string>(categories)], categoryRequired };
   });
+  if (sectors.some(s => s.key === QUICK_VALUE_KEY) && !sectors.some(s => s.key !== QUICK_VALUE_KEY)) throw new Error('Configure os setores normais antes de habilitar o registro rápido.');
+  return sectors;
 }

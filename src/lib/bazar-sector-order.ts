@@ -1,5 +1,5 @@
 import { type BazarEvent, type BazarItemInput } from '@/lib/bazar-sementinha';
-import { allowedAmount, sectorCategoryAllowed, validateSectors } from '@/lib/bazar-sectors';
+import { allowedAmount, sectorCategoryAllowed, validateSectors, QUICK_VALUE_KEY } from '@/lib/bazar-sectors';
 import { supabaseAdmin } from '@/lib/supabase-admin';
 export class SectorOrderError extends Error {}
 type SavedItem = {id:string;kind:string;source_id:string|null;name:string;category_path:string|null;quantity:number;unit_price:number|string;sector_key?:string|null;sector_name?:string|null;sector_unit?:string|null};
@@ -22,6 +22,7 @@ export async function validateSectorOrder(event: BazarEvent, items:BazarItemInpu
     const previous=item.originalItemId?originals.get(item.originalItemId):undefined;
     if(item.originalItemId){if(!previous||seen.has(item.originalItemId))throw new SectorOrderError('Item original inválido. Atualize o pedido.');seen.add(item.originalItemId);}
     if(item.kind==='menu'){
+      if(item.sectorKey===QUICK_VALUE_KEY)throw new SectorOrderError('Registro rápido não se aplica ao cardápio.');
       item.sectorKey=null;item.sectorName=null;item.sectorUnit=null;
       if(sectors.length){
         const unchanged=previous&&previous.kind==='menu'&&previous.source_id===item.sourceId&&Number(previous.unit_price)===item.unitPrice&&previous.name===item.name&&(previous.category_path||null)===(item.categoryPath||null)&&item.quantity<=Number(previous.quantity);
@@ -35,6 +36,7 @@ export async function validateSectorOrder(event: BazarEvent, items:BazarItemInpu
     if(!sectors.length){if(item.sectorKey)throw new SectorOrderError('Setores não habilitados neste evento.');continue;}
     const sector=sectors.find(s=>s.key===item.sectorKey&&s.active);
     if(!sector)throw new SectorOrderError('Selecione um setor ativo. Recarregue o catálogo se necessário.');
+    if(sector.key===QUICK_VALUE_KEY&&(item.categoryPath||item.sourceId))throw new SectorOrderError('Registro rápido não aceita categoria nem produto vinculado.');
     if(!allowedAmount(sector,item.unitPrice))throw new SectorOrderError(`Valor não permitido no setor ${sector.name}.`);
     if(!sectorCategoryAllowed(sector,item.categoryPath||'',visible))throw new SectorOrderError(`Confira a categoria do setor ${sector.name}.`);
     item.name=`${sector.name} · ${new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(item.unitPrice)}`;
