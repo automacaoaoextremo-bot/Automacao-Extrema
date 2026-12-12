@@ -903,6 +903,7 @@ function IntegratedCalendar({
   onChangeMonth,
   filtersUpdating = false,
   pendingClassification = null,
+  bulkSelectionPreparing = null,
   showTitle = true,
 }: {
   events: AnnualCalendarEvent[];
@@ -925,6 +926,7 @@ function IntegratedCalendar({
   onChangeMonth?: (next: number) => void;
   filtersUpdating?: boolean;
   pendingClassification?: string | null;
+  bulkSelectionPreparing?: "select" | "deselect" | null;
   showTitle?: boolean;
 }) {
   return (
@@ -960,11 +962,11 @@ function IntegratedCalendar({
         </div>
       ) : (
       <div className="mt-2 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-[#123D2C] ring-1 ring-[#DCE8DF]" aria-label="Calendários disponíveis">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-          <div className="group relative inline-flex items-center">
+        <div className="mb-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
+          <div className="group relative flex min-w-0 items-center">
             <button type="button" onClick={onOpenLegend} title="Abrir a legenda de cores da Agenda Viva"
               aria-label="Calendários e legendas: ver as cores das atividades"
-              className="rounded-full bg-[#F1F6F1] px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C] sm:text-[0.65rem]">
+              className="max-w-full whitespace-nowrap rounded-full bg-[#F1F6F1] px-1.5 py-1 text-[0.5rem] font-bold tracking-tight text-[#123D2C] ring-1 ring-[#B6D0BC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C] min-[360px]:px-2 min-[360px]:text-[0.6rem] sm:text-[0.65rem]">
               Calendários/legendas
             </button>
             <div className="pointer-events-none absolute bottom-full left-0 z-30 mb-2 hidden max-h-64 w-[min(85vw,18rem)] overflow-y-auto rounded-xl border border-[#B6D0BC] bg-white p-2 shadow-xl group-hover:block group-focus-within:block" role="tooltip">
@@ -977,16 +979,20 @@ function IntegratedCalendar({
             </div>
           </div>
           {(onSelectAllClassifications || onDeselectAllClassifications) && (
-            <div className="flex flex-wrap items-center justify-end gap-1" role="group" aria-label="Seleção rápida dos calendários">
+            <div className="flex shrink-0 items-center justify-end gap-1" role="group" aria-label="Seleção rápida dos calendários">
               {onDeselectAllClassifications && (
                 <button type="button" onClick={onDeselectAllClassifications} disabled={filtersUpdating}
-                  className="rounded-full bg-white px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 sm:text-[0.65rem]">
+                  aria-busy={bulkSelectionPreparing === "deselect"}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white px-1.5 py-1 text-[0.5rem] font-bold tracking-tight text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 min-[360px]:px-2 min-[360px]:text-[0.6rem] sm:text-[0.65rem]">
+                  {bulkSelectionPreparing === "deselect" && <span aria-hidden="true" className="inline-block h-2 w-2 animate-spin rounded-full border-2 border-current border-t-transparent" />}
                   Desmarcar todos
                 </button>
               )}
               {onSelectAllClassifications && (
                 <button type="button" onClick={onSelectAllClassifications} disabled={filtersUpdating}
-                  className="rounded-full bg-[#E9F2E7] px-2 py-1 text-[0.6rem] font-bold text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 sm:text-[0.65rem]">
+                  aria-busy={bulkSelectionPreparing === "select"}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#E9F2E7] px-1.5 py-1 text-[0.5rem] font-bold tracking-tight text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 min-[360px]:px-2 min-[360px]:text-[0.6rem] sm:text-[0.65rem]">
+                  {bulkSelectionPreparing === "select" && <span aria-hidden="true" className="inline-block h-2 w-2 animate-spin rounded-full border-2 border-current border-t-transparent" />}
                   Marcar todos
                 </button>
               )}
@@ -1073,6 +1079,7 @@ export function AnnualCalendarView({
   onOpenClassificationLegend,
   filtersUpdating,
   pendingClassification,
+  bulkSelectionPreparing,
   showTitle,
 }: {
   mode: AnnualCalendarMode;
@@ -1100,6 +1107,7 @@ export function AnnualCalendarView({
   onOpenClassificationLegend?: (value: string) => void;
   filtersUpdating?: boolean;
   pendingClassification?: string | null;
+  bulkSelectionPreparing?: "select" | "deselect" | null;
   showTitle?: boolean;
 }) {
   if (mode === "others") return <OthersCalendar events={events} year={year} onSelectDay={onSelectDay} display={display} month={month} onChangeDisplay={onChangeDisplay} onChangeMonth={onChangeMonth} onShowDetails={onShowDetails} />;
@@ -1129,6 +1137,7 @@ export function AnnualCalendarView({
         onChangeMonth={onChangeMonth}
         filtersUpdating={filtersUpdating}
         pendingClassification={pendingClassification}
+        bulkSelectionPreparing={bulkSelectionPreparing}
         showTitle={showTitle}
       />
     );

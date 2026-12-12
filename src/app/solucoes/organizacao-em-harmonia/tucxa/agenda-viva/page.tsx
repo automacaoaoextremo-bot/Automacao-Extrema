@@ -821,6 +821,9 @@ export default function AgendaVivaPublicaPage() {
   // Atualizacao concorrente: permite mostrar o feedback antes de renderizar a grade filtrada.
   const [filterUpdating, startFilterTransition] = useTransition();
   const [filterUpdateTarget, setFilterUpdateTarget] = useState<string | null>(null);
+  // Feedback urgente, separado da transicao que recalcula a grade.
+  const [bulkSelectionPreparing, setBulkSelectionPreparing] = useState<"select" | "deselect" | null>(null);
+  const bulkSelectionTimer = useRef<number | null>(null);
   const [periodStart, setPeriodStart] = useState(() => {
     const today = dateFromIso(todayIso);
     return today.getUTCFullYear() < MIN_PUBLIC_CALENDAR_YEAR
@@ -839,6 +842,8 @@ export default function AgendaVivaPublicaPage() {
   const [annualMonth, setAnnualMonth] = useState(0);
   // As escolhas do PDF sao independentes do filtro aplicado na tela.
   const [pdfOptionsOpen, setPdfOptionsOpen] = useState(false);
+  const [pdfOpening, setPdfOpening] = useState(false);
+  const pdfOpeningTimer = useRef<number | null>(null);
   const [pdfClassifications, setPdfClassifications] = useState<string[] | null>(null);
   // Evita recriar o array de meses enquanto apenas o feedback do filtro muda.
   const calendarVisibleMonths = useMemo(() => annualDisplay === "monthly" ? [annualMonth] : undefined, [annualDisplay, annualMonth]);
@@ -921,6 +926,14 @@ export default function AgendaVivaPublicaPage() {
     if (annualViewTimer.current !== null) {
       window.clearTimeout(annualViewTimer.current);
       annualViewTimer.current = null;
+    }
+    if (bulkSelectionTimer.current !== null) {
+      window.clearTimeout(bulkSelectionTimer.current);
+      bulkSelectionTimer.current = null;
+    }
+    if (pdfOpeningTimer.current !== null) {
+      window.clearTimeout(pdfOpeningTimer.current);
+      pdfOpeningTimer.current = null;
     }
   }, []);
 
@@ -1210,7 +1223,7 @@ export default function AgendaVivaPublicaPage() {
 
   /** null = todos; [] = nenhum. Renderizacao da grade em transicao nao bloqueante. */
   function toggleCalendarClassification(value: string) {
-    if (filterUpdating) return;
+    if (filterUpdating || bulkSelectionPreparing !== null) return;
     const normalizedValue = publicClassificationKey(value);
     // Atualizacao urgente para o estado visual; filtragem pesada em uma transicao.
     setFilterUpdateTarget(normalizedValue);
@@ -1230,16 +1243,27 @@ export default function AgendaVivaPublicaPage() {
     });
   }
 
-  function selectAllCalendarClassifications() {
-    if (filterUpdating) return;
+  function updateAllCalendarClassifications(action: "select" | "deselect") {
+    if (filterUpdating || bulkSelectionPreparing !== null || bulkSelectionTimer.current !== null) return;
+    if (action === "select" && selectedCalendarClassifications === null) return;
+    if (action === "deselect" && selectedCalendarClassifications?.length === 0) return;
+    // Atualiza o botao imediatamente. Somente depois de uma oportunidade de
+    // pintura recalcula os meses, sem introduzir espera adicional apos o clique.
+    setBulkSelectionPreparing(action);
     setFilterUpdateTarget(null);
-    startFilterTransition(() => setSelectedCalendarClassifications(null));
+    bulkSelectionTimer.current = window.setTimeout(() => {
+      bulkSelectionTimer.current = null;
+      startFilterTransition(() => setSelectedCalendarClassifications(action === "select" ? null : []));
+      setBulkSelectionPreparing(null);
+    }, 80);
+  }
+
+  function selectAllCalendarClassifications() {
+    updateAllCalendarClassifications("select");
   }
 
   function deselectAllCalendarClassifications() {
-    if (filterUpdating) return;
-    setFilterUpdateTarget(null);
-    startFilterTransition(() => setSelectedCalendarClassifications([]));
+    updateAllCalendarClassifications("deselect");
   }
 
   function showAnnualView() {
@@ -1254,16 +1278,28 @@ export default function AgendaVivaPublicaPage() {
   }
 
   function openPdfOptions() {
-    const currentSelection = selectedCalendarClassifications === null
-      ? classificationOptions.map((item) => item.value)
-      : classificationOptions
-          .filter((item) => selectedCalendarClassifications.some((value) => publicClassificationKey(value) === publicClassificationKey(item.value)))
-          .map((item) => item.value);
-    setPdfClassifications(currentSelection);
-    setPdfOptionsOpen(true);
+    if (pdfOpening || pdfOptionsOpen || pdfOpeningTimer.current !== null) return;
+    // Apresenta imediatamente o indicador antes de montar o popup de escolha.
+    setPdfOpening(true);
+    pdfOpeningTimer.current = window.setTimeout(() => {
+      pdfOpeningTimer.current = null;
+      const currentSelection = selectedCalendarClassifications === null
+        ? classificationOptions.map((item) => item.value)
+        : classificationOptions
+            .filter((item) => selectedCalendarClassifications.some((value) => publicClassificationKey(value) === publicClassificationKey(item.value)))
+            .map((item) => item.value);
+      setPdfClassifications(currentSelection);
+      setPdfOptionsOpen(true);
+      setPdfOpening(false);
+    }, 80);
   }
 
   function closePdfOptions() {
+    if (pdfOpeningTimer.current !== null) {
+      window.clearTimeout(pdfOpeningTimer.current);
+      pdfOpeningTimer.current = null;
+    }
+    setPdfOpening(false);
     setPdfOptionsOpen(false);
     setPdfClassifications(null);
   }
@@ -1506,8 +1542,12 @@ export default function AgendaVivaPublicaPage() {
               <div className="inline-flex items-center gap-1" role="group" aria-label="Tipo de visualização">
                 <button type="button" onClick={() => setAnnualDisplay("monthly")} disabled={annualViewPreparing || annualViewUpdating} aria-pressed={annualDisplay === "monthly"}
                   className={`rounded-full px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight ring-1 sm:px-2 sm:text-[0.65rem] ${annualDisplay === "monthly" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>MENSAL</button>
-                <button type="button" onClick={openPdfOptions}
-                  className="rounded-full bg-[#E9F2E7] px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight text-[#123D2C] ring-1 ring-[#B7D0BF] sm:px-2 sm:text-[0.65rem]">PDF</button>
+                <button type="button" onClick={openPdfOptions} disabled={pdfOpening || pdfOptionsOpen}
+                  aria-busy={pdfOpening} aria-label={pdfOpening ? "Abrindo opcoes do PDF" : "Abrir opcoes do PDF"}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#E9F2E7] px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight text-[#123D2C] ring-1 ring-[#B7D0BF] disabled:cursor-wait sm:px-2 sm:text-[0.65rem]">
+                  {pdfOpening && <span aria-hidden="true" className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+                  {pdfOpening ? "Abrindo PDF..." : "PDF"}
+                </button>
                 <button type="button" onClick={showAnnualView} disabled={annualViewPreparing || annualViewUpdating}
                   aria-busy={annualViewPreparing || annualViewUpdating} aria-pressed={annualDisplay === "annual"}
                   className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight ring-1 disabled:cursor-wait sm:px-2 sm:text-[0.65rem] ${annualDisplay === "annual" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>
@@ -1516,9 +1556,9 @@ export default function AgendaVivaPublicaPage() {
                 </button>
               </div>
             </div>
-            {(annualViewPreparing || annualViewUpdating) && (
+            {(annualViewPreparing || annualViewUpdating || pdfOpening) && (
               <p role="status" aria-live="polite" className="agenda-no-print text-center text-xs font-semibold text-[#123D2C]">
-                Preparando os 12 meses do calendário...
+                {pdfOpening ? "Abrindo as opções do PDF..." : "Preparando os 12 meses do calendário..."}
               </p>
             )}
             <AnnualCalendarView
@@ -1536,8 +1576,9 @@ export default function AgendaVivaPublicaPage() {
               onToggleClassification={toggleCalendarClassification}
               onSelectAllClassifications={selectAllCalendarClassifications}
               onDeselectAllClassifications={deselectAllCalendarClassifications}
-              filtersUpdating={filterUpdating}
+              filtersUpdating={filterUpdating || bulkSelectionPreparing !== null}
               pendingClassification={filterUpdateTarget}
+              bulkSelectionPreparing={bulkSelectionPreparing}
               onOpenLegend={() => setHomePopup("legend")}
               onOpenClassificationLegend={(value) => {
                 setLegendClassification(value);
