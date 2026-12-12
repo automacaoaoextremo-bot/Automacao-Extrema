@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode, type TouchEvent } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { TucxaPublicHeader } from "@/components/organizacao-em-harmonia/tucxa-public-header";
 import { instantToSaoPauloDateIso, saoPauloDateIso } from "@/lib/organizacao-em-harmonia/sao-paulo-date";
 import {
@@ -752,6 +752,75 @@ function ModalShell({ title, children, onClose }: { title: string; children: Rea
   );
 }
 
+/** Mantem a selecao do PDF isolada: marcar/desmarcar nao recompila os 12 meses. */
+function PdfCalendarSelectionDialog({
+  classificationOptions,
+  initialSelection,
+  onClose,
+  onPrint,
+}: {
+  classificationOptions: FilterOption[];
+  initialSelection: string[];
+  onClose: () => void;
+  onPrint: (selection: string[]) => void;
+}) {
+  const [selected, setSelected] = useState<string[]>(initialSelection);
+  const [feedback, setFeedback] = useState("");
+  const count = selected.length;
+
+  function selectAll() {
+    setSelected(classificationOptions.map((item) => item.value));
+    setFeedback(`Todos os ${classificationOptions.length} calendários selecionados.`);
+  }
+
+  function deselectAll() {
+    setSelected([]);
+    setFeedback("Todos os calendários desmarcados.");
+  }
+
+  function toggle(value: string, checked: boolean) {
+    setSelected((current) => checked
+      ? [...current.filter((item) => publicClassificationKey(item) !== publicClassificationKey(value)), value]
+      : current.filter((item) => publicClassificationKey(item) !== publicClassificationKey(value)));
+    setFeedback(checked ? "Calendário incluído na impressão." : "Calendário retirado da impressão.");
+  }
+
+  return (
+    <ModalShell title="Gerar PDF — escolha os calendários" onClose={onClose}>
+      <div className="grid gap-3 text-[#123D2C]">
+        <p className="text-sm font-semibold leading-5">Selecione os calendários que deseja incluir no PDF. Esta escolha não altera os filtros da tela.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={selectAll}
+            className="rounded-full bg-[#E9F2E7] px-3 py-2 text-xs font-bold ring-1 ring-[#B6D0BC]">Marcar todos</button>
+          <button type="button" onClick={deselectAll}
+            className="rounded-full bg-white px-3 py-2 text-xs font-bold ring-1 ring-[#B6D0BC]">Desmarcar todos</button>
+        </div>
+        <p role="status" aria-live="polite" aria-atomic="true"
+          className="min-h-5 text-xs font-semibold text-[#355743]">
+          {feedback || `${count} de ${classificationOptions.length} calendários selecionados.`}
+        </p>
+        <fieldset className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <legend className="mb-2 text-xs font-bold">Calendários para impressão</legend>
+          {classificationOptions.map((item) => (
+            <label key={item.value} className="flex items-center gap-2 rounded-xl bg-white px-3 py-2 text-sm font-semibold ring-1 ring-[#DCE8DF]">
+              <input type="checkbox" checked={selected.some((value) => publicClassificationKey(value) === publicClassificationKey(item.value))}
+                onChange={(event) => toggle(item.value, event.target.checked)}
+                className="h-4 w-4 accent-[#123D2C]" />
+              {item.label}
+            </label>
+          ))}
+        </fieldset>
+        {count === 0 && <p role="status" className="text-sm font-medium text-amber-800">Selecione ao menos um calendário para imprimir.</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={onClose} className="rounded-xl bg-white px-4 py-3 text-sm font-bold ring-1 ring-[#B6D0BC]">Cancelar</button>
+          <button type="button" onClick={() => onPrint(selected)} disabled={count === 0}
+            className="rounded-xl bg-[#123D2C] px-4 py-3 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Imprimir ou salvar como PDF</button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+}
+
 function AnnualGuideModal({ events, periodStart, onClose, onSelectMonth }: { events: AgendaEvent[]; periodStart: Date; onClose: () => void; onSelectMonth: (date: Date) => void }) {
   const year = periodStart.getUTCFullYear();
 
@@ -844,7 +913,8 @@ export default function AgendaVivaPublicaPage() {
   const [pdfOptionsOpen, setPdfOptionsOpen] = useState(false);
   const [pdfOpening, setPdfOpening] = useState(false);
   const pdfOpeningTimer = useRef<number | null>(null);
-  const [pdfClassifications, setPdfClassifications] = useState<string[] | null>(null);
+  const [pdfInitialClassifications, setPdfInitialClassifications] = useState<string[]>([]);
+  const [pdfPrintClassifications, setPdfPrintClassifications] = useState<string[] | null>(null);
   // Evita recriar o array de meses enquanto apenas o feedback do filtro muda.
   const calendarVisibleMonths = useMemo(() => annualDisplay === "monthly" ? [annualMonth] : undefined, [annualDisplay, annualMonth]);
   const [homePopup, setHomePopup] = useState<null | "legend" | "responsible" | "important" | "classification">(null);
@@ -1005,8 +1075,8 @@ export default function AgendaVivaPublicaPage() {
   }, [calendarMode, filteredEvents, payload?.annualCalendarEvents, payload?.events, selectedCalendarClassifications]);
 
   const printSelection = useMemo(
-    () => pdfOptionsOpen ? (pdfClassifications ?? []) : selectedCalendarClassifications,
-    [pdfOptionsOpen, pdfClassifications, selectedCalendarClassifications],
+    () => pdfOptionsOpen ? pdfPrintClassifications : selectedCalendarClassifications,
+    [pdfOptionsOpen, pdfPrintClassifications, selectedCalendarClassifications],
   );
   const printCalendarEvents = useMemo(() => {
     if (calendarMode !== "all") return calendarModeEvents;
@@ -1288,10 +1358,19 @@ export default function AgendaVivaPublicaPage() {
         : classificationOptions
             .filter((item) => selectedCalendarClassifications.some((value) => publicClassificationKey(value) === publicClassificationKey(item.value)))
             .map((item) => item.value);
-      setPdfClassifications(currentSelection);
+      setPdfInitialClassifications(currentSelection);
+      setPdfPrintClassifications(null);
       setPdfOptionsOpen(true);
       setPdfOpening(false);
     }, 80);
+  }
+
+  function printSelectedCalendars(selection: string[]) {
+    if (selection.length === 0) return;
+    // Apenas aqui a selecao e aplicada ao calendario para impressao.
+    // flushSync garante que o DOM do PDF corresponda aos itens escolhidos.
+    flushSync(() => setPdfPrintClassifications([...selection]));
+    window.print();
   }
 
   function closePdfOptions() {
@@ -1301,7 +1380,8 @@ export default function AgendaVivaPublicaPage() {
     }
     setPdfOpening(false);
     setPdfOptionsOpen(false);
-    setPdfClassifications(null);
+    setPdfInitialClassifications([]);
+    setPdfPrintClassifications(null);
   }
 
   function openCalendarMode(nextMode: CalendarMode) {
@@ -1591,40 +1671,12 @@ export default function AgendaVivaPublicaPage() {
       )}
 
       {pdfOptionsOpen && (
-        <ModalShell title="Gerar PDF — escolha os calendários" onClose={closePdfOptions}>
-          <div className="grid gap-3 text-[#123D2C]">
-            <p className="text-sm font-semibold leading-5">Selecione os calendários que deseja incluir no PDF. Esta escolha não altera os filtros da tela.</p>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={() => setPdfClassifications(classificationOptions.map((item) => item.value))}
-                className="rounded-full bg-[#E9F2E7] px-3 py-2 text-xs font-bold ring-1 ring-[#B6D0BC]">Marcar todos</button>
-              <button type="button" onClick={() => setPdfClassifications([])}
-                className="rounded-full bg-white px-3 py-2 text-xs font-bold ring-1 ring-[#B6D0BC]">Desmarcar todos</button>
-            </div>
-            <fieldset className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <legend className="mb-2 text-xs font-bold">Calendários para impressão</legend>
-              {classificationOptions.map((item) => (
-                <label key={item.value} className="flex items-center gap-2 rounded-xl bg-white px-3 py-2 text-sm font-semibold ring-1 ring-[#DCE8DF]">
-                  <input type="checkbox"
-                    checked={(pdfClassifications ?? []).some((value) => publicClassificationKey(value) === publicClassificationKey(item.value))}
-                    onChange={(event) => setPdfClassifications((current) => event.target.checked
-                      ? [...(current ?? []), item.value]
-                      : (current ?? []).filter((value) => publicClassificationKey(value) !== publicClassificationKey(item.value)))}
-                    className="h-4 w-4 accent-[#123D2C]" />
-                  {item.label}
-                </label>
-              ))}
-            </fieldset>
-            {(pdfClassifications ?? []).length === 0 && (
-              <p role="status" className="text-sm font-medium text-amber-800">Selecione ao menos um calendário para imprimir.</p>
-            )}
-            <div className="flex flex-wrap justify-end gap-2">
-              <button type="button" onClick={closePdfOptions}
-                className="rounded-xl bg-white px-4 py-3 text-sm font-bold ring-1 ring-[#B6D0BC]">Cancelar</button>
-              <button type="button" onClick={() => window.print()} disabled={(pdfClassifications ?? []).length === 0}
-                className="rounded-xl bg-[#123D2C] px-4 py-3 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Imprimir ou salvar como PDF</button>
-            </div>
-          </div>
-        </ModalShell>
+        <PdfCalendarSelectionDialog
+          classificationOptions={classificationOptions}
+          initialSelection={pdfInitialClassifications}
+          onClose={closePdfOptions}
+          onPrint={printSelectedCalendars}
+        />
       )}
 
       {homePopup && (
@@ -1754,7 +1806,11 @@ export default function AgendaVivaPublicaPage() {
       {/* Impressao isolada do restante da pagina. O calendario do modal continua
           sendo a unica fonte dos eventos; evita a segunda pagina fantasma. */}
       {typeof document !== "undefined" && (annualGuideOpen || (calendarOpen && calendarMode !== "interactive")) && createPortal(
-        <section data-agenda-print-root aria-label="Agenda Viva para impressao">
+        <section data-agenda-print-root
+          data-agenda-print-profile={printCalendarEvents.some((event) => publicClassificationKey(event.classification) === "umbanda")
+            ? (printCalendarEvents.some((event) => publicClassificationKey(event.classification) !== "umbanda") ? "mixed" : "umbanda")
+            : "others"}
+          aria-label="Agenda Viva para impressao">
           {annualGuideOpen ? (
             <DynamicAnnualTucxaPoster events={filteredEvents} year={periodStart.getUTCFullYear()} />
           ) : (
