@@ -13,7 +13,6 @@ import {
   formatMoney,
   formatShortDate,
   IncomeEvent,
-  monthKey,
   PlannedItem,
   ReconciliationAllocation,
   ReconciliationMethod,
@@ -23,6 +22,14 @@ import {
 } from "@/lib/caixa-claro";
 import { suggestIncomeReconciliations } from "@/lib/caixa-claro-reconciliation";
 import { supabaseBrowser } from "@/lib/supabase-browser";
+import { CaixaPeriod, getPeriodBounds, inBounds } from "@/lib/caixa-claro-v2-period";
+import {
+  CaixaV2CadastrosModal,
+  CaixaV2DetailsModal,
+  CaixaV2ProjectionsModal,
+  CaixaV2SummaryCard,
+  CaixaViewMode,
+} from "@/components/caixa-claro/caixa-claro-v2-modals";
 
 type ModalKey =
   | "movements"
@@ -34,6 +41,11 @@ type ModalKey =
   | "reconciliation"
   | "help"
   | "access"
+  | "cadastros"
+  | "incomeDetails"
+  | "expenseDetails"
+  | "projections"
+  | "more"
   | null;
 
 type FamilyInfo = { id: string; name: string; slug: string };
@@ -109,6 +121,13 @@ export function CaixaClaroDashboard() {
   const [reconciliations, setReconciliations] = useState<ReconciliationAllocation[]>([]);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [balances, setBalances] = useState<BalanceSnapshot[]>([]);
+  const [viewMode, setViewMode] = useState<CaixaViewMode>("family");
+  const [personId, setPersonId] = useState("");
+  const [period, setPeriod] = useState<CaixaPeriod>("current");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+  const periodBounds = useMemo(() => getPeriodBounds(period, customFrom, customTo), [period, customFrom, customTo]);
+  const activePersonId = personId || member?.id || "";
 
   const loadData = useCallback(async () => {
     const { data: sessionData } = await supabaseBrowser.auth.getSession();
@@ -135,7 +154,7 @@ export function CaixaClaroDashboard() {
 
     if (!currentMember) {
       setError(
-        `Seu login (${user.email ?? "sem e-mail"}) existe no Supabase, mas ainda não está vinculado a um membro da família SilvaMattano. Faça o vínculo conforme o passo a passo de implantação.`,
+        `Seu login (${user.email ?? "sem e-mail"}) ainda não está vinculado a um cadastro financeiro autorizado. Solicite o vínculo ao responsável.`,
       );
       setLoading(false);
       return;
@@ -234,63 +253,50 @@ export function CaixaClaroDashboard() {
   }, [loadData]);
 
   const summary = useMemo(() => {
-    const currentMonth = monthKey(new Date());
-    const reconciledTransactionIds = new Set(reconciliations.map((item) => item.transaction_id));
+    const belongsTo = (id: string | null) => viewMode === "family" || id === activePersonId;
+    const reconciledTransactionIds = new Set(reconciliations.map(item => item.transaction_id));
     const cashBalance = accounts
-      .filter((account) => account.include_in_cash)
+      .filter(account => account.include_in_cash && (viewMode === "family" || account.owner_member_id === activePersonId))
       .reduce((sum, account) => sum + account.current_balance_cents, 0);
 
     const recognizedIncome = incomeEvents
-      .filter((income) => monthKey(income.competence_date) === currentMonth && income.status !== "canceled")
+      .filter(income => inBounds(income.competence_date, periodBounds) && income.status !== "canceled" && belongsTo(income.member_id))
       .reduce((sum, income) => sum + Math.max(0, income.received_cents), 0);
 
     const standaloneIncome = transactions
-      .filter(
-        (tx) =>
-          tx.kind === "income" &&
-          monthKey(tx.occurred_at) === currentMonth &&
-          !reconciledTransactionIds.has(tx.id),
-      )
+      .filter(tx => tx.kind === "income" && inBounds(tx.occurred_at, periodBounds) && belongsTo(tx.member_id) && !reconciledTransactionIds.has(tx.id))
       .reduce((sum, tx) => sum + Math.max(0, tx.amount_cents), 0);
 
-    const monthExpenses = transactions
-      .filter((tx) => tx.kind === "expense" && monthKey(tx.occurred_at) === currentMonth)
+    const selectedExpenses = transactions
+      .filter(tx => tx.kind === "expense" && inBounds(tx.occurred_at, periodBounds) && belongsTo(tx.member_id))
       .reduce((sum, tx) => sum + Math.abs(tx.amount_cents), 0);
 
-    const limit = plusDays(30);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const futurePlanned = plannedItems
-      .filter((item) => {
-        const due = new Date(`${item.due_date}T12:00:00`);
-        return item.status !== "canceled" && item.status !== "paid" && due >= today && due <= limit;
-      })
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    const within = (date: string | null, days: number) => {
+      if (!date) return false;
+      const due = new Date(`${date.slice(0,10)}T12:00:00`);
+      return due >= now && due <= plusDays(days);
+    };
+    const plannedDelta = plannedItems
+      .filter(item => belongsTo(item.member_id) && item.status !== "canceled" && item.status !== "paid" && within(item.due_date,30))
       .reduce((sum, item) => sum + (item.direction === "income" ? item.amount_cents : -item.amount_cents), 0);
+    const expected = incomeEvents
+      .filter(income => belongsTo(income.member_id) && income.status === "expected" && within(income.expected_date,30))
+      .reduce((sum,income) => sum + Math.max(0,income.net_cents - income.received_cents), 0);
 
-    const expectedIncomes = incomeEvents
-      .filter((income) => {
-        if (income.status !== "expected" || !income.expected_date) return false;
-        const expected = new Date(`${income.expected_date}T12:00:00`);
-        return expected >= today && expected <= limit;
-      })
-      .reduce((sum, income) => sum + Math.max(0, income.net_cents - income.received_cents), 0);
-
-    const upcoming = plannedItems.filter((item) => {
-      const due = new Date(`${item.due_date}T12:00:00`);
-      return item.status !== "canceled" && item.status !== "paid" && due <= plusDays(7);
-    }).length;
-
-    const pendingIncome = incomeEvents.filter((income) => income.status === "expected" || income.status === "partial").length;
-    const reviewTransfers = transactions.filter((tx) => tx.kind === "transfer" && tx.amount_cents > 0).length;
+    const upcoming = plannedItems.filter(item => belongsTo(item.member_id) && item.status !== "canceled" && item.status !== "paid" && within(item.due_date,7)).length;
+    const pendingIncome = incomeEvents.filter(income => belongsTo(income.member_id) && (income.status === "expected" || income.status === "partial")).length;
+    const reviewTransfers = transactions.filter(tx => belongsTo(tx.member_id) && tx.kind === "transfer" && tx.amount_cents > 0).length;
 
     return {
       cashBalance,
       monthIncome: recognizedIncome + standaloneIncome,
-      monthExpenses,
-      projected30: cashBalance + futurePlanned + expectedIncomes,
+      monthExpenses: selectedExpenses,
+      projected30: cashBalance + plannedDelta + expected,
       actionCount: upcoming + pendingIncome + reviewTransfers,
     };
-  }, [accounts, incomeEvents, plannedItems, reconciliations, transactions]);
+  }, [accounts, activePersonId, incomeEvents, periodBounds, plannedItems, reconciliations, transactions, viewMode]);
 
   async function signOut() {
     await supabaseBrowser.auth.signOut();
@@ -345,39 +351,96 @@ export function CaixaClaroDashboard() {
           </div>
         )}
 
-        <section className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
-          <MetricCard label="Saldo em caixa" value={formatMoney(summary.cashBalance)} tone="blue" />
-          <MetricCard label="Receitas do mês" value={formatMoney(summary.monthIncome)} tone="green" />
-          <MetricCard label="Despesas do mês" value={formatMoney(summary.monthExpenses)} tone="orange" />
-          <MetricCard label="Projeção 30 dias" value={formatMoney(summary.projected30)} tone={summary.projected30 >= 0 ? "cyan" : "red"} />
-        </section>
-
-        <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-white p-3 shadow-sm sm:rounded-3xl sm:p-4">
-          <div className="flex shrink-0 items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-[10px] font-black uppercase tracking-[0.18em] text-[#00A8CC] sm:text-xs">Esta semana</p>
-              <h1 className="truncate text-lg font-black text-[#00334E] sm:text-2xl">Clareza antes da decisão</h1>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveModal("agenda")}
-              className="shrink-0 rounded-xl bg-[#31C16B]/15 px-3 py-2 text-xs font-black text-[#00334E] sm:text-sm"
-            >
-              {summary.actionCount} ações
-            </button>
+        <div className="shrink-0 rounded-2xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-black text-[#00334E]">Análise: {viewMode === "family" ? "Família" : members.find(item => item.id === activePersonId)?.display_name || "Individual"}</span>
+            <label className="text-xs font-bold text-slate-700">Período
+              <select className="ml-2 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs" value={period} onChange={event => setPeriod(event.target.value as CaixaPeriod)}>
+                <option value="current">Mês atual</option>
+                <option value="previous">Mês anterior</option>
+                <option value="last3">Últimos 3 meses</option>
+                <option value="last12">Últimos 12 meses</option>
+                <option value="custom">Personalizado</option>
+              </select>
+            </label>
           </div>
+          {period === "custom" && periodBounds.from > periodBounds.to && <p className="mt-2 text-xs font-bold text-rose-700">A data inicial precisa ser anterior ou igual à data final.</p>}
+          {period === "custom" && <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="text-xs">De<input type="date" value={customFrom || periodBounds.from} onChange={event => setCustomFrom(event.target.value)} className="mt-1 w-full rounded-lg border px-2 py-2" /></label>
+            <label className="text-xs">Até<input type="date" value={customTo || periodBounds.to} onChange={event => setCustomTo(event.target.value)} className="mt-1 w-full rounded-lg border px-2 py-2" /></label>
+          </div>}
+        </div>
 
-          <div className="mt-3 grid min-h-0 flex-1 grid-cols-2 grid-rows-3 gap-2 sm:mt-4 sm:grid-cols-3 sm:grid-rows-2 sm:gap-3">
-            <ModuleButton title="Movimentos" subtitle="Extrato, contas e classificação" onClick={() => setActiveModal("movements")} />
-            <ModuleButton title="Rendas" subtitle="Holerites, INSS e recebido" onClick={() => setActiveModal("income")} />
-            <ModuleButton title="Conciliação" subtitle="PIX ponte sem duplicar renda" onClick={() => setActiveModal("reconciliation")} accent />
-            <ModuleButton title="Agenda" subtitle="Contas e compromissos futuros" onClick={() => setActiveModal("agenda")} />
-            <ModuleButton title="Documentos" subtitle="Arquivos privados por membro" onClick={() => setActiveModal("documents")} />
-            <ModuleButton title="Família / Análises" subtitle="Membros, contas e visão geral" onClick={() => setActiveModal("family")} onSecondary={() => setActiveModal("analytics")} />
-          </div>
+        <section className="grid min-h-0 flex-1 grid-cols-2 content-start gap-2 overflow-y-auto pb-2 sm:grid-cols-3 sm:gap-3">
+          <CaixaV2SummaryCard label="Cadastros" tone="blue" onClick={() => setActiveModal("cadastros")} />
+          <CaixaV2SummaryCard label="Saldo em caixa" value={formatMoney(summary.cashBalance)} tone="blue" />
+          <CaixaV2SummaryCard label="Receitas" value={formatMoney(summary.monthIncome)} tone="green" onClick={() => setActiveModal("incomeDetails")} />
+          <CaixaV2SummaryCard label="Despesas" value={formatMoney(summary.monthExpenses)} tone="orange" onClick={() => setActiveModal("expenseDetails")} />
+          <CaixaV2SummaryCard label="Projeções" value={formatMoney(summary.projected30)} tone={summary.projected30 >= 0 ? "cyan" : "red"} onClick={() => setActiveModal("projections")} />
+          <CaixaV2SummaryCard label="Outras informações" value={`${summary.actionCount} ações`} tone="blue" onClick={() => setActiveModal("more")} />
         </section>
       </main>
 
+      <CaixaV2CadastrosModal
+        open={activeModal === "cadastros"}
+        onClose={() => setActiveModal(null)}
+        member={member}
+        members={members}
+        accounts={accounts}
+        viewMode={viewMode}
+        setViewMode={setViewMode}
+        personId={activePersonId}
+        setPersonId={setPersonId}
+        onOpen={modal => setActiveModal(modal)}
+        onChanged={loadData}
+      />
+      <CaixaV2DetailsModal
+        open={activeModal === "incomeDetails"}
+        onClose={() => setActiveModal(null)}
+        type="income"
+        bounds={periodBounds}
+        period={period}
+        transactions={transactions}
+        incomes={incomeEvents}
+        accounts={accounts}
+        members={members}
+        viewMode={viewMode}
+        personId={activePersonId}
+        onAddIncome={() => setActiveModal("income")}
+      />
+      <CaixaV2DetailsModal
+        open={activeModal === "expenseDetails"}
+        onClose={() => setActiveModal(null)}
+        type="expense"
+        bounds={periodBounds}
+        period={period}
+        transactions={transactions}
+        incomes={incomeEvents}
+        accounts={accounts}
+        members={members}
+        viewMode={viewMode}
+        personId={activePersonId}
+        onAddIncome={() => setActiveModal("income")}
+      />
+      <CaixaV2ProjectionsModal
+        open={activeModal === "projections"}
+        onClose={() => setActiveModal(null)}
+        baseBalance={summary.cashBalance}
+        incomes={incomeEvents}
+        planned={plannedItems}
+        viewMode={viewMode}
+        personId={activePersonId}
+      />
+      <CaixaClaroModal open={activeModal === "more"} onClose={() => setActiveModal(null)} title="Outras informações" subtitle="Acesse módulos operacionais e análises do Caixa Claro.">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <ModuleButton title="Movimentos" subtitle="Extratos e classificação" onClick={() => setActiveModal("movements")} />
+          <ModuleButton title="Rendas" subtitle="Holerites e INSS" onClick={() => setActiveModal("income")} />
+          <ModuleButton title="Conciliação" subtitle="PIX ponte e renda" onClick={() => setActiveModal("reconciliation")} accent />
+          <ModuleButton title="Agenda" subtitle="Compromissos futuros" onClick={() => setActiveModal("agenda")} />
+          <ModuleButton title="Documentos" subtitle="Arquivos privados" onClick={() => setActiveModal("documents")} />
+          <ModuleButton title="Família / Análises" subtitle="Contas e visão geral" onClick={() => setActiveModal("family")} onSecondary={() => setActiveModal("analytics")} />
+        </div>
+      </CaixaClaroModal>
       <MovementsModal
         open={activeModal === "movements"}
         onClose={() => setActiveModal(null)}
@@ -440,22 +503,6 @@ export function CaixaClaroDashboard() {
   );
 }
 
-function MetricCard({ label, value, tone }: { label: string; value: string; tone: "blue" | "green" | "orange" | "cyan" | "red" }) {
-  const tones = {
-    blue: "border-[#00334E]/15 bg-white text-[#00334E]",
-    green: "border-emerald-200 bg-emerald-50 text-emerald-900",
-    orange: "border-amber-200 bg-amber-50 text-amber-950",
-    cyan: "border-cyan-200 bg-cyan-50 text-cyan-950",
-    red: "border-rose-200 bg-rose-50 text-rose-950",
-  };
-  return (
-    <article className={`rounded-2xl border p-2.5 shadow-sm sm:p-4 ${tones[tone]}`}>
-      <p className="text-[10px] font-black uppercase tracking-wide opacity-70 sm:text-xs">{label}</p>
-      <p className="mt-1 truncate text-base font-black sm:mt-2 sm:text-xl">{value}</p>
-    </article>
-  );
-}
-
 function ModuleButton({ title, subtitle, onClick, onSecondary, accent = false }: { title: string; subtitle: string; onClick: () => void; onSecondary?: () => void; accent?: boolean }) {
   return (
     <div className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 p-2.5 sm:p-4">
@@ -512,11 +559,22 @@ function MovementsModal({
 
   async function importBtg() {
     if (!file || !selectedAccountId) return;
+    const target = accounts.find(account => account.id === selectedAccountId && account.active);
+    if (!target || target.kind === "credit_card" || !/\bbtg\b/i.test(target.institution)) {
+      setError("Antes de importar um XLSX do BTG, cadastre e selecione uma conta ativa da instituição BTG. Extratos de outros bancos ainda não são suportados.");
+      return;
+    }
     setImporting(true);
     setError("");
     setMessage("");
     try {
       const parsed = await parseBtgStatement(file);
+      if (!parsed.transactions.length && !parsed.balances.length) throw new Error("O arquivo não contém movimentos nem saldos válidos.");
+      if (!parsed.holderName) throw new Error("Não foi possível confirmar o titular do extrato BTG. Revise o arquivo antes de importar.");
+      if (!window.confirm(`O extrato informa o titular "${parsed.holderName}". Confirma que pertence à conta cadastrada "${target.nickname}" (${target.institution})?`)) {
+        setMessage("Importação cancelada para conferência do titular e do banco.");
+        return;
+      }
       const { data: batch, error: batchError } = await supabaseBrowser
         .from("cc_import_batches")
         .insert({
@@ -568,12 +626,23 @@ function MovementsModal({
           .upsert(rows, { onConflict: "family_id,account_id,snapshot_date" });
         if (balanceError) throw balanceError;
 
-        const latest = [...parsed.balances].sort((a, b) => b.snapshotDate.localeCompare(a.snapshotDate))[0];
-        const { error: updateError } = await supabaseBrowser
-          .from("cc_accounts")
-          .update({ current_balance_cents: latest.balanceCents })
-          .eq("id", selectedAccountId);
-        if (updateError) throw updateError;
+        // Nunca deixa um extrato antigo substituir o saldo de um extrato mais recente.
+        const { data: latest, error: latestError } = await supabaseBrowser
+          .from("cc_balance_snapshots")
+          .select("snapshot_date,balance_cents")
+          .eq("account_id", selectedAccountId)
+          .eq("family_id", family.id)
+          .order("snapshot_date", { ascending: false })
+          .limit(1).maybeSingle();
+        if (latestError) throw latestError;
+        if (latest) {
+          const { error: updateError } = await supabaseBrowser
+            .from("cc_accounts")
+            .update({ current_balance_cents: latest.balance_cents })
+            .eq("id", selectedAccountId)
+            .eq("family_id", family.id);
+          if (updateError) throw updateError;
+        }
       }
 
       setMessage(`Extrato importado: ${parsed.transactions.length} movimentos e ${parsed.balances.length} saldos diários. Linhas repetidas são ignoradas pelo hash do lançamento.`);

@@ -1,6 +1,8 @@
 export const CAIXA_CLARO_BASE = "/solucoes/caixa-claro";
 export const CAIXA_CLARO_LOGIN = `${CAIXA_CLARO_BASE}/login`;
-export const CAIXA_CLARO_SILVAMATTANO = `${CAIXA_CLARO_BASE}/silvamattano`;
+export const CAIXA_CLARO_PAINEL = `${CAIXA_CLARO_BASE}/painel`;
+/** Alias legado mantido para compatibilidade com links/código antigos. */
+export const CAIXA_CLARO_SILVAMATTANO = CAIXA_CLARO_PAINEL;
 
 export type CaixaClaroRole = "owner" | "admin" | "member";
 export type TransactionKind = "income" | "expense" | "transfer" | "uncategorized";
