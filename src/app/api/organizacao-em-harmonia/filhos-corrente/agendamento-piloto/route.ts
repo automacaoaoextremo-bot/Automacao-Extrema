@@ -2906,6 +2906,14 @@ export async function POST(request: Request) {
         if (message.includes("SAME_ENTITY_NOT_ALLOWED")) {
           return NextResponse.json({ error: "Escolha uma Entidade diferente da atual.", requestId: code }, { status: 400 });
         }
+        // AG37: preserve database rules and report known conflicts instead of HTTP 500.
+        const friendlyChangeError = pilotReservationError(changeError);
+        if (friendlyChangeError.status < 500) {
+          return NextResponse.json({ error: friendlyChangeError.message, requestId: code }, { status: friendlyChangeError.status });
+        }
+        if (message.includes("AG36B_INVALID_CONFIRMATION")) {
+          return NextResponse.json({ error: "Confirmação excepcional inválida. Reabra a troca e confirme novamente.", requestId: code }, { status: 409 });
+        }
         console.error("[TUCXA troca entidade RPC]", {
           requestId: code,
           action,
@@ -2915,15 +2923,24 @@ export async function POST(request: Request) {
           error: changeError,
         });
         return NextResponse.json({
-          error: "Não foi possível concluir a troca de Entidade no banco de dados.",
+          error: friendlyChangeError.status === 503 ? friendlyChangeError.message : "Não foi possível concluir a troca de Entidade no banco de dados. Confira a triagem antes de repetir a operação.",
           requestId: code,
-        }, { status: 500 });
+        }, { status: friendlyChangeError.status });
       }
 
+      // AG37: the RPC has committed. Ancillary failures must not look like a failed transfer.
+      const postChangeWarnings: string[] = [];
+      const preferencePeople = new Set<string>();
       for (const appointment of appointments) {
         const personId = asText(appointment.person_id);
-        if (!personId || !firstTimeAppointmentIds.has(asText(appointment.id))) continue;
-        await savePilotPersonPreferences(context.organizationId, personId, { defaultEntityId: entityId });
+        if (!personId || !firstTimeAppointmentIds.has(asText(appointment.id)) || preferencePeople.has(personId)) continue;
+        preferencePeople.add(personId);
+        try {
+          await savePilotPersonPreferences(context.organizationId, personId, { defaultEntityId: entityId });
+        } catch (error) {
+          console.error("[TUCXA AG37 troca pos-RPC preferencias]", { requestId: code, dbCode: asText(asRecord(error).code) });
+          postChangeWarnings.push("Não foi possível atualizar a Entidade padrão de um cadastro de Primeira Vez.");
+        }
       }
 
       const { data: reorderedAppointments, error: reorderedAppointmentsError } = await supabaseAdmin
@@ -2931,7 +2948,10 @@ export async function POST(request: Request) {
         .select("id,metadata")
         .eq("organization_id", context.organizationId)
         .in("id", appointmentIds);
-      if (reorderedAppointmentsError) throw reorderedAppointmentsError;
+      if (reorderedAppointmentsError) {
+        console.error("[TUCXA AG37 troca pos-RPC ordem]", { requestId: code, dbCode: asText(reorderedAppointmentsError.code) });
+        postChangeWarnings.push("Não foi possível consultar a nova ordem. Confira a triagem antes de enviar avisos manualmente.");
+      }
       const changedOrderByAppointmentId = new Map(
         (reorderedAppointments ?? []).map((item) => [
           asText(item.id),
@@ -2941,13 +2961,14 @@ export async function POST(request: Request) {
 
       let sent = 0;
       const failures: string[] = [];
-      if (notify) {
+      if (notify && !reorderedAppointmentsError) {
         for (const appointment of appointments) {
           const phone = normalizeBrazilPhone(appointment.notification_contact_whatsapp || appointment.whatsapp);
           if (!phone) {
             failures.push(`${asText(appointment.consulente_name) || "Consulente"}: sem WhatsApp`);
             continue;
           }
+          try {
           const dispatch = await sendTucxaEntityChangeWhatsapp({
             fullName: firstTwoPersonNames(asText(appointment.consulente_name) || "Consulente"),
             recipientName: asText(appointment.notification_contact_name) || asText(appointment.consulente_name),
@@ -2960,8 +2981,13 @@ export async function POST(request: Request) {
           });
           if (dispatch.sent) sent += 1;
           else failures.push(`${asText(appointment.consulente_name) || "Consulente"}: ${dispatch.error || "falha no envio"}`);
+          } catch (error) {
+            console.error("[TUCXA AG37 troca pos-RPC WhatsApp]", { requestId: code, dbCode: asText(asRecord(error).code) });
+            failures.push("Envio não confirmado. Confira antes de reenviar.");
+          }
         }
       }
+      if (notify && reorderedAppointmentsError) failures.push("Avisos não enviados: ordem não conferida.");
 
       const totalChanged = Array.isArray(changedRows) ? changedRows.length : appointmentIds.length;
       const firstTimePreserved = firstTimeAppointmentIds.size;
@@ -2980,9 +3006,11 @@ export async function POST(request: Request) {
         firstTimePreserved,
         notified: sent,
         notificationFailures: failures,
-        message: action === "change-entity-bulk"
+        postChangeWarnings,
+        requestId: code,
+        message: (action === "change-entity-bulk"
           ? `${totalChanged} agendamento(s) alterado(s) para ${newEntityName}. ${notify ? `${sent} aviso(s) enviado(s).` : "Aviso por WhatsApp desativado."}${firstTimeMessage}`
-          : `Entidade alterada para ${newEntityName}. ${notify ? (sent ? "Consulente avisado pelo WhatsApp." : "A alteração foi salva, mas o aviso não foi enviado.") : ""}${firstTimeMessage}`.trim(),
+          : `Entidade alterada para ${newEntityName}. ${notify ? (sent ? "Consulente avisado pelo WhatsApp." : "A alteração foi salva, mas o aviso não foi enviado.") : ""}${firstTimeMessage}`).trim() + (postChangeWarnings.length ? ` Atenção: ${postChangeWarnings.join(" ")} Código: ${code}` : ""),
       });
     }
 
