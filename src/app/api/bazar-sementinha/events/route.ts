@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireBazarSession, sessionErrorStatus } from "@/lib/bazar-sementinha";
+import { validateSectors } from "@/lib/bazar-sectors";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,7 @@ type CreateEventBody = {
 };
 
 type PatchEventBody = {
+  sectorConfig?: unknown;
   id?: string;
   name?: string;
   eventDate?: string;
@@ -187,6 +189,21 @@ export async function PATCH(request: Request) {
 
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (typeof body.name === "string" && body.name.trim()) patch.name = body.name.trim();
+    if ("sectorConfig" in body) {
+      try {
+        const sectors = validateSectors(body.sectorConfig);
+        const existing = await supabaseAdmin.from("bazar_events").select("sector_config").eq("id",id).single();
+        if (existing.error) throw existing.error;
+        const previous = validateSectors(existing.data.sector_config || []);
+        if (previous.some(s=>!sectors.some(n=>n.key===s.key))) throw new Error("Inative setores existentes em vez de removê-los.");
+        const cats = await supabaseAdmin.from("bazar_category_nodes").select("path,is_active,is_visible").eq("event_id",id);
+        if (cats.error) throw cats.error;
+        const visible = (cats.data || []).filter(c=>c.is_active&&c.is_visible).map(c=>c.path);
+        if (sectors.some(s=>s.active&&s.categoryRequired&&!(s.categories.length?s.categories.some(c=>visible.includes(c)):visible.length))) throw new Error("Setor com categoria obrigatória precisa de categoria visível.");
+        patch.sector_config = sectors;
+      } catch(error) { return NextResponse.json({error:error instanceof Error?error.message:"Não foi possível validar setores. Confira a migração."},{status:400}); }
+    }
+
     if (typeof body.eventDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.eventDate)) patch.event_date = body.eventDate;
     if (typeof body.status === "string" && body.status.trim()) patch.status = body.status.trim();
     if (typeof body.requireCorrenteIdentification === "boolean") {

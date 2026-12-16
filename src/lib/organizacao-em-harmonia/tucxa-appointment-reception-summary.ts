@@ -8,6 +8,18 @@ export type ReceptionSummaryAppointment = {
   metadata: unknown;
 };
 
+/** AG36B: marker written by the transactional RPC, not inferred from occupancy. */
+export function tucxaExcessAuthorizationLabel(metadata: unknown): string {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return "";
+  const marker = (metadata as Record<string, unknown>).ag36bExcess;
+  if (!marker || typeof marker !== "object" || Array.isArray(marker)) return "";
+  const record = marker as Record<string, unknown>;
+  if (typeof record.authorizationId !== "string" || !record.authorizationId) return "";
+  if (record.role === "recepcao") return "Excedente — Recepção";
+  if (record.role === "coordenacao") return "Excedente — Coordenação";
+  return "";
+}
+
 /** Normaliza os estados operacionais para os dois rótulos usados nas mensagens. */
 export function tucxaAppointmentCommunicationStatus(item: Pick<ReceptionSummaryAppointment, "status" | "confirmation_status">): "solicitado" | "confirmado" {
   const status = (item.status || "").toLowerCase().trim();
@@ -16,8 +28,14 @@ export function tucxaAppointmentCommunicationStatus(item: Pick<ReceptionSummaryA
     ? "confirmado" : "solicitado";
 }
 
-export function tucxaConsulenteNameWithStatus(item: Pick<ReceptionSummaryAppointment, "consulente_name" | "status" | "confirmation_status">): string {
-  return `${item.consulente_name || "Consulente não informado"} (${tucxaAppointmentCommunicationStatus(item)})`;
+export function tucxaConsulenteNameWithStatus(item: Pick<ReceptionSummaryAppointment, "consulente_name" | "status" | "confirmation_status" | "metadata">): string {
+  // AG35: mesmo indicador ativo usado na triagem; nao inferir pelo nome da Entidade.
+  const metadata = item.metadata;
+  const firstTime = metadata !== null && typeof metadata === "object" && !Array.isArray(metadata)
+    && (metadata as Record<string, unknown>).firstTimeIndicatorActive === true;
+  const excess = tucxaExcessAuthorizationLabel(metadata);
+  const suffix = [firstTime ? " — *PRIMEIRA VEZ*" : "", excess ? ` — *${excess.toLocaleUpperCase("pt-BR")}*` : ""].join("");
+  return `${item.consulente_name || "Consulente não informado"} (${tucxaAppointmentCommunicationStatus(item)})${suffix}`;
 }
 
 /** Totais idênticos para prévia e disparo; vagas vêm da disponibilidade da escala. */

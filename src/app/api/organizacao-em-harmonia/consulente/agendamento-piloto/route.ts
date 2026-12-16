@@ -27,14 +27,17 @@ import { firstTwoPersonNames } from "@/lib/organizacao-em-harmonia/person-displa
 import { sendTucxaAppointmentAuditEmail } from "@/lib/organizacao-em-harmonia/tucxa-appointment-audit-email";
 import { appointmentConfirmationMessage, TUCXA_INDIVIDUAL_NOTICE } from "@/lib/organizacao-em-harmonia/tucxa-appointment-messages";
 import { buildTucxaConfirmationUrl } from "@/lib/organizacao-em-harmonia/tucxa-confirmation-link";
+import { sendNewBookingReceptionNotices } from "@/lib/organizacao-em-harmonia/tucxa-new-booking-notice";
+import { sendTucxaReceptionEventNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 
 export const dynamic = "force-dynamic";
 
 function asText(value: unknown) { return typeof value === "string" ? value.trim() : ""; }
 
 
-// AG24: IDs de pessoas vinculadas, nunca o nome, autorizam um agendamento.
-// Nomes de pessoas sem WhatsApp são identificadores de exibição, não chaves globais.
+// AG27: agendamento por terceiros não depende de aprovação de vínculo.
+// O vínculo "booking_only" permite somente solicitar reserva, nunca autenticar-se
+// como o destinatário ou administrar seus dados privados.
 type RelatedPerson = { personId: string; fullName: string; relationship: string; relationshipId: string; pending?: boolean };
 type Target = { personId: string; fullName: string; whatsapp: string; email: string };
 
@@ -45,26 +48,22 @@ type DateEntityOption = {
   entities: Array<{ id: string; name: string; displayName: string; available: number; isDefault: boolean }>;
 };
 
-function normalizedName(value: string) {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
-}
+
 
 async function linkedPeople(organizationId: string, ownerPersonId: string): Promise<RelatedPerson[]> {
   const [{ data: relationships, error: relationError }, { data: history, error: historyError }] = await Promise.all([
     supabaseAdmin.from("oh_tucxa_consulente_relationships")
-      .select("id,related_person_id,related_name,relationship")
-      .eq("organization_id", organizationId).eq("owner_person_id", ownerPersonId),
-    supabaseAdmin.from("oh_consulente_appointments")
-      .select("person_id")
-      .eq("organization_id", organizationId).eq("scheduled_by_person_id", ownerPersonId)
-      .neq("person_id", ownerPersonId).limit(300),
+      .select("id,related_person_id,related_name,relationship,approval_status,active")
+      .eq("organization_id", organizationId).eq("owner_person_id", ownerPersonId).eq("active", true),
+    // Histórico de reservas não concede acesso a dados particulares de terceiros.
+    Promise.resolve({ data: [] as Array<{ person_id: string | null }>, error: null }),
   ]);
   if (relationError) throw relationError;
   if (historyError) throw historyError;
   const linked = new Map<string, RelatedPerson>();
   for (const item of relationships ?? []) {
     const personId = asText(item.related_person_id);
-    if (personId && personId !== ownerPersonId) linked.set(personId, {
+    if (personId && personId !== ownerPersonId && ["approved", "booking_only"].includes(asText(item.approval_status))) linked.set(personId, {
       personId, fullName: asText(item.related_name),
       relationship: asText(item.relationship), relationshipId: asText(item.id),
     });
@@ -74,7 +73,7 @@ async function linkedPeople(organizationId: string, ownerPersonId: string): Prom
     if (personId && personId !== ownerPersonId && !linked.has(personId))
       linked.set(personId, { personId, fullName: "", relationship: "Agendamento anterior", relationshipId: "" });
   }
-  const pending = (relationships ?? []).filter((item) => !asText(item.related_person_id)).map((item) => ({
+  const pending = (relationships ?? []).filter((item) => !["approved", "booking_only"].includes(asText(item.approval_status)) || !asText(item.related_person_id)).map((item) => ({
     personId: "", fullName: asText(item.related_name), relationship: asText(item.relationship),
     relationshipId: asText(item.id), pending: true,
   } satisfies RelatedPerson));
@@ -87,6 +86,21 @@ async function linkedPeople(organizationId: string, ownerPersonId: string): Prom
     const item = linked.get(asText(person.id))!;
     return { ...item, fullName: asText(person.full_name) || item.fullName };
   }).concat(pending).sort((a, b) => a.fullName.localeCompare(b.fullName, "pt-BR"));
+}
+
+async function incomingLinkRequests(organizationId: string, relatedPersonId: string) {
+  const { data: requests, error } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
+    .select("id,owner_person_id,relationship").eq("organization_id", organizationId)
+    .eq("related_person_id", relatedPersonId).eq("approval_status", "pending");
+  if (error) throw error;
+  const ids = [...new Set((requests ?? []).map((item) => asText(item.owner_person_id)).filter(Boolean))];
+  const { data: people, error: peopleError } = ids.length
+    ? await supabaseAdmin.from("oh_people").select("id,full_name").eq("organization_id", organizationId).in("id", ids)
+    : { data: [], error: null };
+  if (peopleError) throw peopleError;
+  const names = new Map((people ?? []).map((person) => [asText(person.id), asText(person.full_name)]));
+  return (requests ?? []).map((item) => ({ relationshipId: asText(item.id),
+    ownerName: names.get(asText(item.owner_person_id)) || "Consulente", relationship: asText(item.relationship) }));
 }
 
 async function resolveTarget(context: { organizationId: string; personId: string; fullName: string; whatsapp: string; email: string }, requestedId: string) {
@@ -167,29 +181,54 @@ async function payload(request: Request) {
     loadPilotAppointments(context.organizationId, start, end, context.personId),
     target.personId === context.personId ? Promise.resolve(null) : loadPilotAppointments(context.organizationId, start, end, target.personId),
   ]);
-  const activeDates = new Set((targetAppointments ?? appointments)
-    .filter((item) => PILOT_ACTIVE_STATUSES.includes(item.status)).map((item) => item.appointmentDate));
+  // AG30: agendamentos adicionais dependem da configuracao individual da Entidade.
+  const activeByDate = new Map<string, string[]>();
+  for (const item of (targetAppointments ?? appointments).filter((item) => PILOT_ACTIVE_STATUSES.includes(item.status))) {
+    const ids = activeByDate.get(item.appointmentDate) ?? [];
+    ids.push(item.entityId);
+    activeByDate.set(item.appointmentDate, ids);
+  }
   const defaultEntityId = bookingRule.mode === "default_entity" ? bookingRule.defaultEntityId : "";
   const { data: entityCatalog, error: catalogError } = await supabaseAdmin.from("oh_spiritual_entities")
-    .select("id,pilot_allows_nondefault_booking")
+    .select("id,pilot_allows_nondefault_booking,pilot_allows_same_day_booking")
     .eq("organization_id", context.organizationId).eq("active", true).eq("appointment_enabled", true);
   if (catalogError) throw catalogError;
   const eligibleEntityIds = new Set((entityCatalog ?? []).filter((entity) => entity.pilot_allows_nondefault_booking === true).map((entity) => asText(entity.id)));
+  const sameDayAllowedIds = new Set((entityCatalog ?? []).filter((entity) => entity.pilot_allows_same_day_booking === true).map((entity) => asText(entity.id)));
+  // AG27: processa as datas com concorrência limitada; antes eram consultas
+  // estritamente sequenciais, tornando o primeiro carregamento lento no celular.
   const dateOptions: DateEntityOption[] = [];
-  for (const date of dates) {
-    const entities = await loadPilotDay(context.organizationId, date.date);
-    const authorized = entities.filter((entity) => {
-      if (!entity.isAvailable || entity.available < 1) return false;
-      if (bookingRule.mode === "first_time_only") return isPilotFirstTimeEntity(entity);
-      if (bookingRule.mode === "awaiting_default_entity") return false;
-      if (isPilotFirstTimeEntity(entity)) return false;
-      return entity.id === defaultEntityId || eligibleEntityIds.has(entity.id);
-    });
-    dateOptions.push({
-      date: date.date, label: date.label, alreadyBooked: activeDates.has(date.date),
-      entities: authorized.map((entity) => ({ id: entity.id, name: entity.name, displayName: entity.displayName || entity.name, available: entity.available, isDefault: entity.id === defaultEntityId }))
-        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.displayName.localeCompare(b.displayName, "pt-BR")),
-    });
+  for (let offset = 0; offset < dates.length; offset += 5) {
+    const batch = dates.slice(offset, offset + 5);
+    const options = await Promise.all(batch.map(async (date): Promise<DateEntityOption> => {
+      const entities = await loadPilotDay(context.organizationId, date.date);
+      const authorized = entities.filter((entity) => {
+        if (!entity.isAvailable || entity.available < 1) return false;
+        if (bookingRule.mode === "first_time_only") return isPilotFirstTimeEntity(entity);
+        // Sem Entidade padrão: somente Entidades habilitadas pela Coordenação
+        // para agendamentos avulsos. Não presumir que seja Primeira Vez.
+        if (bookingRule.mode === "awaiting_default_entity")
+          return !isPilotFirstTimeEntity(entity) && eligibleEntityIds.has(entity.id);
+        if (isPilotFirstTimeEntity(entity)) return false;
+        return entity.id === defaultEntityId || eligibleEntityIds.has(entity.id);
+      });
+      const bookings = activeByDate.get(date.date) ?? [];
+      // AG31: as duas Entidades devem ser distintas; a autorizacao pode estar
+      // na Entidade ja reservada OU na nova, independentemente da ordem.
+      // O banco tambem limita a duas reservas ativas por pessoa e data.
+      const existingHasPermission = bookings.some((id) => sameDayAllowedIds.has(id));
+      const allowed = authorized.filter((entity) =>
+        bookings.length < 2 && !bookings.includes(entity.id) &&
+        (bookings.length === 0 || existingHasPermission || sameDayAllowedIds.has(entity.id)));
+      return {
+        date: date.date, label: date.label, alreadyBooked: bookings.length > 0 && !allowed.length,
+        entities: allowed.map((entity) => ({ id: entity.id, name: entity.name,
+          displayName: entity.displayName || entity.name, available: entity.available,
+          isDefault: entity.id === defaultEntityId }))
+          .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.displayName.localeCompare(b.displayName, "pt-BR")),
+      };
+    }));
+    dateOptions.push(...options);
   }
   let defaultEntityName = "";
   if (defaultEntityId) {
@@ -218,12 +257,13 @@ export async function GET(request: Request) {
     if ("unauthorized" in data && data.unauthorized) return NextResponse.json({ error: "Pessoa não vinculada ao contato responsável." }, { status: 403 });
     if (!("target" in data)) return NextResponse.json({ error: "Consulta indisponível." }, { status: 500 });
     return NextResponse.json({
-      ok: true, profile: { fullName: data.context.fullName, whatsapp: data.context.whatsapp, email: data.context.email },
+      ok: true, profile: { personId: data.context.personId, fullName: data.context.fullName, whatsapp: data.context.whatsapp, email: data.context.email },
       preferences: { openUpcomingOnLogin: data.preferences.consulenteOpenUpcomingOnLogin },
       bookingRule: data.bookingRule,
       defaultEntity: { id: data.bookingRule.mode === "default_entity" ? data.bookingRule.defaultEntityId : "", name: data.defaultEntityName },
       dates: data.dateOptions,
       relatedPeople: data.related,
+      incomingLinks: await incomingLinkRequests(data.context.organizationId, data.context.personId),
       targetPerson: { personId: data.target.personId, fullName: data.target.fullName },
       appointments: data.appointments,
     });
@@ -261,27 +301,39 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, message: "Dados pessoais atualizados." });
     }
 
-    if (action === "register-dependent") {
+    if (action === "request-link") {
       const fullName = asText(body.fullName).replace(/\s+/g, " ");
+      const whatsappRaw = asText(body.whatsapp);
+      const whatsapp = whatsappRaw ? normalizeBrazilPhone(whatsappRaw) : "";
       const relationship = asText(body.relationship);
-      if (fullName.length < 3 || fullName.length > 160 || relationship.length < 2 || relationship.length > 80)
-        return NextResponse.json({ error: "Informe o nome completo e a relação com a pessoa responsável." }, { status: 400 });
-      if (normalizedName(fullName) === normalizedName(context.fullName))
-        return NextResponse.json({ error: "Selecione 'Para mim' para realizar seu próprio agendamento." }, { status: 409 });
-      const related = await linkedPeople(context.organizationId, context.personId);
-      if (related.some((item) => normalizedName(item.fullName) === normalizedName(fullName)))
-        return NextResponse.json({ error: "Já existe uma pessoa vinculada com esse nome. Selecione o cadastro existente; em caso de homônimos, peça à Recepção para conferir." }, { status: 409 });
-      // Sem telefone individual, nomes nao provam identidade. Registra o vinculo
-      // pendente, sem criar outro person_id para alguem ja cadastrado por outro responsavel.
-      // A Recepcao valida a identidade/Primeira Vez e associa o related_person_id.
-      const { data: link, error: linkError } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
-        .insert({ organization_id: context.organizationId, owner_person_id: context.personId,
-          related_person_id: null, related_name: fullName, relationship,
-          allow_different_entity: true, created_by_person_id: context.personId,
-          updated_at: new Date().toISOString() }).select("id").single();
-      if (linkError) return NextResponse.json({ error: "Não foi possível registrar o vínculo. Verifique se já existe um cadastro pendente com esse nome." }, { status: 409 });
-      return NextResponse.json({ ok: true, relationshipId: link.id, pending: true,
-        message: "Solicitação de vínculo registrada. A Recepção precisa identificar a pessoa e confirmar sua Entidade padrão antes do primeiro agendamento." });
+      const firstTime = body.firstTime === true;
+      const usualEntity = asText(body.usualEntity);
+      if (fullName.length < 3 || fullName.length > 160 || !relationship || relationship.length > 80 ||
+          (whatsappRaw && !/^\d{11}$/.test(whatsapp)) || (!firstTime && !usualEntity)) {
+        return NextResponse.json({ error: "Informe nome completo, relação, WhatsApp válido (se possuir) e Entidade habitual quando não for Primeira Vez." }, { status: 400 });
+      }
+      const { count, error: countError } = await supabaseAdmin.from("oh_tucxa_link_requests")
+        .select("id", { count: "exact", head: true }).eq("organization_id", context.organizationId)
+        .eq("requester_person_id", context.personId).eq("status", "pending");
+      if (countError) throw countError;
+      if ((count || 0) >= 3) return NextResponse.json({ error: "Há solicitações pendentes. Aguarde a Recepção antes de enviar outras." }, { status: 429 });
+      const { data: requestRow, error: insertError } = await supabaseAdmin.from("oh_tucxa_link_requests")
+        .insert({ organization_id: context.organizationId, requester_person_id: context.personId,
+          requested_name: fullName, requested_whatsapp: whatsapp || null,
+          relationship, first_time: firstTime, usual_entity: usualEntity || null }).select("id").single();
+      if (insertError) throw insertError;
+      await sendTucxaReceptionEventNotice({ organizationId: context.organizationId, eventId: asText(requestRow.id),
+        kind: "link_request", details: ["Solicitação de vínculo - TUCXA", `Solicitante: ${context.fullName}`,
+          `Pessoa: ${fullName}`, `WhatsApp: ${whatsapp || "Sem WhatsApp"}`, `Relação: ${relationship}`,
+          `Primeira vez: ${firstTime ? "Sim" : "Não"}`, usualEntity ? `Entidade habitual: ${usualEntity}` : "",
+          `Protocolo: ${requestRow.id}`].filter(Boolean).join("\n") });
+      return NextResponse.json({ ok: true, requestId: requestRow.id });
+    }
+
+    // AG28: vínculo e cadastro de terceiros são exclusivos da Recepção.
+    // A pessoa logada pode apenas reservar para IDs já vinculados e ativos.
+    if (["lookup-whatsapp", "register-dependent", "decide-link-request"].includes(action)) {
+      return NextResponse.json({ error: "Para incluir ou alterar pessoas vinculadas, procure a Recepção do TUCXA." }, { status: 403 });
     }
 
     if (action === "book") {
@@ -296,8 +348,6 @@ export async function POST(request: Request) {
       if (!validDates.some((date) => date.date === appointmentDate))
         return NextResponse.json({ error: "Data não permitida no calendário de atendimentos." }, { status: 409 });
       const rule = await resolvePilotConsulenteBookingRule(context.organizationId, target.personId);
-      if (rule.mode === "awaiting_default_entity")
-        return NextResponse.json({ error: "A Recepção precisa confirmar a Entidade padrão desta pessoa antes de agendar." }, { status: 409 });
       const entities = await loadPilotDay(context.organizationId, appointmentDate);
       const entity = entities.find((item) => item.id === entityId && item.isAvailable && item.available > 0);
       if (!entity) return NextResponse.json({ error: "Esta Entidade não possui vaga na data selecionada." }, { status: 409 });
@@ -318,15 +368,30 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Esta pessoa já foi atendida em Primeira Vez." }, { status: 409 });
       const today = todayInSaoPaulo();
       const alreadyBooked = await loadPilotAppointments(context.organizationId, today, appointmentDate, target.personId);
-      if (alreadyBooked.some((item) => item.appointmentDate === appointmentDate && PILOT_ACTIVE_STATUSES.includes(item.status)))
-        return NextResponse.json({ error: "Esta pessoa já tem um agendamento ativo nesta data." }, { status: 409 });
+      const activeBookings = alreadyBooked.filter((item) => item.appointmentDate === appointmentDate && PILOT_ACTIVE_STATUSES.includes(item.status));
+      if (activeBookings.some((item) => item.entityId === entity.id))
+        return NextResponse.json({ error: "A pessoa ja possui uma reserva ativa com esta mesma Entidade na data." }, { status: 409 });
+      if (activeBookings.length >= 2)
+        return NextResponse.json({ error: "O limite e de dois agendamentos por pessoa e data, sempre com Entidades diferentes." }, { status: 409 });
+      if (activeBookings.length > 0) {
+        // AG31: verifica a permissao em qualquer UMA das duas Entidades,
+        // inclusive quando a Entidade autorizada foi agendada primeiro.
+        const ids = [...new Set([entity.id, ...activeBookings.map((item) => item.entityId)])];
+        const { data: permissions, error: permissionError } = await supabaseAdmin.from("oh_spiritual_entities")
+          .select("id,pilot_allows_same_day_booking").eq("organization_id", context.organizationId)
+          .in("id", ids);
+        if (permissionError) throw permissionError;
+        if (!(permissions ?? []).some((item) => item.pilot_allows_same_day_booking === true))
+          return NextResponse.json({ error: "Para dois atendimentos na mesma data, pelo menos uma das Entidades deve estar autorizada; as Entidades devem ser diferentes." }, { status: 409 });
+      }
       const token = createConfirmationToken();
       const deadline = confirmationDeadlineIso(appointmentDate, settings.confirmationCutoff);
       const { data: reservationData, error: reservationError } = await supabaseAdmin.rpc("oh_tucxa_pilot_reserve_appointment", {
         p_organization_id: context.organizationId, p_person_id: target.personId, p_entity_id: entity.id,
         p_appointment_date: appointmentDate, p_scheduled_by_person_id: context.personId,
         p_booking_channel: "consulente_piloto", p_consulente_name: target.fullName,
-        p_whatsapp: context.whatsapp || null, p_email: context.email || null, p_notes: null,
+        p_whatsapp: (target.whatsapp || context.whatsapp) || null,
+        p_email: (target.email || context.email) || null, p_notes: null,
         p_confirmation_token_hash: confirmationTokenHash(token), p_confirmation_expires_at: deadline,
         p_appointment_time: settings.appointmentTime,
       });
@@ -338,10 +403,13 @@ export async function POST(request: Request) {
       if (!reservation?.appointment_id) throw new Error("Reserva criada sem identificador.");
       if (target.personId !== context.personId) {
         const related = resolved.related.find((person) => person.personId === target.personId);
-        // A reserva ja existe; metadados para o contato responsavel sao complementares.
+        // WhatsApp proprio tem prioridade; responsavel recebe somente quando nao ha proprio.
+        const recipientPhone = target.whatsapp || context.whatsapp;
         const { error: relationError } = await supabaseAdmin.from("oh_consulente_appointments")
-          .update({ notification_contact_type: "alternate", source_contact_person_id: context.personId,
-            notification_contact_name: context.fullName,
+          .update({ notification_contact_type: target.whatsapp ? "consulente" : "alternate",
+            source_contact_person_id: context.personId,
+            notification_contact_name: target.whatsapp ? target.fullName : context.fullName,
+            notification_contact_whatsapp: recipientPhone || null,
             notification_contact_relationship: related?.relationship || "Pessoa vinculada",
             updated_at: new Date().toISOString() })
           .eq("organization_id", context.organizationId).eq("id", reservation.appointment_id)
@@ -355,11 +423,13 @@ export async function POST(request: Request) {
       } else {
         await closePreviousPilotFirstTimeIndicators(context.organizationId, target.personId, reservation.appointment_id);
       }
-      // O contato responsável recebe a notificação para a pessoa por ele agendada.
+      // AG26: cada consulente com WhatsApp proprio recebe o link individual.
       const link = buildTucxaConfirmationUrl(token);
-      const dispatch = context.whatsapp ? await sendTucxaAppointmentWhatsapp({
-        kind: "confirmation", fullName: firstTwoPersonNames(target.fullName), recipientName: context.fullName,
-        whatsapp: context.whatsapp, appointmentDate, entityName: entity.displayName || entity.name,
+      const recipientPhone = target.whatsapp || context.whatsapp;
+      const recipientName = target.whatsapp ? target.fullName : context.fullName;
+      const dispatch = recipientPhone ? await sendTucxaAppointmentWhatsapp({
+        kind: "confirmation", fullName: firstTwoPersonNames(target.fullName), recipientName,
+        whatsapp: recipientPhone, appointmentDate, entityName: entity.displayName || entity.name,
         confirmationUrl: link, appointmentOrder: Number(reservation.confirmed_order ?? 0) || null,
         individualNotice: TUCXA_INDIVIDUAL_NOTICE,
       }) : { sent: false, provider: "disabled" as const, error: "WhatsApp não informado." };
@@ -374,6 +444,9 @@ export async function POST(request: Request) {
             entityName: entity.displayName || entity.name, order: Number(reservation.confirmed_order ?? 0) || null, confirmationUrl: link }),
         });
       }
+      await sendNewBookingReceptionNotices({ organizationId: context.organizationId,
+        appointmentId: reservation.appointment_id, fullName: target.fullName,
+        appointmentDate, entityName: entity.displayName || entity.name, confirmationUrl: link });
       return NextResponse.json({ ok: true, appointmentId: reservation.appointment_id,
         message: `Agendamento realizado para ${target.fullName} em ${appointmentDate}.` });
     }

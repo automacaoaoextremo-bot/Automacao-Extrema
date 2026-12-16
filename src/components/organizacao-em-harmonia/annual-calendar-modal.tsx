@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 
 export type AnnualCalendarMode = "tucxa" | "others" | "events" | "sementinha" | "mine" | "all";
 
@@ -43,18 +43,64 @@ type CalendarTone = {
 const compactWeekDays = ["D", "S", "T", "Q", "Q", "S", "S"];
 const assetRoot = "/organizacao-em-harmonia/tucxa/agenda-viva";
 
+/** Cores homologáveis do calendário de Umbanda, compartilhadas por legenda, dias e PDF. */
+const UMBANDA_TONES = {
+  monday: { background: "#F4D77E", border: "#D2AD42", text: "#44360E" },
+  tuesday: { background: "#2C714C", border: "#195336", text: "#FFFFFF" },
+  spiritual: { background: "#F3A89E", border: "#CD766A", text: "#54271F" },
+  group1: { background: "#AA80CF", border: "#8053A9", text: "#301B45" },
+  group2: { background: "#ACDEA2", border: "#6FA56B", text: "#23462B" },
+  meetings: { background: "#BBCAD9", border: "#839BAC", text: "#263547" },
+  workParties: { background: "#E9B173", border: "#C58D45", text: "#4B3014" },
+  vacation: { background: "#A8E2F3", border: "#3997B3", text: "#12485B" },
+} satisfies Record<string, CalendarTone>;
+
+/** Datas homologadas com presença conjunta dos dois grupos da Corrente. */
+/** Não modificar o calendário histórico de 2026 ao ajustar a paleta pública de 2027+. */
+const LEGACY_VACATION_TONE: CalendarTone = { background: "#F7E2A8", border: "#D9B85F", text: "#594410" };
+
+function vacationToneForEvent(event: AnnualCalendarEvent): CalendarTone {
+  const year = Number(eventDateOnly(event.startsAt).slice(0, 4));
+  return Number.isInteger(year) && year > 0 && year < 2027 ? LEGACY_VACATION_TONE : UMBANDA_TONES.vacation;
+}
+
+const JOINT_GROUP_DATES_2027 = new Set(["2027-01-28", "2027-07-29"]);
+const jointGroupGradient = `linear-gradient(to right, ${UMBANDA_TONES.group1.background} 0%, ${UMBANDA_TONES.group1.background} 50%, ${UMBANDA_TONES.group2.background} 50%, ${UMBANDA_TONES.group2.background} 100%)`;
+
+function mentionsBothGroups(event: AnnualCalendarEvent) {
+  const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
+  return (text.includes("cavalinh") && text.includes("cambon")) ||
+    ((text.includes("grupo 1") || text.includes("grupo-1")) && (text.includes("grupo 2") || text.includes("grupo-2")));
+}
+
+function isJointGroupDate(isoDate: string, events: AnnualCalendarEvent[]) {
+  if (!JOINT_GROUP_DATES_2027.has(isoDate)) return false;
+  const active = events.filter((event) => !isInactive(event));
+  if (active.some(mentionsBothGroups)) return true;
+  // Também contempla cadastros em que cada grupo aparece como evento separado.
+  const mentionsGroup = (event: AnnualCalendarEvent, group: 1 | 2) => {
+    const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
+    return text.includes(`grupo ${group}`) || text.includes(`grupo-${group}`);
+  };
+  return active.some((event) => mentionsGroup(event, 1)) && active.some((event) => mentionsGroup(event, 2));
+}
+
+/** Legenda das demais agendas mantida para não alterar as cores já aprovadas. */
 const activityLegend = [
-  { label: "Atendimento · Segunda", color: "#E3A2A6", text: "#54222E" },
-  { label: "Atendimento · Terça", color: "#ABD0EC", text: "#12384B" },
-  { label: "Tratamento espiritual", color: "#C6E3BE", text: "#274B2C" },
-  { label: "Filhos da Corrente · Grupo 1", color: "#649C70", text: "#FFFFFF" },
-  { label: "Filhos da Corrente · Grupo 2", color: "#348EC0", text: "#FFFFFF" },
+  { label: "Atendimento · Segunda", color: UMBANDA_TONES.monday.background, text: UMBANDA_TONES.monday.text },
+  { label: "Atendimento · Terça", color: UMBANDA_TONES.tuesday.background, text: UMBANDA_TONES.tuesday.text },
+  { label: "Tratamento espiritual", color: UMBANDA_TONES.spiritual.background, text: UMBANDA_TONES.spiritual.text },
+  { label: "Filhos da Corrente · Grupo 1", color: UMBANDA_TONES.group1.background, text: UMBANDA_TONES.group1.text },
+  { label: "Filhos da Corrente · Grupo 2", color: UMBANDA_TONES.group2.background, text: UMBANDA_TONES.group2.text },
   { label: "Social / Comunidade", color: "#E7D9F1", text: "#43245C" },
   { label: "Eventos e confraternizações", color: "#EDC68F", text: "#58351C" },
   { label: "Cursos e estudos", color: "#71C7BA", text: "#103D36" },
   { label: "Reuniões e mutirões", color: "#BCCBD9", text: "#263547" },
-  { label: "Férias / recesso", color: "#F7E2A8", text: "#594410" },
+  { label: "Férias / recesso", color: UMBANDA_TONES.vacation.background, text: UMBANDA_TONES.vacation.text },
 ] as const;
+
+/** Mantém os seis espaços originais da legenda Umbanda; o último é dividido ao meio. */
+const umbandaLegend = [...activityLegend.slice(0, 5), activityLegend[8]];
 
 /** Paleta semântica única para Outras Agendas: calendário, legenda, popup e PDF. */
 const featuredOtherActivities = [
@@ -90,7 +136,7 @@ function intersectsCalendarPeriod(start: string, end: string, year: number, mont
 
 function specialAgendaNotes(events: AnnualCalendarEvent[], year: number, month?: number) {
   const seen = new Set<string>();
-  const notes: { date: string; label: string; color: string; textColor: string }[] = [];
+  const notes: { date: string; label: string; color: string; textColor: string; jointGroups: boolean }[] = [];
   for (const event of events) {
     if (isInactive(event) || !isImportantAgendaEvent(event)) continue;
     const date = eventDateOnly(event.startsAt);
@@ -111,6 +157,7 @@ function specialAgendaNotes(events: AnnualCalendarEvent[], year: number, month?:
       label: `${startLabel}${endLabel} · ${title}`,
       color: tone.background,
       textColor: tone.text,
+      jointGroups: isJointGroupDate(date, [event]),
     });
   }
   return notes.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label, "pt-BR"));
@@ -125,7 +172,8 @@ export function AgendaImportantDates({ events, year, month }: { events: AnnualCa
     <div className="grid gap-2" aria-label={`Datas importantes ${period}`}>
       {notes.map((item) => (
         <div key={`${item.date}:${item.label}`} className="rounded-xl px-3 py-3 text-center text-sm font-semibold"
-          style={{ backgroundColor: item.color, color: item.textColor }}>{item.label}</div>
+          style={{ background: item.jointGroups ? jointGroupGradient : item.color,
+            color: item.jointGroups ? UMBANDA_TONES.group1.text : item.textColor }}>{item.label}</div>
       ))}
     </div>
   );
@@ -174,14 +222,16 @@ function formatCalendarDate(date: string) {
 }
 
 /** Exibe cada ocorrencia por data crescente e responsavel abreviado apenas na interface. */
-export function AgendaResponsibleList({ events, year, month }: { events: AnnualCalendarEvent[]; year: number; month?: number }) {
+export function AgendaResponsibleList({ events, year, month, unified = false }: { events: AnnualCalendarEvent[]; year: number; month?: number; unified?: boolean }) {
   const entries = useMemo(() => responsibleEntries(events, year, month), [events, year, month]);
   const period = month === undefined ? `${year}` : `${MONTHS_PT[month]} de ${year}`;
-  if (!entries.length) return <p className="text-sm text-[#526954]">Não há outras atividades aprovadas para o período selecionado.</p>;
+  if (!entries.length) return <p className="text-sm text-[#526954]">{unified
+    ? "Não há atividades aprovadas com responsáveis para o período selecionado."
+    : "Não há outras atividades aprovadas para o período selecionado."}</p>;
   return (
     <section className="grid gap-1.5 sm:grid-cols-2" data-agenda-responsibles aria-label={`Atividades e responsáveis em ${period}`}>
       {entries.map(({ event, date, endDate }) => {
-        const tone = otherAgendaTone(event);
+        const tone = unified ? unifiedTone(event) : otherAgendaTone(event);
         const dateLabel = endDate > date
           ? `${formatCalendarDate(date)} a ${formatCalendarDate(endDate)}`
           : formatCalendarDate(date);
@@ -207,7 +257,7 @@ function ActivityLegend({ mode, events, year, month, onOpenDetails }: { mode: "t
   // As seis atividades têm legenda fixa; categorias adicionais só entram se houver
   // evento correspondente, para não estourar a paginação do PDF no celular/A4.
   const visibleCategories = mode === "tucxa"
-    ? [...activityLegend.slice(0, 5), activityLegend[8]]
+    ? umbandaLegend
     : [
         ...featuredOtherActivities.map((item) => ({ label: item.label, color: item.background, text: item.text })),
         ...activityLegend.slice(5, 9).filter((item) =>
@@ -230,10 +280,20 @@ function ActivityLegend({ mode, events, year, month, onOpenDetails }: { mode: "t
       </div>
       <div className="grid grid-cols-2 gap-2">
         {visibleCategories.map((item) => (
-          <span key={item.label} className="flex min-h-8 items-center justify-center rounded-full px-2 py-1 text-center text-[clamp(0.58rem,2.3vw,0.82rem)] font-bold leading-tight"
-            style={{ backgroundColor: item.color, color: item.text }}>
-            {item.label}
-          </span>
+          mode === "tucxa" && item.label === "Reuniões e mutirões" ? (
+            <span key={item.label} role="group" aria-label="Reuniões e Mutirões"
+              className="flex min-h-8 overflow-hidden rounded-full text-center text-[clamp(0.58rem,2.3vw,0.82rem)] font-bold leading-tight">
+              <span className="flex min-w-0 flex-1 items-center justify-center px-1 py-1"
+                style={{ backgroundColor: UMBANDA_TONES.meetings.background, color: UMBANDA_TONES.meetings.text }}>Reuniões</span>
+              <span className="flex min-w-0 flex-1 items-center justify-center px-1 py-1"
+                style={{ backgroundColor: UMBANDA_TONES.workParties.background, color: UMBANDA_TONES.workParties.text }}>Mutirões</span>
+            </span>
+          ) : (
+            <span key={item.label} className="flex min-h-8 items-center justify-center rounded-full px-2 py-1 text-center text-[clamp(0.58rem,2.3vw,0.82rem)] font-bold leading-tight"
+              style={{ backgroundColor: item.color, color: item.text }}>
+              {item.label}
+            </span>
+          )
         ))}
       </div>
       {/* Preserva a legenda histórica de rotas que ainda não usam as janelas da Evolução 06. */}
@@ -348,21 +408,18 @@ function isInactive(event: AnnualCalendarEvent) {
 
 function umbandaTone(event: AnnualCalendarEvent): CalendarTone {
   const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
-  // Inicio e retorno dos trabalhos de Cavalinhos/Cambonos usam a MESMA cor,
-  // mesmo quando o titulo do retorno menciona "ferias".
-  if (text.includes("cavalinh") && text.includes("cambon")) {
-    return { background: "#E7B16F", border: "#C89555", text: "#573718" };
-  }
-  // Ferias e mutiroes tem cores proprias; palavras do tipo de atividade
-  // nao devem substituir a categoria especial.
-  if (text.includes("ferias") || text.includes("recesso")) return { background: "#F7E2A8", border: "#D9B85F", text: "#594410" };
-  if (text.includes("mutirao") || text.includes("limpeza")) return { background: "#BCCBD9", border: "#7A9BAE", text: "#263547" };
-  if (text.includes("grupo 1") || text.includes("grupo-1")) return { background: "#649C70", border: "#377146", text: "#FFFFFF" };
-  if (text.includes("grupo 2") || text.includes("grupo-2")) return { background: "#348EC0", border: "#226D98", text: "#FFFFFF" };
-  if (text.includes("segunda")) return { background: "#E3A2A6", border: "#D27670", text: "#54222E" };
-  if (text.includes("terca")) return { background: "#ABD0EC", border: "#5D9FC6", text: "#12384B" };
-  if (text.includes("tratamento") || text.includes("quarta")) return { background: "#C6E3BE", border: "#78AF78", text: "#274B2C" };
-  return { background: "#E7B16F", border: "#D8B956", text: "#573718" };
+  // 28/01 e 29/07 são divididos em duas metades no desenho do dia.
+  // A cor simples de fallback para eventos conjuntos usa o Grupo 1.
+  if (mentionsBothGroups(event)) return UMBANDA_TONES.group1;
+  if (text.includes("ferias") || text.includes("recesso")) return vacationToneForEvent(event);
+  if (text.includes("mutirao") || text.includes("limpeza")) return UMBANDA_TONES.workParties;
+  if (text.includes("reuniao") || text.includes("reunioes")) return UMBANDA_TONES.meetings;
+  if (text.includes("grupo 1") || text.includes("grupo-1")) return UMBANDA_TONES.group1;
+  if (text.includes("grupo 2") || text.includes("grupo-2")) return UMBANDA_TONES.group2;
+  if (text.includes("segunda")) return UMBANDA_TONES.monday;
+  if (text.includes("terca")) return UMBANDA_TONES.tuesday;
+  if (text.includes("tratamento") || text.includes("quarta")) return UMBANDA_TONES.spiritual;
+  return UMBANDA_TONES.meetings;
 }
 
 function socialTone(event: AnnualCalendarEvent): CalendarTone {
@@ -419,7 +476,7 @@ function otherAgendaTone(event: AnnualCalendarEvent): CalendarTone {
     return { background: "#71C7BA", border: "#3D9E8F", text: "#103D36" };
   }
   if (classification.includes("reuniao") || title.includes("reuniao") || title.includes("mutirao")) return { background: "#BCCBD9", border: "#7A9BAE", text: "#263547" };
-  if (title.includes("ferias") || title.includes("recesso")) return { background: "#F7E2A8", border: "#D9B85F", text: "#594410" };
+  if (title.includes("ferias") || title.includes("recesso")) return vacationToneForEvent(event);
   return { background: "#EDC68F", border: "#C89555", text: "#58351C" };
 }
 
@@ -434,6 +491,17 @@ function mineTone(event: AnnualCalendarEvent): CalendarTone {
   return { background: "#DCE7F4", border: "#7896B6", text: "#19334D" };
 }
 
+function isVacationCalendarEvent(event: AnnualCalendarEvent): boolean {
+  return /ferias|recesso/.test(normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel}`));
+}
+
+function visibleDayEvents(events: AnnualCalendarEvent[]): AnnualCalendarEvent[] {
+  const active = events.filter((event) => !isInactive(event));
+  const scheduled = active.filter((event) => !isVacationCalendarEvent(event));
+  // Ferias/recesso pintam sozinhos os dias vazios; outra atividade tem prioridade.
+  return scheduled.length ? scheduled : active;
+}
+
 function prioritizedDayEvents(events: AnnualCalendarEvent[]): AnnualCalendarEvent[] {
   const vacation = (event: AnnualCalendarEvent) => /ferias|recesso/.test(normalize(event.title));
   const score = (event: AnnualCalendarEvent) =>
@@ -443,7 +511,11 @@ function prioritizedDayEvents(events: AnnualCalendarEvent[]): AnnualCalendarEven
 }
 
 function dayBackground(events: AnnualCalendarEvent[], toneFor: (event: AnnualCalendarEvent) => CalendarTone) {
-  const sorted = prioritizedDayEvents(events);
+  const visible = visibleDayEvents(events);
+  if (visible.length && visible.every(isVacationCalendarEvent)) {
+    return toneFor(visible[0]).background;
+  }
+  const sorted = prioritizedDayEvents(visible.length ? visible : events);
   // Uma Data Importante pontual deve ficar visivel mesmo sobre um periodo
   // de ferias. Evita degradar sua cor em gradientes nao imprimiveis.
   if (sorted[0] && isImportantAgendaEvent(sorted[0]) && !/ferias|recesso/.test(normalize(sorted[0].title))) {
@@ -467,6 +539,8 @@ function MiniMonth({
   allowEmptyDaySelection = false,
   onlyEventDays = false,
   expanded = false,
+  showJointGroupDays = false,
+  onChangeMonth,
 }: {
   events: AnnualCalendarEvent[];
   year: number;
@@ -478,6 +552,8 @@ function MiniMonth({
   allowEmptyDaySelection?: boolean;
   onlyEventDays?: boolean;
   expanded?: boolean;
+  showJointGroupDays?: boolean;
+  onChangeMonth?: (next: number) => void;
 }) {
   const days = useMemo(() => buildMonthDays(events, year, month), [events, month, year]);
   const isEvents = variant === "events";
@@ -502,18 +578,28 @@ function MiniMonth({
 
   return (
     <section className={`min-w-0 overflow-hidden ${isEvents ? "px-0.5" : "rounded-md bg-white/90 p-1 ring-1 ring-black/15"}`}>
-      <h3
-        className={`overflow-hidden text-ellipsis whitespace-nowrap text-center font-black uppercase ${
-          isEvents
-            ? "mb-1 font-serif normal-case text-[#4F4B4B]"
-            : isSementinha
-              ? "mb-1 bg-[#A7C494] py-1 tracking-[0.18em] text-white"
-              : "mb-1 border-b border-black/20 bg-[#EDE7DA] py-1 text-[#10251C]"
-        }`}
-        style={monthTitleStyle}
-      >
-        {monthName(month, isEvents)}
-      </h3>
+      <div className="relative">
+        <h3
+          className={`overflow-hidden text-ellipsis whitespace-nowrap text-center font-black uppercase ${
+            isEvents
+              ? "mb-1 font-serif normal-case text-[#4F4B4B]"
+              : isSementinha
+                ? "mb-1 bg-[#A7C494] py-1 tracking-[0.18em] text-white"
+                : "mb-1 border-b border-black/20 bg-[#EDE7DA] py-1 text-[#10251C]"
+          }`}
+          style={{ ...monthTitleStyle, ...(expanded && onChangeMonth ? { paddingLeft: "2.75rem", paddingRight: "2.75rem", minHeight: "2.25rem", display: "flex" as const, alignItems: "center" as const, justifyContent: "center" as const } : {}) }}
+        >
+          {monthName(month, isEvents)}
+        </h3>
+        {expanded && onChangeMonth && (
+          <div className="agenda-no-print pointer-events-none absolute inset-x-0 top-0 flex min-h-9 items-center justify-between px-1">
+            <button type="button" disabled={month === 0} onClick={() => onChangeMonth(month - 1)}
+              aria-label="Mês anterior" title="Mês anterior" className="pointer-events-auto flex min-h-9 min-w-10 items-center justify-center rounded-lg bg-white/90 text-lg font-bold text-[#123D2C] ring-1 ring-[#9EBCA5] disabled:cursor-not-allowed disabled:opacity-35">←</button>
+            <button type="button" disabled={month === 11} onClick={() => onChangeMonth(month + 1)}
+              aria-label="Próximo mês" title="Próximo mês" className="pointer-events-auto flex min-h-9 min-w-10 items-center justify-center rounded-lg bg-white/90 text-lg font-bold text-[#123D2C] ring-1 ring-[#9EBCA5] disabled:cursor-not-allowed disabled:opacity-35">→</button>
+          </div>
+        )}
+      </div>
       <div
         className={`grid min-w-0 grid-cols-7 text-center font-black ${
           isEvents
@@ -533,9 +619,10 @@ function MiniMonth({
           if (day.outsideMonth || (minDate && day.isoDate < minDate) || (onlyEventDays && day.events.length === 0)) {
             return <span key={`${day.isoDate}-${index}`} className="block min-w-0" style={dayStyle} />;
           }
-          const firstEvent = prioritizedDayEvents(day.events)[0];
+          const firstEvent = prioritizedDayEvents(visibleDayEvents(day.events))[0];
           const firstTone = firstEvent ? toneFor(firstEvent) : null;
-          const background = dayBackground(day.events, toneFor);
+          const jointGroups = showJointGroupDays && isJointGroupDate(day.isoDate, day.events);
+          const background = jointGroups ? jointGroupGradient : dayBackground(day.events, toneFor);
           const clickable = Boolean(onSelectDay) && (day.events.length > 0 || allowEmptyDaySelection);
           return (
             <button
@@ -543,13 +630,16 @@ function MiniMonth({
               type="button"
               disabled={!clickable}
               onClick={() => onSelectDay?.(day.isoDate, day.events)}
-              title={day.events.length ? day.events.map((event) => event.title).join(" • ") : undefined}
+              title={day.events.length ? day.events.filter((event) => !isInactive(event)).map((event) => `${event.title} — Responsável: ${event.responsiblePersonName?.trim() || "A definir"}`).join("\n") : "Sem atividades cadastradas"}
+              aria-label={day.events.length ? `${day.dayNumber}: ${day.events.filter((event) => !isInactive(event)).map((event) => `${event.title}, responsável ${event.responsiblePersonName?.trim() || "a definir"}`).join("; ")}` : `${day.dayNumber}: sem atividades cadastradas`}
+              data-joint-groups={jointGroups ? "true" : undefined}
               className={`relative flex min-w-0 items-center justify-center overflow-hidden rounded-[2px] font-bold ${clickable ? "cursor-pointer" : "cursor-default"}`}
               style={{
                 ...dayStyle,
                 background,
-                color: firstTone?.text ?? "#26352D",
-                border: firstTone ? `1px solid ${firstTone.border}` : "1px solid transparent",
+                color: jointGroups ? UMBANDA_TONES.group1.text : (firstTone?.text ?? "#26352D"),
+                border: jointGroups ? `1px solid ${UMBANDA_TONES.group1.border}` :
+                  (firstTone ? `1px solid ${firstTone.border}` : "1px solid transparent"),
               }}
             >
               <span className="block min-w-0">{day.dayNumber}</span>
@@ -563,7 +653,7 @@ function MiniMonth({
   );
 }
 
-function AnnualGrid({
+const AnnualGrid = memo(function AnnualGrid({
   events,
   year,
   toneFor,
@@ -573,6 +663,8 @@ function AnnualGrid({
   minDate,
   allowEmptyDaySelection = false,
   onlyEventDays = false,
+  showJointGroupDays = false,
+  onChangeMonth,
 }: {
   events: AnnualCalendarEvent[];
   year: number;
@@ -583,6 +675,8 @@ function AnnualGrid({
   minDate?: string;
   allowEmptyDaySelection?: boolean;
   onlyEventDays?: boolean;
+  showJointGroupDays?: boolean;
+  onChangeMonth?: (next: number) => void;
 }) {
   const months = visibleMonths ?? Array.from({ length: 12 }, (_, month) => month);
   return (
@@ -600,11 +694,13 @@ function AnnualGrid({
           allowEmptyDaySelection={allowEmptyDaySelection}
           onlyEventDays={onlyEventDays}
           expanded={months.length === 1}
+          showJointGroupDays={showJointGroupDays}
+          onChangeMonth={months.length === 1 ? onChangeMonth : undefined}
         />
       ))}
     </div>
   );
-}
+});
 
 type FocusedCalendarProps = {
   events: AnnualCalendarEvent[];
@@ -623,7 +719,7 @@ function TucxaCalendar({ events, year, onSelectDay, display = "annual", month = 
       <CalendarDisplayToolbar year={year} onChangeDisplay={onChangeDisplay} />
       {display === "monthly" && <p className="mb-2 text-center text-sm font-black text-[#123D2C]">{MONTHS_PT[month]} de {year}</p>}
       <AnnualGrid events={events} year={year} toneFor={umbandaTone} variant="umbanda" onSelectDay={onSelectDay}
-        visibleMonths={display === "monthly" ? [month] : undefined} />
+        visibleMonths={display === "monthly" ? [month] : undefined} showJointGroupDays />
       <ActivityLegend mode="tucxa" events={events} year={year} month={display === "monthly" ? month : undefined} onOpenDetails={onShowDetails} />
     </section>
   );
@@ -712,6 +808,80 @@ function MineCalendar({ events, year, onSelectDay }: { events: AnnualCalendarEve
   );
 }
 
+/** Mesma compatibilidade de nomes legados do filtro publico (Social / Comunidade). */
+function calendarClassificationKey(value: string) {
+  const key = normalize(value).replace(/[^a-z0-9]+/g, "");
+  if (key.startsWith("social") || key === "comunidade") return "social";
+  if (key === "evento") return "eventos";
+  return key;
+}
+
+/** As legendas usam exatamente as cores homologadas do calendario; uma classificacao por vez no celular. */
+export function AgendaUnifiedLegend({ classification, label }: { classification?: string | null; label?: string }) {
+  type LegendItem = { label: string; color: string; text: string };
+  const umbanda: LegendItem[] = [
+    ...activityLegend.slice(0, 5),
+    { label: "Reuniões", color: UMBANDA_TONES.meetings.background, text: UMBANDA_TONES.meetings.text },
+    { label: "Mutirões", color: UMBANDA_TONES.workParties.background, text: UMBANDA_TONES.workParties.text },
+    { label: "Férias / recesso", color: UMBANDA_TONES.vacation.background, text: UMBANDA_TONES.vacation.text },
+  ];
+  const eventos: LegendItem[] = [
+    ...featuredOtherActivities.map((item) => ({ label: item.label, color: item.background, text: item.text })),
+    { label: "Outros eventos", color: "#EDC68F", text: "#58351C" },
+  ];
+  const demais: LegendItem[] = [
+    { label: "Social / comunidade", color: "#E7D9F1", text: "#43245C" },
+    { label: "Cursos / estudos", color: "#71C7BA", text: "#103D36" },
+    ...sementinhaLegend.map((item) => ({ label: `Sementinha · ${item.label}`, color: item.color, text: "#243129" })),
+    { label: "Outros", color: "#EDC68F", text: "#58351C" },
+  ];
+  const sections: Array<{ title: string; items: LegendItem[] }> = classification == null ? [
+    { title: "Umbanda", items: umbanda },
+    { title: "Eventos", items: eventos },
+    { title: "Demais calendários", items: demais },
+  ] : (() => {
+    const key = calendarClassificationKey(classification);
+    if (key === "umbanda") return [{ title: label || "Umbanda", items: umbanda }];
+    if (key === "eventos") return [{ title: label || "Eventos", items: eventos }];
+    if (key === "social") return [{ title: label || "Social / comunidade", items: demais.slice(0, 1) }];
+    if (key.includes("estudo")) return [{ title: label || "Estudos", items: demais.slice(1, 2) }];
+    if (key.includes("sementinha")) return [{ title: label || "Sementinha", items: demais.slice(2, -1) }];
+    return [{ title: label || classification, items: demais.slice(-1) }];
+  })();
+
+  return (
+    <div className="grid gap-4" aria-label={classification ? `Legenda de ${label || classification}` : "Cores das atividades da Agenda Viva"}>
+      <p className="text-xs font-semibold leading-5 text-[#395542]">
+        {classification ? "Cores correspondentes ao calendário selecionado." : "As cores identificam as atividades no calendário. Quando houver mais de uma atividade no mesmo dia, poderão aparecer duas ou mais cores."}
+      </p>
+      {sections.map((section) => (
+        <section key={section.title} className="rounded-2xl border border-[#DCE8DF] bg-white p-3">
+          <h3 className="mb-2 text-sm font-black text-[#123D2C]">{section.title}</h3>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {section.items.map((item) => (
+              <div key={`${section.title}-${item.label}`} className="rounded-xl px-3 py-2 text-center text-xs font-bold sm:text-sm"
+                style={{ backgroundColor: item.color, color: item.text }}>
+                {item.label}
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/** Preserva as cores homologadas de Umbanda, Eventos e demais classificacoes. */
+function unifiedTone(event: AnnualCalendarEvent): CalendarTone {
+  const classification = normalize(event.classification).replace(/[^a-z0-9]+/g, "");
+  if (classification === "umbanda") return umbandaTone(event);
+  if (classification === "eventos" || classification === "evento") return otherAgendaTone(event);
+  if (classification.includes("sementinha")) return sementinhaTone(event);
+  if (classification.startsWith("social") || classification.includes("comunidade")) return otherAgendaTone(event);
+  if (classification.includes("estudo")) return { background: "#71C7BA", border: "#319C8D", text: "#103D36" };
+  return otherAgendaTone(event);
+}
+
 function IntegratedCalendar({
   events,
   year,
@@ -723,6 +893,18 @@ function IntegratedCalendar({
   subtitle,
   emptyMessage,
   onlyEventDays = false,
+  classificationOptions = [],
+  selectedClassifications = null,
+  onToggleClassification,
+  onSelectAllClassifications,
+  onDeselectAllClassifications,
+  onOpenLegend,
+  onOpenClassificationLegend,
+  onChangeMonth,
+  filtersUpdating = false,
+  pendingClassification = null,
+  bulkSelectionPreparing = null,
+  showTitle = true,
 }: {
   events: AnnualCalendarEvent[];
   year: number;
@@ -734,27 +916,137 @@ function IntegratedCalendar({
   subtitle?: string;
   emptyMessage?: string;
   onlyEventDays?: boolean;
+  classificationOptions?: Array<{ value: string; label: string }>;
+  selectedClassifications?: string[] | null;
+  onToggleClassification?: (value: string) => void;
+  onSelectAllClassifications?: () => void;
+  onDeselectAllClassifications?: () => void;
+  onOpenLegend?: () => void;
+  onOpenClassificationLegend?: (value: string) => void;
+  onChangeMonth?: (next: number) => void;
+  filtersUpdating?: boolean;
+  pendingClassification?: string | null;
+  bulkSelectionPreparing?: "select" | "deselect" | null;
+  showTitle?: boolean;
 }) {
   return (
-    <section className="overflow-hidden rounded-3xl bg-gradient-to-b from-[#EDF5EB] to-white p-3 ring-1 ring-[#123D2C]/10 sm:p-6" data-agenda-pdf>
-      <div className="mb-3 text-center">
-        <h2 className="text-2xl font-black text-[#123D2C]">{title || `Agenda Viva Integrada - ${year}`}</h2>
-        {subtitle && <p className="mt-1 text-xs font-semibold text-slate-600">{subtitle}</p>}
-      </div>
+    <section className="overflow-visible rounded-3xl bg-gradient-to-b from-[#EDF5EB] to-white p-2 ring-1 ring-[#123D2C]/10 sm:p-4" data-agenda-pdf data-agenda-calendar="all">
+      {showTitle && (
+        <div className="mb-2 text-center">
+          <h2 className="text-base font-black text-[#123D2C]">{title || `Agenda Viva do TUCXA - ${year}`}</h2>
+          {subtitle && <p className="mt-1 text-xs font-semibold text-slate-600">{subtitle}</p>}
+        </div>
+      )}
+      <p className="agenda-no-print mb-2 rounded-lg bg-white/80 px-2 py-1.5 text-center text-[0.68rem] font-semibold text-[#355743] ring-1 ring-[#DCE8DF]" role="note">
+        Toque na data para detalhes
+      </p>
       <AnnualGrid
         events={events}
         year={year}
-        toneFor={mineTone}
-        variant="mine"
+        toneFor={unifiedTone}
+        variant="umbanda"
         onSelectDay={onSelectDay}
         visibleMonths={visibleMonths}
         minDate={minDate}
         allowEmptyDaySelection={allowEmptyDaySelection}
         onlyEventDays={onlyEventDays}
+        showJointGroupDays
+        onChangeMonth={onChangeMonth}
       />
+      {year < 2027 ? (
+        <div className="mt-2 flex flex-wrap gap-1.5 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-[#123D2C] ring-1 ring-[#DCE8DF]" aria-label="Classificações exibidas">
+          <strong className="mr-1">Classificações:</strong>
+          {classificationOptions.length ? classificationOptions.map((item) => (
+            <span key={item.value} className="rounded-full border border-[#B6D0BC] bg-[#E9F2E7] px-2 py-0.5">{item.label}</span>
+          )) : <span>Nenhuma selecionada</span>}
+        </div>
+      ) : (
+      <div className="mt-2 rounded-xl bg-white px-2 py-2 text-xs font-semibold text-[#123D2C] ring-1 ring-[#DCE8DF]" aria-label="Calendários disponíveis">
+        <div className="mb-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
+          <div className="group relative flex min-w-0 items-center">
+            <button type="button" onClick={onOpenLegend} title="Abrir a legenda de cores da Agenda Viva"
+              aria-label="Calendários e legendas: ver as cores das atividades"
+              className="max-w-full whitespace-nowrap rounded-full bg-[#F1F6F1] px-1.5 py-1 text-[0.5rem] font-bold tracking-tight text-[#123D2C] ring-1 ring-[#B6D0BC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C] min-[360px]:px-2 min-[360px]:text-[0.6rem] sm:text-[0.65rem]">
+              Calendários/legendas
+            </button>
+            <div className="pointer-events-none absolute bottom-full left-0 z-30 mb-2 hidden max-h-64 w-[min(85vw,18rem)] overflow-y-auto rounded-xl border border-[#B6D0BC] bg-white p-2 shadow-xl group-hover:block group-focus-within:block" role="tooltip">
+              <p className="mb-1 text-[0.65rem] font-bold">Cores das atividades (toque para abrir)</p>
+              <div className="grid grid-cols-2 gap-1">
+                {activityLegend.slice(0, 5).map((item) => <span key={item.label} className="rounded-md px-1.5 py-1 text-[0.55rem] font-bold" style={{ background: item.color, color: item.text }}>{item.label}</span>)}
+                {featuredOtherActivities.map((item) => <span key={item.key} className="rounded-md px-1.5 py-1 text-[0.55rem] font-bold" style={{ background: item.background, color: item.text }}>{item.label}</span>)}
+                <span className="rounded-md bg-[#A8E2F3] px-1.5 py-1 text-[0.55rem] font-bold text-[#12485B]">Férias/recesso</span>
+              </div>
+            </div>
+          </div>
+          {(onSelectAllClassifications || onDeselectAllClassifications) && (
+            <div className="flex shrink-0 items-center justify-end gap-1" role="group" aria-label="Seleção rápida dos calendários">
+              {onDeselectAllClassifications && (
+                <button type="button" onClick={onDeselectAllClassifications} disabled={filtersUpdating}
+                  aria-busy={bulkSelectionPreparing === "deselect"}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white px-1.5 py-1 text-[0.5rem] font-bold tracking-tight text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 min-[360px]:px-2 min-[360px]:text-[0.6rem] sm:text-[0.65rem]">
+                  {bulkSelectionPreparing === "deselect" && <span aria-hidden="true" className="inline-block h-2 w-2 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+                  Desmarcar todos
+                </button>
+              )}
+              {onSelectAllClassifications && (
+                <button type="button" onClick={onSelectAllClassifications} disabled={filtersUpdating}
+                  aria-busy={bulkSelectionPreparing === "select"}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#E9F2E7] px-1.5 py-1 text-[0.5rem] font-bold tracking-tight text-[#123D2C] ring-1 ring-[#B6D0BC] disabled:cursor-wait disabled:opacity-65 min-[360px]:px-2 min-[360px]:text-[0.6rem] sm:text-[0.65rem]">
+                  {bulkSelectionPreparing === "select" && <span aria-hidden="true" className="inline-block h-2 w-2 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+                  Marcar todos
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        <p className="agenda-no-print mb-2 rounded-lg bg-[#F1F6F1] px-2 py-1.5 text-[0.62rem] font-medium leading-snug text-[#355743]" aria-label="Orientações para selecionar calendários">
+          Toque no ✓ para mostrar ou ocultar os eventos de um calendário. Toque no nome para consultar a legenda de cores.
+        </p>
+        <p className="agenda-no-print text-[0.6rem] font-semibold text-[#355743]" role="status" aria-live="polite" aria-atomic="true">
+          {filtersUpdating ? "Atualizando calendários..." : ""}
+        </p>
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2" aria-label="Selecionar calendários por classificação" aria-busy={filtersUpdating}>
+          {classificationOptions.length ? [...classificationOptions]
+            .sort((a, b) => Number(calendarClassificationKey(a.value) === "umbanda") - Number(calendarClassificationKey(b.value) === "umbanda"))
+            .map((item) => {
+              const isSelected = selectedClassifications === null ||
+                selectedClassifications.some((selected) => calendarClassificationKey(selected) === calendarClassificationKey(item.value));
+              const updatingThisItem = filtersUpdating && Boolean(pendingClassification) &&
+                calendarClassificationKey(pendingClassification ?? "") === calendarClassificationKey(item.value);
+              const chipClass = `flex min-h-8 min-w-0 w-full items-stretch overflow-hidden rounded-lg border text-[0.55rem] font-bold leading-tight transition sm:text-[0.65rem] ${
+                isSelected
+                  ? "border-[#9EBCA5] bg-[#E9F2E7] text-[#123D2C]"
+                  : "border-[#CAD6CE] bg-[#F7F9F7] text-[#58685D]"
+              }`;
+              return onToggleClassification ? (
+                <div key={item.value} className={chipClass}>
+                  <button type="button" aria-pressed={isSelected} aria-busy={Boolean(updatingThisItem)}
+                    onClick={() => onToggleClassification(item.value)} disabled={filtersUpdating}
+                    className="flex w-6 shrink-0 items-center justify-center border-r border-[#B6D0BC]/60 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-wait"
+                    aria-label={`${isSelected ? "Ocultar" : "Exibir"} eventos do calendário ${item.label}`}
+                    title={`${isSelected ? "Ocultar" : "Exibir"} eventos de ${item.label}`}>
+                    {updatingThisItem ? (
+                      <span aria-hidden="true" className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-[#123D2C] border-t-transparent" />
+                    ) : isSelected ? "✓" : "○"}
+                  </button>
+                  <button type="button" onClick={() => onOpenClassificationLegend?.(item.value)}
+                    disabled={!onOpenClassificationLegend}
+                    className="min-w-0 flex-1 px-0.5 py-1 text-center [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-offset-2 sm:px-1"
+                    aria-label={`Ver a legenda de cores de ${item.label}`}
+                    title={`Ver legenda de cores de ${item.label}`}>
+                    {item.label}
+                  </button>
+                </div>
+              ) : (
+                <span key={item.value} className={`${chipClass} items-center justify-center px-1 py-1 text-center [overflow-wrap:anywhere]`}>{item.label}</span>
+              );
+            }) : <span className="col-span-3">Nenhum calendário cadastrado</span>}
+        </div>
+      </div>
+      )}
       {events.length === 0 && (
-        <p className="mt-4 rounded-2xl bg-white p-4 text-center text-sm font-bold text-slate-500 ring-1 ring-[#123D2C]/10">
-          {emptyMessage || "Nenhum compromisso cadastrado para o período exibido."}
+        <p className="mt-3 rounded-2xl bg-white p-3 text-center text-sm font-bold text-slate-500 ring-1 ring-[#123D2C]/10">
+          {emptyMessage || "Nenhum evento aprovado nas classificações selecionadas."}
         </p>
       )}
     </section>
@@ -778,6 +1070,17 @@ export function AnnualCalendarView({
   onChangeDisplay,
   onChangeMonth,
   onShowDetails,
+  classificationOptions,
+  selectedClassifications,
+  onToggleClassification,
+  onSelectAllClassifications,
+  onDeselectAllClassifications,
+  onOpenLegend,
+  onOpenClassificationLegend,
+  filtersUpdating,
+  pendingClassification,
+  bulkSelectionPreparing,
+  showTitle,
 }: {
   mode: AnnualCalendarMode;
   events: AnnualCalendarEvent[];
@@ -795,6 +1098,17 @@ export function AnnualCalendarView({
   onChangeDisplay?: (next: AgendaCalendarDisplay) => void;
   onChangeMonth?: (next: number) => void;
   onShowDetails?: () => void;
+  classificationOptions?: Array<{ value: string; label: string }>;
+  selectedClassifications?: string[] | null;
+  onToggleClassification?: (value: string) => void;
+  onSelectAllClassifications?: () => void;
+  onDeselectAllClassifications?: () => void;
+  onOpenLegend?: () => void;
+  onOpenClassificationLegend?: (value: string) => void;
+  filtersUpdating?: boolean;
+  pendingClassification?: string | null;
+  bulkSelectionPreparing?: "select" | "deselect" | null;
+  showTitle?: boolean;
 }) {
   if (mode === "others") return <OthersCalendar events={events} year={year} onSelectDay={onSelectDay} display={display} month={month} onChangeDisplay={onChangeDisplay} onChangeMonth={onChangeMonth} onShowDetails={onShowDetails} />;
   if (mode === "events") return <EventsCalendar events={events} year={year} onSelectDay={onSelectDay} />;
@@ -813,6 +1127,18 @@ export function AnnualCalendarView({
         subtitle={subtitle}
         emptyMessage={emptyMessage}
         onlyEventDays={onlyEventDays}
+        classificationOptions={classificationOptions}
+        selectedClassifications={selectedClassifications}
+        onToggleClassification={onToggleClassification}
+        onSelectAllClassifications={onSelectAllClassifications}
+        onDeselectAllClassifications={onDeselectAllClassifications}
+        onOpenLegend={onOpenLegend}
+        onOpenClassificationLegend={onOpenClassificationLegend}
+        onChangeMonth={onChangeMonth}
+        filtersUpdating={filtersUpdating}
+        pendingClassification={pendingClassification}
+        bulkSelectionPreparing={bulkSelectionPreparing}
+        showTitle={showTitle}
       />
     );
   }

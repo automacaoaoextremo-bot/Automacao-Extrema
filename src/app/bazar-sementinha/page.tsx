@@ -36,7 +36,7 @@ export default async function BazarSementinhaPage({ searchParams }: BazarSementi
         <section className="border-b border-[#dfe8df] px-3 py-8 sm:px-4 sm:py-14">
           <div className="mx-auto grid w-full max-w-6xl min-w-0 gap-6 sm:gap-8 md:grid-cols-[minmax(0,1fr)_0.9fr] md:items-center">
             <div>
-              <p className="text-xs font-black uppercase tracking-[0.16em] text-[#83a847] sm:text-sm sm:tracking-[0.2em]">Bazar do Sementinha · {eventDate}</p>
+              <p className="text-xs font-black uppercase tracking-[0.16em] text-[#83a847] sm:text-sm sm:tracking-[0.2em]">{event.name} · {eventDate}</p>
               <h1 className="mt-4 text-3xl font-black leading-tight sm:text-6xl">O bazar ajuda mais quando o controle não fica para depois.</h1>
               <p className="mt-4 max-w-2xl text-base leading-7 text-[#31543a] sm:mt-5 sm:text-lg sm:leading-8">
                 Registre pedidos com mínimo de fricção, cobre com segurança no caixa e entregue uma prestação de contas simples, confiável e comparável por evento.

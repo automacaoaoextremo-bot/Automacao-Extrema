@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode, type TouchEvent } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { TucxaPublicHeader } from "@/components/organizacao-em-harmonia/tucxa-public-header";
 import { instantToSaoPauloDateIso, saoPauloDateIso } from "@/lib/organizacao-em-harmonia/sao-paulo-date";
 import {
   AnnualCalendarView,
   AgendaImportantDates,
   AgendaResponsibleList,
+  AgendaUnifiedLegend,
   type AgendaCalendarDisplay,
   type AnnualCalendarEvent,
   type AnnualCalendarMode,
@@ -59,6 +60,7 @@ type AgendaPreferences = {
   endDate?: string;
   showAnnualGuide?: boolean;
   calendarMode?: CalendarMode;
+  calendarClassifications?: string[] | null;
 };
 
 type AgendaPayload = {
@@ -69,6 +71,7 @@ type AgendaPayload = {
   filters?: {
     eventTypes?: FilterOption[];
     classifications?: string[];
+    classificationOptions?: FilterOption[];
     audiences?: string[];
     responsiblePeople?: FilterOption[];
   };
@@ -118,13 +121,8 @@ const calendarViews: { value: CalendarView; label: string; description: string }
 const PUBLIC_PREFERENCES_KEY = "oh:tucxa:agenda-viva:public-preferences";
 
 const calendarModeOptions: Array<{ value: CalendarMode; label: string; description: string }> = [
-  { value: "tucxa", label: "Tucxa Umbanda", description: "Atendimentos, trabalhos e atividades de Umbanda" },
-  { value: "others", label: "Tucxa Outras Agendas", description: "Eventos, Sementinha e demais atividades do TUCXA" },
+  { value: "all", label: "Agenda Viva do TUCXA", description: "Um único calendário com todas as classificações e filtros combináveis" },
 ];
-
-function isCalendarMode(value: unknown): value is CalendarMode {
-  return typeof value === "string" && calendarModeOptions.some((item) => item.value === value);
-}
 
 const eventTones: EventTone[] = [
   { background: "#2563EB", border: "#1D4ED8", text: "#FFFFFF", soft: "#DBEAFE" },
@@ -143,7 +141,7 @@ const tucxaLegendTones: Array<{ label: string; keywords: string[]; tone: EventTo
   { label: "Tratamento espiritual", keywords: ["tratamento", "transformacao", "transformação", "quarta"], tone: { background: "#CDE8CC", border: "#80B97F", text: "#123D2C", soft: "#EAF7E8" } },
   { label: "Grupo 1", keywords: ["grupo 1", "grupo-1"], tone: { background: "#6EA87A", border: "#2F6B43", text: "#FFFFFF", soft: "#DDEDDD" } },
   { label: "Grupo 2", keywords: ["grupo 2", "grupo-2"], tone: { background: "#4EA3D8", border: "#2477A8", text: "#FFFFFF", soft: "#D9EEF9" } },
-  { label: "Férias/recesso", keywords: ["ferias", "férias", "recesso"], tone: { background: "#F7E6B5", border: "#D9B85F", text: "#3B2F11", soft: "#FFF4CF" } },
+  { label: "Férias/recesso", keywords: ["ferias", "férias", "recesso"], tone: { background: "#A8E2F3", border: "#3997B3", text: "#12485B", soft: "#E3F6FC" } },
   { label: "Mutirão/limpeza", keywords: ["mutirao", "mutirão", "limpeza"], tone: { background: "#F8D789", border: "#D6A531", text: "#3B2F11", soft: "#FFF2CF" } },
   { label: "Encerramento", keywords: ["encerramento"], tone: { background: "#E9DFCB", border: "#BFAE8F", text: "#3B2F11", soft: "#F6EFE2" } },
 ];
@@ -190,6 +188,18 @@ function hasClassification(event: AgendaEvent, expected: "umbanda" | "social" | 
   if (expected === "umbanda") return classification === "umbanda";
   if (expected === "sementinha") return classification.includes("sementinha");
   return isEventosDoTucxa(event);
+}
+
+function publicClassificationKey(value: string): string {
+  const key = canonicalTaxonomy(value);
+  if (key.startsWith("social") || key === "comunidade") return "social";
+  if (key === "evento") return "eventos";
+  return key;
+}
+
+function matchesClassification(event: AgendaEvent, selected: string[]) {
+  const actual = publicClassificationKey(event.classification);
+  return selected.some((value) => publicClassificationKey(value) === actual);
 }
 
 function isAppointmentEvent(event: AgendaEvent) {
@@ -742,6 +752,75 @@ function ModalShell({ title, children, onClose }: { title: string; children: Rea
   );
 }
 
+/** Mantem a selecao do PDF isolada: marcar/desmarcar nao recompila os 12 meses. */
+function PdfCalendarSelectionDialog({
+  classificationOptions,
+  initialSelection,
+  onClose,
+  onPrint,
+}: {
+  classificationOptions: FilterOption[];
+  initialSelection: string[];
+  onClose: () => void;
+  onPrint: (selection: string[]) => void;
+}) {
+  const [selected, setSelected] = useState<string[]>(initialSelection);
+  const [feedback, setFeedback] = useState("");
+  const count = selected.length;
+
+  function selectAll() {
+    setSelected(classificationOptions.map((item) => item.value));
+    setFeedback(`Todos os ${classificationOptions.length} calendários selecionados.`);
+  }
+
+  function deselectAll() {
+    setSelected([]);
+    setFeedback("Todos os calendários desmarcados.");
+  }
+
+  function toggle(value: string, checked: boolean) {
+    setSelected((current) => checked
+      ? [...current.filter((item) => publicClassificationKey(item) !== publicClassificationKey(value)), value]
+      : current.filter((item) => publicClassificationKey(item) !== publicClassificationKey(value)));
+    setFeedback(checked ? "Calendário incluído na impressão." : "Calendário retirado da impressão.");
+  }
+
+  return (
+    <ModalShell title="Gerar PDF — escolha os calendários" onClose={onClose}>
+      <div className="grid gap-3 text-[#123D2C]">
+        <p className="text-sm font-semibold leading-5">Selecione os calendários que deseja incluir no PDF. Esta escolha não altera os filtros da tela.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={selectAll}
+            className="rounded-full bg-[#E9F2E7] px-3 py-2 text-xs font-bold ring-1 ring-[#B6D0BC]">Marcar todos</button>
+          <button type="button" onClick={deselectAll}
+            className="rounded-full bg-white px-3 py-2 text-xs font-bold ring-1 ring-[#B6D0BC]">Desmarcar todos</button>
+        </div>
+        <p role="status" aria-live="polite" aria-atomic="true"
+          className="min-h-5 text-xs font-semibold text-[#355743]">
+          {feedback || `${count} de ${classificationOptions.length} calendários selecionados.`}
+        </p>
+        <fieldset className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <legend className="mb-2 text-xs font-bold">Calendários para impressão</legend>
+          {classificationOptions.map((item) => (
+            <label key={item.value} className="flex items-center gap-2 rounded-xl bg-white px-3 py-2 text-sm font-semibold ring-1 ring-[#DCE8DF]">
+              <input type="checkbox" checked={selected.some((value) => publicClassificationKey(value) === publicClassificationKey(item.value))}
+                onChange={(event) => toggle(item.value, event.target.checked)}
+                className="h-4 w-4 accent-[#123D2C]" />
+              {item.label}
+            </label>
+          ))}
+        </fieldset>
+        {count === 0 && <p role="status" className="text-sm font-medium text-amber-800">Selecione ao menos um calendário para imprimir.</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" onClick={onClose} className="rounded-xl bg-white px-4 py-3 text-sm font-bold ring-1 ring-[#B6D0BC]">Cancelar</button>
+          <button type="button" onClick={() => onPrint(selected)} disabled={count === 0}
+            className="rounded-xl bg-[#123D2C] px-4 py-3 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Imprimir ou salvar como PDF</button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+}
+
 function AnnualGuideModal({ events, periodStart, onClose, onSelectMonth }: { events: AgendaEvent[]; periodStart: Date; onClose: () => void; onSelectMonth: (date: Date) => void }) {
   const year = periodStart.getUTCFullYear();
 
@@ -805,7 +884,15 @@ export default function AgendaVivaPublicaPage() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [view, setView] = useState<CalendarView>("month");
-  const [calendarMode, setCalendarMode] = useState<CalendarMode>("tucxa");
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>("all");
+  // null significa todas; [] significa nenhuma. Nao afeta filtros administrativos.
+  const [selectedCalendarClassifications, setSelectedCalendarClassifications] = useState<string[] | null>(null);
+  // Atualizacao concorrente: permite mostrar o feedback antes de renderizar a grade filtrada.
+  const [filterUpdating, startFilterTransition] = useTransition();
+  const [filterUpdateTarget, setFilterUpdateTarget] = useState<string | null>(null);
+  // Feedback urgente, separado da transicao que recalcula a grade.
+  const [bulkSelectionPreparing, setBulkSelectionPreparing] = useState<"select" | "deselect" | null>(null);
+  const bulkSelectionTimer = useRef<number | null>(null);
   const [periodStart, setPeriodStart] = useState(() => {
     const today = dateFromIso(todayIso);
     return today.getUTCFullYear() < MIN_PUBLIC_CALENDAR_YEAR
@@ -814,9 +901,25 @@ export default function AgendaVivaPublicaPage() {
   });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
+  // Feedback imediato enquanto a grade anual (12 meses) esta sendo preparada.
+  const [calendarOpening, setCalendarOpening] = useState(false);
+  const calendarOpeningTimer = useRef<number | null>(null);
   const [annualDisplay, setAnnualDisplay] = useState<AgendaCalendarDisplay>("annual");
+  const [annualViewUpdating, startAnnualViewTransition] = useTransition();
+  const [annualViewPreparing, setAnnualViewPreparing] = useState(false);
+  const annualViewTimer = useRef<number | null>(null);
   const [annualMonth, setAnnualMonth] = useState(0);
-  const [annualDetailPopup, setAnnualDetailPopup] = useState<null | "important" | "responsible">(null);
+  // As escolhas do PDF sao independentes do filtro aplicado na tela.
+  const [pdfOptionsOpen, setPdfOptionsOpen] = useState(false);
+  const [pdfOpening, setPdfOpening] = useState(false);
+  const pdfOpeningTimer = useRef<number | null>(null);
+  const [pdfInitialClassifications, setPdfInitialClassifications] = useState<string[]>([]);
+  const [pdfPrintClassifications, setPdfPrintClassifications] = useState<string[] | null>(null);
+  // Evita recriar o array de meses enquanto apenas o feedback do filtro muda.
+  const calendarVisibleMonths = useMemo(() => annualDisplay === "monthly" ? [annualMonth] : undefined, [annualDisplay, annualMonth]);
+  const [homePopup, setHomePopup] = useState<null | "legend" | "responsible" | "important" | "classification">(null);
+  const [introductionPopup, setIntroductionPopup] = useState<"why" | "how" | null>(null);
+  const [legendClassification, setLegendClassification] = useState<string | null>(null);
   const [annualGuideOpen, setAnnualGuideOpen] = useState(false);
   const [selectedDay, setSelectedDay] = useState<CalendarDay | null>(null);
   const [savingDefaults, setSavingDefaults] = useState(false);
@@ -827,7 +930,11 @@ export default function AgendaVivaPublicaPage() {
   const applyPreferences = useCallback((preferences?: AgendaPreferences) => {
     if (!preferences) return;
     if (isCalendarView(preferences.defaultView)) setView(preferences.defaultView);
-    if (isCalendarMode(preferences.calendarMode)) setCalendarMode(preferences.calendarMode);
+    // A partir da Evo15, o calendario publico sempre usa a visao unificada.
+    setCalendarMode("all");
+    if (Array.isArray(preferences.calendarClassifications)) {
+      setSelectedCalendarClassifications(cleanStringArray(preferences.calendarClassifications));
+    }
     if (preferences.periodMode === "all" || preferences.periodMode === "future") setPeriodMode(preferences.periodMode);
     setEventTypes(cleanStringArray(preferences.eventTypes));
     setClassification(typeof preferences.classification === "string" ? preferences.classification : "");
@@ -881,6 +988,25 @@ export default function AgendaVivaPublicaPage() {
     };
   }, [load]);
 
+  useEffect(() => () => {
+    if (calendarOpeningTimer.current !== null) {
+      window.clearTimeout(calendarOpeningTimer.current);
+      calendarOpeningTimer.current = null;
+    }
+    if (annualViewTimer.current !== null) {
+      window.clearTimeout(annualViewTimer.current);
+      annualViewTimer.current = null;
+    }
+    if (bulkSelectionTimer.current !== null) {
+      window.clearTimeout(bulkSelectionTimer.current);
+      bulkSelectionTimer.current = null;
+    }
+    if (pdfOpeningTimer.current !== null) {
+      window.clearTimeout(pdfOpeningTimer.current);
+      pdfOpeningTimer.current = null;
+    }
+  }, []);
+
   const eventTypeLabels = useMemo(() => {
     return new Map((payload?.filters?.eventTypes ?? []).map((option) => [option.value, option.label]));
   }, [payload?.filters?.eventTypes]);
@@ -911,11 +1037,23 @@ export default function AgendaVivaPublicaPage() {
     });
   }, [audience, classification, endDate, eventTypes, interactiveSourceEvents, periodMode, responsible, startDate]);
 
+  const classificationOptions = useMemo(() => {
+    const options = payload?.filters?.classificationOptions ?? [];
+    if (options.length) return options;
+    return (payload?.filters?.classifications ?? []).map((value) => ({ value, label: value }));
+  }, [payload?.filters?.classificationOptions, payload?.filters?.classifications]);
+
   const calendarModeEvents = useMemo(() => {
     if (calendarMode === "interactive") return filteredEvents;
 
     const fixedAnnualEvents = uniqueSortedEvents(payload?.annualCalendarEvents ?? payload?.events ?? []);
     const personalEvents = uniqueSortedEvents(payload?.events ?? []);
+
+    if (calendarMode === "all") {
+      const eligible = fixedAnnualEvents.filter((event) => !isAppointmentEvent(event));
+      if (selectedCalendarClassifications === null) return eligible;
+      return eligible.filter((event) => matchesClassification(event, selectedCalendarClassifications));
+    }
 
     if (calendarMode === "tucxa") {
       return fixedAnnualEvents.filter((event) => !isAppointmentEvent(event) && hasClassification(event, "umbanda"));
@@ -934,7 +1072,25 @@ export default function AgendaVivaPublicaPage() {
     }
 
     return [];
-  }, [calendarMode, filteredEvents, payload?.annualCalendarEvents, payload?.events]);
+  }, [calendarMode, filteredEvents, payload?.annualCalendarEvents, payload?.events, selectedCalendarClassifications]);
+
+  const printSelection = useMemo(
+    () => pdfOptionsOpen ? pdfPrintClassifications : selectedCalendarClassifications,
+    [pdfOptionsOpen, pdfPrintClassifications, selectedCalendarClassifications],
+  );
+  const printCalendarEvents = useMemo(() => {
+    if (calendarMode !== "all") return calendarModeEvents;
+    const source = interactiveSourceEvents.filter((event) => !isAppointmentEvent(event));
+    return printSelection === null
+      ? source
+      : source.filter((event) => matchesClassification(event, printSelection));
+  }, [calendarMode, calendarModeEvents, interactiveSourceEvents, printSelection]);
+  const printClassificationOptions = useMemo(
+    () => printSelection === null
+      ? classificationOptions
+      : classificationOptions.filter((item) => printSelection.some((value) => publicClassificationKey(value) === publicClassificationKey(item.value))),
+    [classificationOptions, printSelection],
+  );
 
   const visibleEvents = useMemo(() => {
     const start = visiblePeriodStart(view, periodStart);
@@ -1061,7 +1217,8 @@ export default function AgendaVivaPublicaPage() {
     try {
       const preferences: AgendaPreferences = {
         defaultView: view,
-        calendarMode,
+        calendarMode: "all",
+        calendarClassifications: selectedCalendarClassifications,
         periodMode,
         eventTypes,
         classification,
@@ -1104,7 +1261,11 @@ export default function AgendaVivaPublicaPage() {
       return events.filter((event) => event.associatedToCurrentPerson);
     }
 
-    return events.filter((event) => !isAppointmentEvent(event));
+    const eligible = events.filter((event) => !isAppointmentEvent(event));
+    if (nextMode === "all" && selectedCalendarClassifications !== null) {
+      return eligible.filter((event) => matchesClassification(event, selectedCalendarClassifications));
+    }
+    return eligible;
   }
 
   function focusAvailableYear(nextMode: CalendarMode) {
@@ -1130,36 +1291,135 @@ export default function AgendaVivaPublicaPage() {
     focusAvailableYear(nextMode);
   }
 
-  function openCalendarMode(nextMode: CalendarMode) {
-    selectCalendarMode(nextMode);
-    setAnnualDisplay("annual");
-    setAnnualMonth(periodStart.getUTCMonth());
-    setAnnualDetailPopup(null);
-    setCalendarOpen(true);
-  }
-
-
-  /** Navegacao unificada: meses na visao MENSAL, anos na visao ANUAL. */
-  function advanceAnnualCalendar(direction: -1 | 1) {
-    if (annualDisplay === "monthly") {
-      const next = addMonths(new Date(Date.UTC(periodStart.getUTCFullYear(), annualMonth, 1, 12)), direction);
-      if (next.getUTCFullYear() < MIN_PUBLIC_CALENDAR_YEAR) return;
-      setPeriodStart(next);
-      setAnnualMonth(next.getUTCMonth());
-      return;
-    }
-    setPeriodStart((current) => {
-      const next = addYears(current, direction);
-      return next.getUTCFullYear() < MIN_PUBLIC_CALENDAR_YEAR ? current : next;
+  /** null = todos; [] = nenhum. Renderizacao da grade em transicao nao bloqueante. */
+  function toggleCalendarClassification(value: string) {
+    if (filterUpdating || bulkSelectionPreparing !== null) return;
+    const normalizedValue = publicClassificationKey(value);
+    // Atualizacao urgente para o estado visual; filtragem pesada em uma transicao.
+    setFilterUpdateTarget(normalizedValue);
+    startFilterTransition(() => {
+      setSelectedCalendarClassifications((current) => {
+        const selected = current === null
+          ? classificationOptions.map((item) => item.value)
+          : classificationOptions
+            .filter((item) => current.some((entry) => publicClassificationKey(entry) === publicClassificationKey(item.value)))
+            .map((item) => item.value);
+        const enabled = selected.some((entry) => publicClassificationKey(entry) === normalizedValue);
+        const next = enabled
+          ? selected.filter((entry) => publicClassificationKey(entry) !== normalizedValue)
+          : [...selected, value];
+        return next.length === classificationOptions.length ? null : next;
+      });
     });
   }
 
-  function selectAnnualDay(isoDate: string, events: AnnualCalendarEvent[]) {
+  function updateAllCalendarClassifications(action: "select" | "deselect") {
+    if (filterUpdating || bulkSelectionPreparing !== null || bulkSelectionTimer.current !== null) return;
+    if (action === "select" && selectedCalendarClassifications === null) return;
+    if (action === "deselect" && selectedCalendarClassifications?.length === 0) return;
+    // Atualiza o botao imediatamente. Somente depois de uma oportunidade de
+    // pintura recalcula os meses, sem introduzir espera adicional apos o clique.
+    setBulkSelectionPreparing(action);
+    setFilterUpdateTarget(null);
+    bulkSelectionTimer.current = window.setTimeout(() => {
+      bulkSelectionTimer.current = null;
+      startFilterTransition(() => setSelectedCalendarClassifications(action === "select" ? null : []));
+      setBulkSelectionPreparing(null);
+    }, 80);
+  }
+
+  function selectAllCalendarClassifications() {
+    updateAllCalendarClassifications("select");
+  }
+
+  function deselectAllCalendarClassifications() {
+    updateAllCalendarClassifications("deselect");
+  }
+
+  function showAnnualView() {
+    if (annualDisplay === "annual" || annualViewPreparing || annualViewUpdating) return;
+    // Da tempo ao navegador para pintar o feedback antes de montar os 12 meses.
+    setAnnualViewPreparing(true);
+    annualViewTimer.current = window.setTimeout(() => {
+      annualViewTimer.current = null;
+      startAnnualViewTransition(() => setAnnualDisplay("annual"));
+      setAnnualViewPreparing(false);
+    }, 80);
+  }
+
+  function openPdfOptions() {
+    if (pdfOpening || pdfOptionsOpen || pdfOpeningTimer.current !== null) return;
+    // Apresenta imediatamente o indicador antes de montar o popup de escolha.
+    setPdfOpening(true);
+    pdfOpeningTimer.current = window.setTimeout(() => {
+      pdfOpeningTimer.current = null;
+      const currentSelection = selectedCalendarClassifications === null
+        ? classificationOptions.map((item) => item.value)
+        : classificationOptions
+            .filter((item) => selectedCalendarClassifications.some((value) => publicClassificationKey(value) === publicClassificationKey(item.value)))
+            .map((item) => item.value);
+      setPdfInitialClassifications(currentSelection);
+      setPdfPrintClassifications(null);
+      setPdfOptionsOpen(true);
+      setPdfOpening(false);
+    }, 80);
+  }
+
+  function printSelectedCalendars(selection: string[]) {
+    if (selection.length === 0) return;
+    // Apenas aqui a selecao e aplicada ao calendario para impressao.
+    // flushSync garante que o DOM do PDF corresponda aos itens escolhidos.
+    flushSync(() => setPdfPrintClassifications([...selection]));
+    window.print();
+  }
+
+  function closePdfOptions() {
+    if (pdfOpeningTimer.current !== null) {
+      window.clearTimeout(pdfOpeningTimer.current);
+      pdfOpeningTimer.current = null;
+    }
+    setPdfOpening(false);
+    setPdfOptionsOpen(false);
+    setPdfInitialClassifications([]);
+    setPdfPrintClassifications(null);
+  }
+
+  function openCalendarMode(nextMode: CalendarMode) {
+    if (calendarOpening || calendarOpeningTimer.current !== null) return;
+    // Primeiro pinta o estado de carregamento no botao. Montar o calendario
+    // no mesmo clique pode bloquear o primeiro feedback em celulares lentos.
+    setCalendarOpening(true);
+    calendarOpeningTimer.current = window.setTimeout(() => {
+      calendarOpeningTimer.current = null;
+      selectCalendarMode(nextMode);
+      setAnnualDisplay("annual");
+      setAnnualMonth(periodStart.getUTCMonth());
+      setCalendarOpen(true);
+      setCalendarOpening(false);
+    }, 80);
+  }
+
+
+  /** Apenas os meses do calendário anual atualmente publicado, sem acesso a anos futuros não aprovados. */
+  const selectCalendarMonth = useCallback((nextMonth: number) => {
+    if (!Number.isInteger(nextMonth) || nextMonth < 0 || nextMonth > 11) return;
+    setAnnualMonth(nextMonth);
+    setPeriodStart((current) => new Date(Date.UTC(current.getUTCFullYear(), nextMonth, 1, 12)));
+  }, []);
+
+  const selectAnnualDay = useCallback((isoDate: string, events: AnnualCalendarEvent[]) => {
     if (events.length === 0) return;
 
     const completeEvents = events.map((annualEvent): AgendaEvent => {
       const agendaEvent = payload?.events?.find((event) => event.id === annualEvent.id);
-      if (agendaEvent) return agendaEvent;
+      if (agendaEvent) {
+        return {
+          ...agendaEvent,
+          ...annualEvent,
+          dateLabel: isoDate,
+          responsiblePersonName: annualEvent.responsiblePersonName?.trim() || agendaEvent.responsiblePersonName || "",
+        };
+      }
 
       return {
         ...annualEvent,
@@ -1168,7 +1428,7 @@ export default function AgendaVivaPublicaPage() {
         eventSubtype: annualEvent.eventSubtype ?? "",
         audience: "",
         responsiblePersonId: "",
-        responsiblePersonName: "",
+        responsiblePersonName: annualEvent.responsiblePersonName ?? "",
         dateLabel: isoDate,
         locationLabel: "",
         recurrenceLabel: "",
@@ -1186,13 +1446,8 @@ export default function AgendaVivaPublicaPage() {
       isToday: isoDate === todayIso,
       events: completeEvents,
     });
-  }
+  }, [payload?.events]);
 
-  const canNavigateToPreviousCalendarPeriod = annualDisplay === "annual"
-    ? periodStart.getUTCFullYear() > MIN_PUBLIC_CALENDAR_YEAR
-    : periodStart.getUTCFullYear() > MIN_PUBLIC_CALENDAR_YEAR || annualMonth > 0;
-
-  const selectedModeLabel = calendarModeOptions.find((item) => item.value === calendarMode)?.label ?? "Tucxa";
 
   const modalCalendar = (
     <div className="grid gap-3">
@@ -1237,8 +1492,9 @@ export default function AgendaVivaPublicaPage() {
         <div className="rounded-[2rem] bg-[#123D2C] p-4 text-white shadow-xl shadow-green-900/15 ring-1 ring-[#123D2C]/10 sm:p-6">
           <div className="grid gap-4">
             <div>
-              <h1 className="text-3xl font-black text-white sm:text-4xl">Calendário</h1>
-              <p className="mt-2 text-sm font-semibold leading-6 text-white/95">Saiba o que vem pela frente. Viva cada encontro com tranquilidade.</p>
+              <p className="mb-1 text-[0.65rem] font-black uppercase tracking-[0.15em] text-[#D5EDDB]">Agenda Viva do TUCXA</p>
+              <h1 className="text-2xl font-black leading-tight text-white sm:text-3xl">Saiba o que vem pela frente. Organize-se com tranquilidade.</h1>
+              <p className="mt-2 text-sm font-semibold leading-6 text-white/95">As atividades do TUCXA em um só lugar: consulte datas, veja o que está programado e confira informações atualizadas, sem depender de um calendário antigo.</p>
             </div>
 
             {loading && <p className="rounded-3xl bg-[#E9F2E7] p-4 font-bold text-[#123D2C]">Carregando agenda...</p>}
@@ -1249,22 +1505,42 @@ export default function AgendaVivaPublicaPage() {
               <>
                 <section className="rounded-[1.75rem] bg-white/10 p-3 ring-1 ring-white/20 sm:p-4">
                   <div className="grid gap-3">
-                    <div>
-                      <p className="text-xs font-black uppercase tracking-[0.2em] text-white">Escolha o calendário</p>
+                    <div className="grid gap-2" aria-label="Conheça a Agenda Viva">
+                      {([
+                        { key: "why" as const, label: "Por que consultar a Agenda Viva?" },
+                        { key: "how" as const, label: "Como consultar?" },
+                      ]).map((item) => (
+                        <button key={item.key} type="button" onClick={() => setIntroductionPopup(item.key)}
+                          className="flex min-h-17 flex-col items-center justify-center gap-1 rounded-2xl bg-[#E9F2E7] px-3 py-3 text-center text-sm font-semibold text-[#123D2C] ring-1 ring-white/30 transition hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+                          <span>{item.label}</span>
+                          <span className="text-[0.62rem] font-black tracking-widest text-[#3F6653]">TOQUE PARA CONTINUAR</span>
+                        </button>
+                      ))}
                     </div>
-
-                    <div className="grid grid-cols-2 gap-3" aria-label="Escolha o calendário">
+                    <div className="grid grid-cols-1 gap-3" aria-label="Abrir calendário">
                       {calendarModeOptions.map((option) => (
                         <button
                           key={option.value}
                           type="button"
                           onClick={() => openCalendarMode(option.value)}
                           title={option.description}
-                          aria-label={`Abrir ${option.label}`}
-                          className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl bg-white px-2 py-4 text-center text-sm font-black leading-tight text-[#123D2C] shadow-sm ring-1 ring-[#123D2C]/15 transition hover:bg-[#E9F2E7] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C] sm:text-lg"
+                          disabled={calendarOpening}
+                          aria-busy={calendarOpening}
+                          aria-label={calendarOpening ? "Abrindo Agenda Viva do TUCXA" : `Abrir ${option.label}`}
+                          className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl bg-white px-2 py-4 text-center text-sm font-black leading-tight text-[#123D2C] shadow-sm ring-1 ring-[#123D2C]/15 transition hover:bg-[#E9F2E7] disabled:cursor-progress focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#123D2C] sm:text-lg"
                         >
-                          <span>{option.label}</span>
-                          <span className="text-[0.6rem] font-black uppercase tracking-widest text-[#2F6B43]">TOQUE PARA ABRIR</span>
+                          {calendarOpening ? (
+                            <span role="status" aria-live="polite" className="flex flex-col items-center gap-2">
+                              <span aria-hidden="true" className="h-5 w-5 animate-spin rounded-full border-2 border-[#123D2C]/20 border-t-[#123D2C]" />
+                              <span>Abrindo Agenda Viva...</span>
+                              <span className="text-[0.62rem] font-semibold text-[#2F6B43]">Preparando o calendário para consulta</span>
+                            </span>
+                          ) : (
+                            <>
+                              <span>{option.label}</span>
+                              <span className="text-[0.6rem] font-black uppercase tracking-widest text-[#2F6B43]">CONSULTAR O CALENDÁRIO</span>
+                            </>
+                          )}
                         </button>
                       ))}
                     </div>
@@ -1276,6 +1552,47 @@ export default function AgendaVivaPublicaPage() {
           </div>
         </div>
       </section>
+
+      {introductionPopup && (
+        <ModalShell
+          title={introductionPopup === "why" ? "Por que consultar a Agenda Viva?" : "Como consultar a Agenda Viva?"}
+          onClose={() => setIntroductionPopup(null)}
+        >
+          {introductionPopup === "why" ? (
+            <section className="grid gap-3 rounded-2xl bg-[#E9F2E7] p-3 sm:p-5">
+              <p className="text-[0.65rem] font-black uppercase tracking-wider text-[#2F6B43]">Por que consultar</p>
+              <h3 className="text-lg font-black text-[#123D2C]">A informação certa facilita o planejamento de todos.</h3>
+              <p className="text-sm leading-6 text-[#395542]">A Agenda Viva reúne as datas dos trabalhos, eventos e atividades do TUCXA em um lugar só. Assim, é mais fácil se organizar e acompanhar alterações publicadas.</p>
+              {[
+                ["Para quem participa", "Consulte as datas e saiba quais atividades estão programadas antes de se deslocar."],
+                ["Para os Filhos da Corrente", "Acompanhe trabalhos, reuniões, mutirões e períodos de férias em um calendário compartilhado."],
+                ["Para a organização", "Utilize as informações publicadas para planejar responsabilidades e divulgar atividades com antecedência."],
+              ].map(([title, body]) => (
+                <article key={title} className="rounded-xl bg-white p-3 ring-1 ring-[#DCE8DF]">
+                  <h4 className="text-sm font-black text-[#123D2C]">{title}</h4>
+                  <p className="mt-1 text-xs leading-5 text-[#395542]">{body}</p>
+                </article>
+              ))}
+            </section>
+          ) : (
+            <section className="grid gap-3 rounded-2xl bg-[#E9F2E7] p-3 sm:p-5">
+              <p className="text-[0.65rem] font-black uppercase tracking-wider text-[#2F6B43]">Como consultar</p>
+              <h3 className="text-lg font-black text-[#123D2C]">Encontre as atividades em poucos toques.</h3>
+              {[
+                ["1. Abra o calendário", "Toque em Agenda Viva do TUCXA para consultar a programação."],
+                ["2. Escolha a visão", "Use MENSAL ou ANUAL. Na visão mensal, as setas ao lado do mês permitem avançar e voltar."],
+                ["3. Selecione os calendários", "Use a marca de seleção para mostrar ou ocultar atividades. Toque no nome de uma classificação para ver somente suas cores."],
+                ["4. Consulte os detalhes", "Toque em um dia para ver as atividades e os responsáveis disponíveis. Use PDF para imprimir ou salvar."],
+              ].map(([title, body]) => (
+                <article key={title} className="rounded-xl bg-white p-3 ring-1 ring-[#DCE8DF]">
+                  <h4 className="text-sm font-black text-[#123D2C]">{title}</h4>
+                  <p className="mt-1 text-xs leading-5 text-[#395542]">{body}</p>
+                </article>
+              ))}
+            </section>
+          )}
+        </ModalShell>
+      )}
 
       {annualGuideOpen && (
         <AnnualGuideModal
@@ -1295,29 +1612,35 @@ export default function AgendaVivaPublicaPage() {
         </ModalShell>
       )}
 
-      {calendarOpen && calendarMode !== "interactive" && !annualDetailPopup && (
+      {calendarOpen && calendarMode !== "interactive" && (
         <ModalShell
-          title={calendarMode === "tucxa" ? "Calendário" : calendarMode === "others" ? "Calendário Outras Agendas" : `Calendário - ${selectedModeLabel}`}
+          title={`Agenda Viva do TUCXA - ${periodStart.getUTCFullYear()}`}
           onClose={() => setCalendarOpen(false)}
         >
           <div className="grid gap-3">
-            <div className="agenda-no-print grid grid-cols-3 gap-2" aria-label="Visualizacao e navegacao do calendario">
-              <button type="button" onClick={() => setAnnualDisplay("monthly")} aria-pressed={annualDisplay === "monthly"}
-                className={`min-w-0 rounded-2xl px-2 py-2 text-xs font-black shadow ring-1 sm:px-3 sm:text-sm ${annualDisplay === "monthly" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>MENSAL</button>
-              <button type="button" onClick={() => window.print()}
-                className="min-w-0 whitespace-nowrap rounded-2xl bg-[#E9F2E7] px-2 py-2 text-xs font-black text-[#123D2C] shadow ring-1 ring-[#123D2C]/10 sm:px-3 sm:text-sm">Visão PDF</button>
-              <button type="button" onClick={() => setAnnualDisplay("annual")} aria-pressed={annualDisplay === "annual"}
-                className={`min-w-0 rounded-2xl px-2 py-2 text-xs font-black shadow ring-1 sm:px-3 sm:text-sm ${annualDisplay === "annual" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>ANUAL</button>
+            <div className="agenda-no-print flex flex-wrap items-center justify-center gap-1.5" aria-label="Visualização e período do calendário">
+              <div className="inline-flex items-center gap-1" role="group" aria-label="Tipo de visualização">
+                <button type="button" onClick={() => setAnnualDisplay("monthly")} disabled={annualViewPreparing || annualViewUpdating} aria-pressed={annualDisplay === "monthly"}
+                  className={`rounded-full px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight ring-1 sm:px-2 sm:text-[0.65rem] ${annualDisplay === "monthly" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>MENSAL</button>
+                <button type="button" onClick={openPdfOptions} disabled={pdfOpening || pdfOptionsOpen}
+                  aria-busy={pdfOpening} aria-label={pdfOpening ? "Abrindo opcoes do PDF" : "Abrir opcoes do PDF"}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#E9F2E7] px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight text-[#123D2C] ring-1 ring-[#B7D0BF] disabled:cursor-wait sm:px-2 sm:text-[0.65rem]">
+                  {pdfOpening && <span aria-hidden="true" className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+                  {pdfOpening ? "Abrindo PDF..." : "PDF"}
+                </button>
+                <button type="button" onClick={showAnnualView} disabled={annualViewPreparing || annualViewUpdating}
+                  aria-busy={annualViewPreparing || annualViewUpdating} aria-pressed={annualDisplay === "annual"}
+                  className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[0.6rem] font-bold leading-tight ring-1 disabled:cursor-wait sm:px-2 sm:text-[0.65rem] ${annualDisplay === "annual" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#B7D0BF]"}`}>
+                  {(annualViewPreparing || annualViewUpdating) && <span aria-hidden="true" className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />}
+                  {annualViewPreparing || annualViewUpdating ? "Abrindo ANUAL..." : "ANUAL"}
+                </button>
+              </div>
             </div>
-            <div className="agenda-no-print grid grid-cols-3 items-center gap-2" aria-label="Periodo exibido">
-              <button type="button" onClick={() => advanceAnnualCalendar(-1)} disabled={!canNavigateToPreviousCalendarPeriod}
-                aria-label={annualDisplay === "monthly" ? "Mes anterior" : "Ano anterior"}
-                className="min-w-0 rounded-2xl bg-white px-2 py-2 text-xs font-black text-[#123D2C] shadow ring-1 ring-[#123D2C]/10 disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 sm:text-sm">Anterior</button>
-              <span className="min-w-0 text-center text-xs font-black tracking-wide text-[#4DA1D5] sm:text-lg">TUCXA - {periodStart.getUTCFullYear()}</span>
-              <button type="button" onClick={() => advanceAnnualCalendar(1)}
-                aria-label={annualDisplay === "monthly" ? "Proximo mes" : "Proximo ano"}
-                className="min-w-0 rounded-2xl bg-white px-2 py-2 text-xs font-black text-[#123D2C] shadow ring-1 ring-[#123D2C]/10 sm:px-3 sm:text-sm">Próximo</button>
-            </div>
+            {(annualViewPreparing || annualViewUpdating || pdfOpening) && (
+              <p role="status" aria-live="polite" className="agenda-no-print text-center text-xs font-semibold text-[#123D2C]">
+                {pdfOpening ? "Abrindo as opções do PDF..." : "Preparando os 12 meses do calendário..."}
+              </p>
+            )}
             <AnnualCalendarView
               mode={calendarMode as AnnualCalendarMode}
               events={calendarModeEvents}
@@ -1326,21 +1649,66 @@ export default function AgendaVivaPublicaPage() {
               display={annualDisplay}
               month={annualMonth}
               onChangeDisplay={setAnnualDisplay}
-              onChangeMonth={setAnnualMonth}
-              onShowDetails={() => setAnnualDetailPopup(calendarMode === "tucxa" ? "important" : "responsible")}
+              onChangeMonth={selectCalendarMonth}
+              visibleMonths={calendarVisibleMonths}
+              classificationOptions={classificationOptions}
+              selectedClassifications={selectedCalendarClassifications}
+              onToggleClassification={toggleCalendarClassification}
+              onSelectAllClassifications={selectAllCalendarClassifications}
+              onDeselectAllClassifications={deselectAllCalendarClassifications}
+              filtersUpdating={filterUpdating || bulkSelectionPreparing !== null}
+              pendingClassification={filterUpdateTarget}
+              bulkSelectionPreparing={bulkSelectionPreparing}
+              onOpenLegend={() => setHomePopup("legend")}
+              onOpenClassificationLegend={(value) => {
+                setLegendClassification(value);
+                setHomePopup("classification");
+              }}
+              showTitle={false}
             />
           </div>
         </ModalShell>
       )}
 
-      {calendarOpen && annualDetailPopup && calendarMode !== "interactive" && (
+      {pdfOptionsOpen && (
+        <PdfCalendarSelectionDialog
+          classificationOptions={classificationOptions}
+          initialSelection={pdfInitialClassifications}
+          onClose={closePdfOptions}
+          onPrint={printSelectedCalendars}
+        />
+      )}
+
+      {homePopup && (
         <ModalShell
-          title={annualDetailPopup === "important" ? "Datas Importantes" : "Atividades e Responsáveis"}
-          onClose={() => { setAnnualDetailPopup(null); setCalendarOpen(true); }}
+          title={homePopup === "legend" ? "Legendas e cores" : homePopup === "important" ? "Datas Importantes" : homePopup === "classification" ? `Legenda de ${classificationOptions.find((item) => publicClassificationKey(item.value) === publicClassificationKey(legendClassification ?? ""))?.label ?? legendClassification ?? "Calendário"}` : "Atividades e Responsáveis"}
+          onClose={() => setHomePopup(null)}
         >
-          {annualDetailPopup === "important"
-            ? <AgendaImportantDates events={calendarModeEvents} year={periodStart.getUTCFullYear()} month={annualDisplay === "monthly" ? annualMonth : undefined} />
-            : <AgendaResponsibleList events={calendarModeEvents} year={periodStart.getUTCFullYear()} month={annualDisplay === "monthly" ? annualMonth : undefined} />}
+          {homePopup === "legend" ? (
+            <div className="grid gap-3">
+              <AgendaUnifiedLegend />
+              <button type="button" onClick={() => setHomePopup("important")}
+                className="rounded-xl bg-[#E9F2E7] px-4 py-3 text-sm font-bold text-[#123D2C]">
+                Consultar Datas Importantes de {periodStart.getUTCFullYear()}
+              </button>
+            </div>
+          ) : homePopup === "classification" ? (
+            <AgendaUnifiedLegend
+              classification={legendClassification}
+              label={classificationOptions.find((item) => publicClassificationKey(item.value) === publicClassificationKey(legendClassification ?? ""))?.label}
+            />
+          ) : homePopup === "important" ? (
+            <AgendaImportantDates
+              events={interactiveSourceEvents.filter((event) => publicClassificationKey(event.classification) === "umbanda" && !isAppointmentEvent(event))}
+              year={periodStart.getUTCFullYear()}
+            />
+          ) : (
+            <AgendaResponsibleList
+              events={interactiveSourceEvents.filter((event) => !isAppointmentEvent(event) && Boolean(event.responsiblePersonName?.trim()))}
+              year={periodStart.getUTCFullYear()}
+              unified
+            />
+          )}
         </ModalShell>
       )}
 
@@ -1438,17 +1806,41 @@ export default function AgendaVivaPublicaPage() {
       {/* Impressao isolada do restante da pagina. O calendario do modal continua
           sendo a unica fonte dos eventos; evita a segunda pagina fantasma. */}
       {typeof document !== "undefined" && (annualGuideOpen || (calendarOpen && calendarMode !== "interactive")) && createPortal(
-        <section data-agenda-print-root aria-label="Agenda Viva para impressao">
+        <section data-agenda-print-root
+          data-agenda-print-profile={printCalendarEvents.some((event) => publicClassificationKey(event.classification) === "umbanda")
+            ? (printCalendarEvents.some((event) => publicClassificationKey(event.classification) !== "umbanda") ? "mixed" : "umbanda")
+            : "others"}
+          aria-label="Agenda Viva para impressao">
           {annualGuideOpen ? (
             <DynamicAnnualTucxaPoster events={filteredEvents} year={periodStart.getUTCFullYear()} />
           ) : (
             <AnnualCalendarView
               mode={calendarMode as AnnualCalendarMode}
-              events={calendarModeEvents}
+              events={printCalendarEvents}
               year={periodStart.getUTCFullYear()}
               display={annualDisplay}
               month={annualMonth}
+              visibleMonths={calendarMode === "all" && annualDisplay === "monthly" ? [annualMonth] : undefined}
+              classificationOptions={printClassificationOptions}
             />
+          )}
+          {!annualGuideOpen && calendarMode === "all" && (
+            <div className="mt-2 grid gap-2" data-agenda-print-extra>
+              {printCalendarEvents.some((event) => publicClassificationKey(event.classification) === "umbanda") && (
+                <AgendaImportantDates
+                  events={printCalendarEvents.filter((event) => publicClassificationKey(event.classification) === "umbanda")}
+                  year={periodStart.getUTCFullYear()}
+                  month={annualDisplay === "monthly" ? annualMonth : undefined}
+                />
+              )}
+              {printCalendarEvents.some((event) => publicClassificationKey(event.classification) !== "umbanda") && (
+                <AgendaResponsibleList
+                  events={printCalendarEvents.filter((event) => publicClassificationKey(event.classification) !== "umbanda")}
+                  year={periodStart.getUTCFullYear()}
+                  month={annualDisplay === "monthly" ? annualMonth : undefined}
+                />
+              )}
+            </div>
           )}
         </section>,
         document.body,

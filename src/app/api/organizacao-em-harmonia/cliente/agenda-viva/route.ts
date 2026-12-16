@@ -146,6 +146,7 @@ function defaultAgendaSettings() {
       ],
       classifications: [
         { id: "umbanda", value: "umbanda", label: "Umbanda", active: true, archived: false },
+        { id: "eventos", value: "eventos", label: "Eventos", active: true, archived: false },
         { id: "outros", value: "outros", label: "Outros", active: true, archived: false },
         { id: "sementinha", value: "sementinha", label: "Sementinha", active: true, archived: false },
         { id: "estudos", value: "estudos", label: "Estudos", active: true, archived: false },

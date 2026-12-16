@@ -1,6 +1,7 @@
+import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { createHash, randomBytes } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { resolveAppointmentCapabilities } from "@/lib/organizacao-em-harmonia/appointment-permissions";
+import { approvedPilotExcessRole, resolveAppointmentCapabilities } from "@/lib/organizacao-em-harmonia/appointment-permissions";
 import { isTucxaCalendarDateOpen, loadTucxaCalendarEvents, tucxaCalendarPermitsDate } from "@/lib/organizacao-em-harmonia/tucxa-pilot-calendar";
 
 const SAO_PAULO_TIME_ZONE = "America/Sao_Paulo";
@@ -59,9 +60,15 @@ export type PilotPersonPreferences = {
   defaultEntityId: string;
   defaultEntityChangedAt: string;
   allowDifferentEntity: boolean;
+  allowFilhoCorrenteBooking: boolean;
+  declaredFirstTime: boolean;
   reminderWhatsappEnabled: boolean;
   reminderOffsetsHours: number[];
   receptionSummaryChannels: string[];
+  receptionNewBookingChannels: string[];
+  receptionLinkRequestChannels: string[];
+  receptionEntityChangeChannels: string[];
+  receptionRescheduleChannels: string[];
   receptionSummaryViewMode: "entity_day" | "day_entity" | "both";
   receptionEntityOrderMode: "alphabetical" | "custom";
   receptionOpenAcolhimentoOnLogin: boolean;
@@ -78,6 +85,7 @@ type PilotReceptionContext = {
   personId: string;
   fullName: string;
   canManage: boolean;
+  excessRole: "recepcao" | "coordenacao" | null;
 };
 
 type PilotConsulenteContext = {
@@ -257,6 +265,7 @@ export type PilotConsulenteEligibilityIndex = {
   excludedWhatsappKeys: Set<string>;
   filhoPersonIds: Set<string>;
   entityPersonIds: Set<string>;
+  overridePersonIds: Set<string>;
   personWhatsappKeys: Map<string, string>;
 };
 
@@ -299,6 +308,7 @@ export async function loadPilotConsulenteEligibilityIndex(
     { data: memberships, error: membershipsError },
     { data: roles, error: rolesError },
     { data: entityLinks, error: entityLinksError },
+    { data: permittedPeople, error: overrideError },
   ] = await Promise.all([
     supabaseAdmin
       .from("oh_people")
@@ -324,13 +334,18 @@ export async function loadPilotConsulenteEligibilityIndex(
       .eq("organization_id", organizationId)
       .eq("active", true)
       .limit(3000),
+    supabaseAdmin.from("oh_tucxa_pilot_person_preferences")
+      .select("person_id").eq("organization_id", organizationId)
+      .eq("allow_filho_corrente_booking", true).limit(3000),
   ]);
 
   if (peopleError) throw peopleError;
   if (membershipsError) throw membershipsError;
   if (rolesError) throw rolesError;
   if (entityLinksError) throw entityLinksError;
+  if (overrideError) throw overrideError;
 
+  const overridePersonIds = new Set<string>((permittedPeople ?? []).map((row) => asText(row.person_id)).filter(Boolean));
   const personWhatsappKeys = new Map<string, string>();
   for (const person of people ?? []) {
     const personId = asText(person.id);
@@ -371,8 +386,10 @@ export async function loadPilotConsulenteEligibilityIndex(
       .filter(Boolean),
   );
 
+  // A excecao individual so se aplica a Filho da Corrente, nunca ao Cavalinho
+  // vinculado a Entidade. WhatsApp compartilhado de terceiros segue bloqueado.
   const excludedPersonIds = new Set<string>([
-    ...filhoPersonIds,
+    ...[...filhoPersonIds].filter((id) => !overridePersonIds.has(id)),
     ...entityPersonIds,
   ]);
 
@@ -392,6 +409,7 @@ export async function loadPilotConsulenteEligibilityIndex(
     excludedWhatsappKeys,
     filhoPersonIds,
     entityPersonIds,
+    overridePersonIds,
     personWhatsappKeys,
   };
 }
@@ -407,7 +425,7 @@ export function pilotConsulenteEligibilityReason(
   if (index.entityPersonIds.has(personId)) {
     return "Este cadastro está atualmente vinculado a uma Entidade/Cavalinho e não pode receber atendimentos de segunda ou terça.";
   }
-  if (index.filhoPersonIds.has(personId)) {
+  if (index.filhoPersonIds.has(personId) && !index.overridePersonIds.has(personId)) {
     return "Este cadastro é atualmente Filho da Corrente e não pode receber atendimentos de segunda ou terça.";
   }
   if (key && index.excludedWhatsappKeys.has(key)) {
@@ -574,7 +592,7 @@ export async function loadPilotSettings(organizationId: string): Promise<PilotSe
 export async function loadPilotPersonPreferences(organizationId: string, personId: string): Promise<PilotPersonPreferences> {
   const { data, error } = await supabaseAdmin
     .from("oh_tucxa_pilot_person_preferences")
-    .select("default_entity_id, default_entity_changed_at, allow_different_entity, reminder_whatsapp_enabled, reminder_offsets_hours, reception_summary_channels, reception_summary_view_mode, reception_entity_order_mode, reception_open_acolhimento_on_login, consulente_open_upcoming_on_login")
+    .select("default_entity_id, default_entity_changed_at, allow_different_entity, allow_filho_corrente_booking, pilot_declared_first_time, reminder_whatsapp_enabled, reminder_offsets_hours, reception_summary_channels, reception_new_booking_channels, reception_link_request_channels, reception_entity_change_channels, reception_reschedule_channels, reception_summary_view_mode, reception_entity_order_mode, reception_open_acolhimento_on_login, consulente_open_upcoming_on_login")
     .eq("organization_id", organizationId)
     .eq("person_id", personId)
     .maybeSingle();
@@ -583,11 +601,21 @@ export async function loadPilotPersonPreferences(organizationId: string, personI
     defaultEntityId: asText(data?.default_entity_id),
     defaultEntityChangedAt: asText(data?.default_entity_changed_at),
     allowDifferentEntity: data?.allow_different_entity !== false,
+    allowFilhoCorrenteBooking: data?.allow_filho_corrente_booking === true,
+    declaredFirstTime: data?.pilot_declared_first_time === true,
     reminderWhatsappEnabled: data?.reminder_whatsapp_enabled !== false,
     reminderOffsetsHours: positiveHourList(data?.reminder_offsets_hours, []),
     receptionSummaryChannels: Array.isArray(data?.reception_summary_channels)
       ? data.reception_summary_channels.map(asText).filter((item) => item === "email" || item === "whatsapp")
       : [],
+    receptionNewBookingChannels: Array.isArray(data?.reception_new_booking_channels)
+      ? data.reception_new_booking_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
+    receptionLinkRequestChannels: Array.isArray(data?.reception_link_request_channels)
+      ? data.reception_link_request_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
+    receptionEntityChangeChannels: Array.isArray(data?.reception_entity_change_channels)
+      ? data.reception_entity_change_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
+    receptionRescheduleChannels: Array.isArray(data?.reception_reschedule_channels)
+      ? data.reception_reschedule_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
     receptionSummaryViewMode: viewMode(data?.reception_summary_view_mode),
     receptionEntityOrderMode: data?.reception_entity_order_mode === "custom" ? "custom" : "alphabetical",
     receptionOpenAcolhimentoOnLogin: data?.reception_open_acolhimento_on_login !== false,
@@ -606,6 +634,8 @@ export async function savePilotPersonPreferences(
     person_id: personId,
     default_entity_id: input.defaultEntityId === undefined ? current.defaultEntityId || null : input.defaultEntityId || null,
     allow_different_entity: input.allowDifferentEntity ?? current.allowDifferentEntity,
+    allow_filho_corrente_booking: input.allowFilhoCorrenteBooking ?? current.allowFilhoCorrenteBooking,
+    pilot_declared_first_time: input.declaredFirstTime ?? current.declaredFirstTime,
     reminder_whatsapp_enabled: input.reminderWhatsappEnabled ?? current.reminderWhatsappEnabled,
     reminder_offsets_hours: input.reminderOffsetsHours === undefined
       ? current.reminderOffsetsHours
@@ -613,6 +643,15 @@ export async function savePilotPersonPreferences(
     reception_summary_channels: input.receptionSummaryChannels === undefined
       ? current.receptionSummaryChannels
       : Array.from(new Set(input.receptionSummaryChannels.filter((item) => item === "email" || item === "whatsapp"))),
+    reception_new_booking_channels: input.receptionNewBookingChannels === undefined
+      ? current.receptionNewBookingChannels
+      : Array.from(new Set(input.receptionNewBookingChannels.filter((item) => item === "email" || item === "whatsapp"))),
+    reception_link_request_channels: input.receptionLinkRequestChannels === undefined
+      ? current.receptionLinkRequestChannels : Array.from(new Set(input.receptionLinkRequestChannels.filter((item) => item === "email" || item === "whatsapp"))),
+    reception_entity_change_channels: input.receptionEntityChangeChannels === undefined
+      ? current.receptionEntityChangeChannels : Array.from(new Set(input.receptionEntityChangeChannels.filter((item) => item === "email" || item === "whatsapp"))),
+    reception_reschedule_channels: input.receptionRescheduleChannels === undefined
+      ? current.receptionRescheduleChannels : Array.from(new Set(input.receptionRescheduleChannels.filter((item) => item === "email" || item === "whatsapp"))),
     reception_summary_view_mode: input.receptionSummaryViewMode ?? current.receptionSummaryViewMode,
     reception_entity_order_mode: input.receptionEntityOrderMode ?? current.receptionEntityOrderMode,
     reception_open_acolhimento_on_login: input.receptionOpenAcolhimentoOnLogin ?? current.receptionOpenAcolhimentoOnLogin,
@@ -730,6 +769,10 @@ export async function resolvePilotConsulenteBookingRule(
     return { mode: "default_entity", defaultEntityId };
   }
 
+  const declared = await loadPilotPersonPreferences(organizationId, personId);
+  if (declared.declaredFirstTime && !(await personHasUsedPilotFirstTimeEntity(organizationId, personId)))
+    return { mode: "first_time_only", defaultEntityId: "" };
+
   // Ajuste 77:
   // ausência de histórico digital ou cadastro recente NÃO significa Primeira Vez.
   // Nesta fase, quando ainda não existe Entidade padrão, a Recepção é quem
@@ -765,6 +808,7 @@ export async function currentPilotReception(request: Request): Promise<PilotRece
       .eq("person_id", person.id)
       .eq("active", true)
       .order("updated_at", { ascending: false })
+      .order("id", { ascending: false })
       .limit(1)
       .maybeSingle(),
     supabaseAdmin
@@ -788,6 +832,7 @@ export async function currentPilotReception(request: Request): Promise<PilotRece
     personId: person.id as string,
     fullName: asText(person.full_name) || "Recepção",
     canManage,
+    excessRole: approvedPilotExcessRole(asRecord(membership.agenda_viva_profile), roles ?? []),
   };
 }
 
@@ -935,6 +980,32 @@ export async function loadPilotDates(organizationId: string, daysAhead: number):
   const regular = new Set((data ?? []).map((item) => `${item.weekday}:${item.month_occurrence}`));
   return calendarCandidates.filter((item) => regular.has(`${item.weekday}:${item.monthOccurrence}`) ||
     (additions ?? []).some((special) => item.date >= special.starts_on && item.date <= special.ends_on));
+}
+
+/** AG36A: datas novas fora da escala, sem reabrir férias ou exceções. */
+export async function loadPilotExtraordinaryDateOptions(organizationId: string, entityId: string, daysAhead: number) {
+  const today = todayInSaoPaulo();
+  const last = addDaysIso(today, daysAhead);
+  const [schedule, overrides, events] = await Promise.all([
+    supabaseAdmin.from("oh_tucxa_pilot_entity_schedule").select("weekday,month_occurrence")
+      .eq("organization_id", organizationId).eq("entity_id", entityId).eq("active", true),
+    supabaseAdmin.from("oh_tucxa_pilot_entity_overrides").select("starts_on,ends_on")
+      .eq("organization_id", organizationId).eq("entity_id", entityId).lte("starts_on", last).gte("ends_on", today),
+    loadTucxaCalendarEvents(organizationId, last),
+  ]);
+  if (schedule.error) throw schedule.error;
+  if (overrides.error) throw overrides.error;
+  const regular = new Set((schedule.data ?? []).map((row) => `${row.weekday}:${row.month_occurrence}`));
+  const result: PilotDateOption[] = [];
+  for (let offset = 0; offset <= daysAhead; offset++) {
+    const date = addDaysIso(today, offset);
+    const weekday = pilotWeekday(date);
+    const occurrence = monthOccurrence(date);
+    if (!weekday || occurrence > 4 || isCampinasHoliday(date) || !tucxaCalendarPermitsDate(date, events)) continue;
+    if (regular.has(`${weekday}:${occurrence}`) || (overrides.data ?? []).some((row) => date >= row.starts_on && date <= row.ends_on)) continue;
+    result.push({ date, weekday, monthOccurrence: occurrence, label: longDateLabel(date) });
+  }
+  return result;
 }
 
 export async function loadPilotDay(organizationId: string, date: string): Promise<PilotEntityAvailability[]> {
@@ -1179,6 +1250,7 @@ export async function loadPilotAppointments(organizationId: string, startDate: s
       order: Number(metadata.order ?? 0) || null,
       isFirstTimeAppointment: firstTime.isFirstTimeAppointment,
       firstTimeIndicatorActive: firstTime.indicatorActive,
+      excessAuthorizationLabel: tucxaExcessAuthorizationLabel(metadata),
       priorityFirstService: Number(item.priority_order ?? 0) > 0,
       servicePriority: Number(item.priority_order ?? 0) || null,
       firstTimeOriginalEntityId: firstTime.originalEntityId,
@@ -1188,11 +1260,30 @@ export async function loadPilotAppointments(organizationId: string, startDate: s
 }
 
 export function pilotReservationError(error: unknown) {
-  const message = error instanceof Error ? error.message : asText(asRecord(error).message);
+  const info = asRecord(error);
+  const message = error instanceof Error ? error.message : asText(info.message);
+  const dbCode = asText(info.code);
   if (message.includes("PILOT_DATE_NOT_ALLOWED")) return { status: 409, message: "O piloto está disponível somente nas segundas e terças previstas no calendário." };
   if (message.includes("PILOT_ENTITY_NOT_SCHEDULED")) return { status: 409, message: "Esta Entidade não está prevista para esta data." };
   if (message.includes("PILOT_ENTITY_SUSPENDED")) return { status: 409, message: "O atendimento desta Entidade está suspenso para a data escolhida." };
-  if (message.includes("PILOT_DUPLICATE_PERSON_DATE")) return { status: 409, message: "Esta pessoa já possui um agendamento ativo nesta data." };
+  if (message.includes("PILOT_MEDICAL_COMPANION_REQUIRED")) return { status: 409, message: "Para agendar Dr. Alexandre ou Dr. Augusto é obrigatório ter outro atendimento na mesma data." };
+  if (message.includes("PILOT_MEDICAL_WEEKDAY_INVALID")) return { status: 409, message: "Esta Entidade médica não atende no dia escolhido." };
+  if (message.includes("PILOT_MEDICAL_COMPANION_CANNOT_REMOVE")) return { status: 409, message: "Mantenha o atendimento principal enquanto houver agendamento médico na mesma data." };
+  if (message.includes("PILOT_DUPLICATE_SAME_ENTITY")) return { status: 409, message: "Esta pessoa ja possui uma reserva ativa com a mesma Entidade nesta data." };
+  if (message.includes("PILOT_FDC_NOT_ALLOWED")) return { status: 409, message: "Este Filho da Corrente nao possui a autorizacao individual para agendar segunda ou terca." };
+  if (message.includes("PILOT_ENTITY_PERSON_NOT_ALLOWED")) return { status: 409, message: "Este cadastro esta vinculado a Entidade/Cavalinho e nao pode ser agendado." };
+  if (message.includes("PILOT_MAX_TWO_PERSON_DATE")) return { status: 409, message: "O limite é de dois agendamentos ativos por pessoa e data, sempre com Entidades diferentes." };
+  if (message.includes("PILOT_DUPLICATE_PERSON_DATE")) return { status: 409, message: "Dois agendamentos no mesmo dia exigem Entidades diferentes e autorização em pelo menos uma delas." };
   if (message.includes("PILOT_NO_AVAILABILITY")) return { status: 409, message: "A última vaga desta Entidade para a data escolhida acabou de ser preenchida." };
+  // AG32: erros estruturais nao devem parecer uma simples regra de duplicidade.
+  if (["PGRST202", "42883", "42P01", "42703"].includes(dbCode)) {
+    return { status: 503, message: "O sistema de agendamentos precisa de atualização no banco. Informe o código da ocorrência à administração." };
+  }
+  if (dbCode === "23505") {
+    return { status: 409, message: "Houve conflito ao registrar o agendamento. Confira se a reserva já existe antes de tentar novamente." };
+  }
+  if (dbCode === "40001" || dbCode === "40P01") {
+    return { status: 409, message: "Houve concorrência entre agendamentos. Atualize as vagas e tente novamente." };
+  }
   return { status: 500, message: "Não foi possível concluir o agendamento agora." };
 }

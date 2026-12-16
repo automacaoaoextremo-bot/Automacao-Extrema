@@ -1,3 +1,4 @@
+import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
@@ -10,6 +11,8 @@ import {
   todayInSaoPaulo,
 } from "@/lib/organizacao-em-harmonia/tucxa-appointment-pilot";
 import { firstTwoPersonNames } from "@/lib/organizacao-em-harmonia/person-display";
+
+import { dualAttendanceLabels } from "@/lib/organizacao-em-harmonia/tucxa-dual-attendance";
 
 export const dynamic = "force-dynamic";
 
@@ -249,7 +252,7 @@ export async function GET(request: Request) {
       // não apenas para aquelas presentes nos agendamentos consultados.
       const { data: orderedEntities, error: orderError } = await supabaseAdmin
         .from("oh_spiritual_entities")
-        .select("id,pilot_display_order,pilot_display_order_monday,pilot_display_order_tuesday")
+        .select("id,name,line,pilot_display_order,pilot_display_order_monday,pilot_display_order_tuesday")
         .eq("organization_id", context.organizationId);
       if (orderError) throw orderError;
       const entityOrderIndex = new Map((orderedEntities ?? []).map((entity) => [text(entity.id), {
@@ -335,6 +338,7 @@ export async function GET(request: Request) {
         }
       }
 
+      const dualLabels = dualAttendanceLabels(source.map(item => ({ id: text(item.id), personId: text(item.person_id), entityId: text(item.entity_id), appointmentDate: text(item.appointment_date), status: text(item.status) })), (orderedEntities ?? []).map(e => ({ id: text(e.id), name: text(e.name), line: text(e.line) })));
       let rows = reportSource.map((item) => {
         const entityId = text(item.entity_id);
         const entity = names.get(entityId) || "Entidade";
@@ -349,6 +353,7 @@ export async function GET(request: Request) {
           const availability = cadernoAvailability.get(key);
           return {
             _appointmentId: text(item.id),
+            _dualAttendanceLabel: dualLabels.get(text(item.id)) || "",
             _entityId: entityId,
             _entityOrder: orderForDate(entityId, text(item.appointment_date)),
             _entityAvailable: availability?.isAvailable === false ? "0" : "1",
@@ -359,6 +364,7 @@ export async function GET(request: Request) {
             _previousEntityName: previousEntityName,
             _entityChangeReason: changeReason,
             _cancellationReason: cancellationReason,
+            _excessAuthorizationLabel: tucxaExcessAuthorizationLabel(item.metadata),
             _firstTimeIndicatorActive: (item.metadata as Record<string, unknown> | null)?.firstTimeIndicatorActive === true ? "1" : "0",
             _servicePriority: Number(item.priority_order ?? 0) || 0,
             Data: dateLabel(item.appointment_date),
@@ -377,6 +383,7 @@ export async function GET(request: Request) {
             Data: dateLabel(item.appointment_date),
             Entidade: entity,
             Consulente: firstTwoPersonNames(consulenteName),
+            "Autorização excedente": tucxaExcessAuthorizationLabel(item.metadata),
             "Contato responsável": text(item.notification_contact_name),
             "WhatsApp do contato responsável": phoneLabel(item.notification_contact_whatsapp || item.whatsapp),
             "Parentesco / vínculo": text(item.notification_contact_relationship),
@@ -386,6 +393,7 @@ export async function GET(request: Request) {
           Data: dateLabel(item.appointment_date),
           Horário: text(item.appointment_time),
           Consulente: firstTwoPersonNames(consulenteName),
+          "Autorização excedente": tucxaExcessAuthorizationLabel(item.metadata),
           Entidade: entity,
           WhatsApp: phoneLabel(item.whatsapp),
           Status: text(item.status),
@@ -432,6 +440,7 @@ export async function GET(request: Request) {
             const cadernoEntityName = `${entityName} ${Math.max(0, Number(entity.booked ?? 0) || 0)}/${Math.max(1, Number(entity.capacity ?? 0) || 1)}${entity.isAvailable === false ? " · INDISPONÍVEL" : ""}`;
             rows.push({
               _appointmentId: "",
+              _dualAttendanceLabel: "",
               _entityId: entity.id,
               _entityOrder: orderForDate(entity.id, date),
               _entityAvailable: entity.isAvailable === false ? "0" : "1",
@@ -442,6 +451,7 @@ export async function GET(request: Request) {
               _previousEntityName: "",
               _entityChangeReason: "",
               _cancellationReason: "",
+              _excessAuthorizationLabel: "",
               _firstTimeIndicatorActive: "0",
               _servicePriority: 0,
               Data: dateLabel(date),

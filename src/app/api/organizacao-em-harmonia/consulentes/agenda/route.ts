@@ -115,7 +115,52 @@ const weekDayMap: Record<string, number> = {
 };
 
 const calendarViews = new Set(["schedule", "day", "threeDays", "week", "month", "year"]);
-const calendarModes = new Set(["tucxa", "events", "sementinha", "mine", "interactive"]);
+const calendarModes = new Set(["tucxa", "others", "events", "sementinha", "mine", "interactive", "all"]);
+
+/** Mesmo catalogo padrao da administracao: nao publica campos privados do cadastro. */
+const defaultClassificationOptions = [
+  { value: "umbanda", label: "Umbanda" },
+  { value: "eventos", label: "Eventos" },
+  { value: "outros", label: "Outros" },
+  { value: "sementinha", label: "Sementinha" },
+  { value: "estudos", label: "Estudos" },
+  { value: "social", label: "Social / comunidade" },
+];
+
+function publicClassificationOptions(rawSettings: unknown, published: AgendaEvent[]) {
+  const catalogs = asRecord(asRecord(rawSettings).agendaCatalogs);
+  const configured = Array.isArray(catalogs.classifications) ? catalogs.classifications : [];
+  const map = new Map(defaultClassificationOptions.map((entry) => [entry.value, { ...entry, active: true, archived: false }]));
+  for (const source of configured) {
+    const item = asRecord(source);
+    const value = asText(item.value);
+    if (!value) continue;
+    map.set(value, {
+      value,
+      label: asText(item.label) || value,
+      active: item.active !== false,
+      archived: item.archived === true,
+    });
+  }
+  // Evita duplicar apelidos legados (Social / comunidade x social) e nao
+  // reativa classificacoes que a administracao deixou inativas.
+  const catalogKey = (value: string) => {
+    const key = normalize(value).replace(/[^a-z0-9]+/g, "");
+    return key.startsWith("social") || key === "comunidade" ? "social" : key;
+  };
+  const knownKeys = new Set(Array.from(map.values()).map((item) => catalogKey(item.value)));
+  for (const event of published) {
+    const value = event.classification.trim();
+    const key = catalogKey(value);
+    if (key && !knownKeys.has(key)) {
+      map.set(value, { value, label: value, active: true, archived: false });
+      knownKeys.add(key);
+    }
+  }
+  return Array.from(map.values())
+    .filter((item) => item.active && !item.archived)
+    .map(({ value, label }) => ({ value, label }));
+}
 
 function asText(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -885,11 +930,16 @@ export async function GET(request: Request) {
     const selectedAgendaSlugs = Array.isArray(profile.agendaSlugs) ? profile.agendaSlugs.map((item) => asText(item)).filter(Boolean) : [];
     const selectedFunctionSlugs = Array.isArray(profile.functionSlugs) ? profile.functionSlugs.map((item) => asText(item)).filter(Boolean) : [];
 
-    const [eventsResult, typesResult, locationsResult, peopleResult] = await Promise.all([
+    const [eventsResult, typesResult, locationsResult, peopleResult, moduleSettingsResult] = await Promise.all([
       loadAllAgendaEvents(organization.id),
       supabaseAdmin.from("agv_event_types").select("id, name, slug").eq("organization_id", organization.id),
       supabaseAdmin.from("oh_locations").select("id, name").eq("organization_id", organization.id),
       supabaseAdmin.from("oh_people").select("id, full_name").eq("organization_id", organization.id),
+      supabaseAdmin.from("oh_module_settings")
+        .select("settings")
+        .eq("organization_id", organization.id)
+        .eq("module_slug", "agenda-viva")
+        .maybeSingle(),
     ]);
 
     if (typesResult.error) throw typesResult.error;
@@ -962,6 +1012,7 @@ export async function GET(request: Request) {
       events,
       annualCalendarEvents,
       filters: {
+        classificationOptions: publicClassificationOptions(moduleSettingsResult.error ? null : moduleSettingsResult.data?.settings, annualCalendarEvents),
         eventTypes: Array.from(new Map(annualCalendarEvents.map((event) => [event.eventType, { value: event.eventType, label: event.eventTypeLabel }])).values()),
         classifications: Array.from(new Set(annualCalendarEvents.map((event) => event.classification).filter(Boolean))),
         audiences: Array.from(new Set(annualCalendarEvents.map((event) => event.audience).filter(Boolean))),

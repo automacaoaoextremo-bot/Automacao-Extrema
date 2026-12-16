@@ -7,6 +7,9 @@ export const dynamic = "force-dynamic";
 type AudienceFilter = "all" | "corrente" | "nao_corrente";
 
 type OrderItemRow = {
+  sector_key?: string | null;
+  sector_name?: string | null;
+  sector_unit?: string | null;
   kind: string;
   name: string;
   category_path?: string | null;
@@ -177,6 +180,10 @@ export async function GET(request: Request) {
       (item) => toNumber(item.quantity),
     );
 
+    const sectorLabel = (item:OrderItemRow) => item.kind === "menu" ? "Alimentos e bebidas" : item.sector_name ? `${item.sector_name} (${item.sector_unit || "unidade"})` : "Bazar — sem setor (legado)";
+    const bySector = groupSum(itemRows,sectorLabel,item=>toNumber(item.total_price),item=>toNumber(item.quantity));
+    const bySectorPaid = groupSum(activePaidOrders.flatMap(o=>o.items || []),sectorLabel,item=>toNumber(item.total_price),item=>toNumber(item.quantity));
+    const bySectorPrice = groupSum(itemRows,item=>`${sectorLabel(item)} · ${toNumber(item.unit_price).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})}`,item=>toNumber(item.total_price),item=>toNumber(item.quantity));
     const byCategorySummary = buildCategorySummary(byKind, confirmedExpenses);
 
     const byItem = groupSum(
@@ -240,6 +247,9 @@ export async function GET(request: Request) {
       metrics,
       byPayment,
       byKind,
+      bySector,
+      bySectorPaid,
+      bySectorPrice,
       byCategorySummary,
       byItem,
       byUnitPrice,
