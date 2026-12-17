@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { CaixaClaroHeader } from "@/components/caixa-claro/caixa-claro-header";
 import { CaixaClaroModal } from "@/components/caixa-claro/caixa-claro-modal";
 import { parseBtgStatement } from "@/lib/caixa-claro-btg-import";
+import { extractAccountHints, holderMatches } from "@/lib/caixa-claro-account-identity";
 import {
   CAIXA_CLARO_LOGIN,
   CaixaTransaction,
@@ -174,7 +175,7 @@ export function CaixaClaroDashboard() {
           .order("full_name"),
         supabaseBrowser
           .from("cc_accounts")
-          .select("id,family_id,owner_member_id,institution,nickname,kind,current_balance_cents,include_in_cash,active")
+          .select("id,family_id,owner_member_id,institution,nickname,kind,current_balance_cents,holder_name,account_suffix,card_suffix,include_in_cash,active")
           .eq("family_id", current.family_id)
           .eq("active", true)
           .order("nickname"),
@@ -336,11 +337,7 @@ export function CaixaClaroDashboard() {
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-slate-100">
       <CaixaClaroHeader
-        familyName={family.name}
         memberName={member.display_name || member.full_name}
-        onHome={() => setActiveModal(null)}
-        onHelp={() => setActiveModal("help")}
-        onAccess={() => setActiveModal("access")}
         onSignOut={() => void signOut()}
       />
 
@@ -552,6 +549,66 @@ function MovementsModal({
   const [ownerMemberId, setOwnerMemberId] = useState(member.id);
   const [includeInCash, setIncludeInCash] = useState(true);
   const [openingBalance, setOpeningBalance] = useState("");
+  const [holderName, setHolderName] = useState("");
+  const [accountSuffix, setAccountSuffix] = useState("");
+  const [cardSuffix, setCardSuffix] = useState("");
+  const [accountEvidence, setAccountEvidence] = useState<File | null>(null);
+  const [evidenceMessage, setEvidenceMessage] = useState("");
+  const [reviewedEvidence, setReviewedEvidence] = useState(false);
+  const [existingHolder, setExistingHolder] = useState("");
+
+  async function readAccountEvidence(nextFile: File | null) {
+    setAccountEvidence(nextFile);
+    setReviewedEvidence(false);
+    setEvidenceMessage("");
+    if (!nextFile) return;
+    if (nextFile.size > 6 * 1024 * 1024) {
+      setAccountEvidence(null);
+      setEvidenceMessage("Arquivo acima de 6 MB. Utilize um documento menor e remova dados desnecessários.");
+      return;
+    }
+    const ext = nextFile.name.split(".").pop()?.toLowerCase();
+    try {
+      if (ext === "txt" || ext === "csv") {
+        const hints = extractAccountHints(await nextFile.text());
+        if (hints.institution) setInstitution(hints.institution);
+        if (hints.holderName) setHolderName(hints.holderName);
+        if (hints.accountSuffix) setAccountSuffix(hints.accountSuffix);
+        if (hints.cardSuffix) setCardSuffix(hints.cardSuffix);
+        setEvidenceMessage("Sugestões extraídas do texto. Confira banco, titular e finais antes de cadastrar; o documento não será armazenado.");
+      } else if (ext === "xlsx") {
+        try {
+          const parsed = await parseBtgStatement(nextFile);
+          setInstitution("BTG");
+          if (parsed.holderName) setHolderName(parsed.holderName);
+          setEvidenceMessage("Planilha reconhecida como extrato BTG. Confirme o titular e preencha o final da conta, se souber. Nenhum lançamento foi importado.");
+        } catch {
+          setEvidenceMessage("XLSX de estrutura diferente do BTG: preencha e confirme manualmente os dados abaixo. Nenhum lançamento foi importado.");
+        }
+      } else if (ext === "pdf" || ["jpg", "jpeg", "png", "webp"].includes(ext ?? "")) {
+        setEvidenceMessage("PDF/foto serão usados somente como referência visual: esta versão NÃO possui OCR nem leitura automática. Consulte o arquivo em seu dispositivo e preencha os dados manualmente.");
+      } else {
+        setAccountEvidence(null);
+        setEvidenceMessage("Tipo não suportado. Utilize TXT, CSV, XLSX, PDF ou foto JPG/PNG/WebP.");
+      }
+    } catch {
+      setEvidenceMessage("Não foi possível ler o arquivo. Preencha os campos manualmente; nenhum dado foi gravado.");
+    }
+  }
+
+  async function saveExistingHolder() {
+    const account = accounts.find(item => item.id === selectedAccountId);
+    if (!account || !existingHolder.trim()) return;
+    const { error: saveError } = await supabaseBrowser.from("cc_accounts")
+      .update({ holder_name: existingHolder.trim() }).eq("id", account.id).eq("family_id", family.id);
+    if (saveError) {
+      setError(saveError.message);
+      return;
+    }
+    setExistingHolder("");
+    setMessage("Titular cadastrado. Agora selecione o XLSX BTG e confira o titular antes de importar.");
+    await onChanged();
+  }
 
   const selectedAccountId = accounts.some((account) => account.id === accountId)
     ? accountId
@@ -570,10 +627,27 @@ function MovementsModal({
     try {
       const parsed = await parseBtgStatement(file);
       if (!parsed.transactions.length && !parsed.balances.length) throw new Error("O arquivo não contém movimentos nem saldos válidos.");
-      if (!parsed.holderName) throw new Error("Não foi possível confirmar o titular do extrato BTG. Revise o arquivo antes de importar.");
-      if (!window.confirm(`O extrato informa o titular "${parsed.holderName}". Confirma que pertence à conta cadastrada "${target.nickname}" (${target.institution})?`)) {
+      if (!parsed.holderName) throw new Error("O XLSX não informa um titular identificável. Importação bloqueada.");
+      if (!holderMatches(target.holder_name, parsed.holderName)) {
+        throw new Error("O titular do arquivo não confere exatamente com o titular cadastrado nesta conta. Confira o cadastro antes de importar. Não altere o titular apenas para passar nesta validação.");
+      }
+      // O formato BTG atual oferece nome do titular, mas não um identificador completo da conta.
+      // Sem correspondência documental do número da conta, ainda é necessária confirmação humana.
+      if (!window.confirm(`Instituição: ${target.institution}\nConta selecionada: ${target.nickname}\nTitular cadastrado e conferido: ${target.holder_name}\nTitular do XLSX: ${parsed.holderName}\n\nO extrato não fornece número completo de conta verificável por este parser. Você conferiu que é a MESMA conta e autoriza a importação?`)) {
         setMessage("Importação cancelada para conferência do titular e do banco.");
         return;
+      }
+      // BLOQUEIO CONSERVADOR: a V1 gera hash dependente da posição da linha.
+      // Extratos sobrepostos não são seguros para importação automática nesta etapa.
+      if (parsed.transactions.length) {
+        const sorted = [...parsed.transactions].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+        const { data: overlap, error: overlapError } = await supabaseBrowser.from("cc_transactions")
+          .select("id").eq("family_id", family.id).eq("account_id", selectedAccountId)
+          .gte("occurred_at", sorted[0].occurredAt)
+          .lte("occurred_at", sorted[sorted.length - 1].occurredAt)
+          .limit(1);
+        if (overlapError) throw overlapError;
+        if (overlap?.length) throw new Error("Há movimentações existentes no período deste extrato. Para evitar duplicidades em períodos sobrepostos, a importação foi bloqueada. Confira os lançamentos antes de prosseguir.");
       }
       const { data: batch, error: batchError } = await supabaseBrowser
         .from("cc_import_batches")
@@ -645,7 +719,7 @@ function MovementsModal({
         }
       }
 
-      setMessage(`Extrato importado: ${parsed.transactions.length} movimentos e ${parsed.balances.length} saldos diários. Linhas repetidas são ignoradas pelo hash do lançamento.`);
+      setMessage(`Extrato BTG importado após conferência de titular: ${parsed.transactions.length} movimentos e ${parsed.balances.length} saldos diários. Extratos sobrepostos são bloqueados para revisão.`);
       setFile(null);
       await onChanged();
     } catch (importError) {
@@ -658,13 +732,28 @@ function MovementsModal({
   async function addAccount(event: FormEvent) {
     event.preventDefault();
     setError("");
+    if (!holderName.trim()) {
+      setError("Informe e confira o nome do titular antes de cadastrar a conta ou cartão.");
+      return;
+    }
+    if ((accountSuffix && !/^\d{4}$/.test(accountSuffix)) || (cardSuffix && !/^\d{4}$/.test(cardSuffix))) {
+      setError("Informe apenas os quatro últimos dígitos da conta ou do cartão, quando houver.");
+      return;
+    }
+    if (accountEvidence && !reviewedEvidence) {
+      setError("Confira os dados e marque a confirmação antes de cadastrar.");
+      return;
+    }
     const { error: insertError } = await supabaseBrowser.from("cc_accounts").insert({
       family_id: family.id,
       owner_member_id: ownerMemberId || null,
       institution: institution.trim(),
       nickname: nickname.trim(),
+      holder_name: holderName.trim(),
+      account_suffix: accountKind === "credit_card" ? null : (accountSuffix || null),
+      card_suffix: accountKind === "credit_card" ? (cardSuffix || null) : null,
       kind: accountKind,
-      current_balance_cents: toCents(openingBalance),
+      current_balance_cents: accountKind === "credit_card" ? 0 : toCents(openingBalance),
       include_in_cash: includeInCash && accountKind !== "credit_card",
     });
     if (insertError) {
@@ -674,7 +763,13 @@ function MovementsModal({
     setInstitution("");
     setNickname("");
     setOpeningBalance("");
-    setMessage("Conta adicionada. Ela já pode receber extratos e participar do saldo familiar.");
+    setHolderName("");
+    setAccountSuffix("");
+    setCardSuffix("");
+    setAccountEvidence(null);
+    setReviewedEvidence(false);
+    setEvidenceMessage("");
+    setMessage("Conta/cartão cadastrado após sua conferência. A importação financeira depende de validação do formato e do titular.");
     await onChanged();
   }
 
@@ -692,7 +787,7 @@ function MovementsModal({
       <div className="space-y-6">
         <section className="rounded-2xl bg-cyan-50 p-4">
           <h3 className="font-black text-[#00334E]">Importar extrato BTG em XLSX</h3>
-          <p className="mt-1 text-sm leading-6 text-slate-700">O importador localiza as colunas “Data e hora”, “Categoria”, “Transação”, “Descrição” e “Valor”. Linhas “Saldo Diário” viram snapshots de saldo e não despesas/receitas.</p>
+          <p className="mt-1 text-sm leading-6 text-slate-700">Selecione primeiro uma conta BTG cadastrada. O XLSX precisa identificar o mesmo titular informado na conta. Não há suporte a importação automática de movimentações de cartões, PDF, fotos ou outros bancos nesta etapa.</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <select className={inputClass()} value={selectedAccountId} onChange={(event) => setAccountId(event.target.value)}>
               <option value="">Escolha a conta</option>
@@ -700,17 +795,36 @@ function MovementsModal({
             </select>
             <input className={inputClass()} type="file" accept=".xlsx" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
           </div>
+          {accounts.find(item => item.id === selectedAccountId) && (
+            <p className="mt-2 text-xs text-slate-700">Titular cadastrado: <strong>{accounts.find(item => item.id === selectedAccountId)?.holder_name || "Não informado — importação bloqueada"}</strong></p>
+          )}
+          {accounts.find(item => item.id === selectedAccountId && !item.holder_name) && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <input className={inputClass()} value={existingHolder} onChange={event => setExistingHolder(event.target.value)} placeholder="Titular da conta existente (conferir no banco)" />
+              <button type="button" className={buttonClass(true)} onClick={() => void saveExistingHolder()} disabled={!existingHolder.trim()}>Salvar titular conferido</button>
+            </div>
+          )}
           <button type="button" disabled={!file || !selectedAccountId || importing} onClick={() => void importBtg()} className={`${buttonClass()} mt-3 disabled:cursor-not-allowed disabled:opacity-50`}>
             {importing ? "Importando…" : "Importar extrato"}
           </button>
         </section>
 
         <section>
-          <h3 className="font-black text-[#00334E]">Adicionar outra conta</h3>
-          <p className="mt-1 text-sm text-slate-600">Cadastre também o banco onde o salário é depositado. Isso permite conciliação direta quando um extrato desse banco estiver disponível.</p>
+          <h3 className="font-black text-[#00334E]">Cadastrar conta ou cartão com documento de referência</h3>
+          <p className="mt-1 text-sm text-slate-600">Envie um TXT/CSV para sugerir banco, titular e finais; XLSX do BTG sugere o titular. PDF e foto exigem digitação e confirmação manual nesta versão. O arquivo selecionado é lido localmente e não é armazenado por este cadastro.</p>
+          <div className="mt-3 space-y-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3">
+            <label className="block text-sm font-bold text-slate-700">Documento opcional (máx. 6 MB)
+              <input className={`${inputClass()} mt-1`} type="file" accept=".txt,.csv,.xlsx,.pdf,.png,.jpg,.jpeg,.webp" onChange={event => void readAccountEvidence(event.target.files?.[0] ?? null)} />
+            </label>
+            {evidenceMessage && <p role="status" className="text-xs text-slate-700">{evidenceMessage}</p>}
+            {accountEvidence && <label className="flex items-start gap-2 text-xs font-bold text-slate-700"><input type="checkbox" className="mt-1" checked={reviewedEvidence} onChange={event => setReviewedEvidence(event.target.checked)} />Revisei os dados com o documento e confirmo que correspondem à conta ou cartão que desejo cadastrar.</label>}
+          </div>
           <form onSubmit={addAccount} className="mt-3 grid gap-3 sm:grid-cols-2">
             <input required className={inputClass()} value={institution} onChange={(event) => setInstitution(event.target.value)} placeholder="Banco / instituição" />
-            <input required className={inputClass()} value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="Apelido da conta" />
+            <input required className={inputClass()} value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="Apelido da conta/cartão" />
+            <label className="text-sm font-bold text-slate-700 sm:col-span-2">Nome do titular confirmado
+              <input required className={`${inputClass()} mt-1`} value={holderName} onChange={event => setHolderName(event.target.value)} maxLength={160} placeholder="Mesmo nome que aparece no extrato" />
+            </label>
             <select className={inputClass()} value={ownerMemberId} onChange={(event) => setOwnerMemberId(event.target.value)}>
               <option value="">Conta familiar compartilhada</option>
               {members.map((item) => <option key={item.id} value={item.id}>{item.full_name}</option>)}
@@ -723,12 +837,17 @@ function MovementsModal({
               <option value="wallet">Carteira</option>
               <option value="other">Outra</option>
             </select>
-            <input className={inputClass()} value={openingBalance} onChange={(event) => setOpeningBalance(event.target.value)} placeholder="Saldo inicial (opcional)" inputMode="decimal" />
+            {accountKind === "credit_card" ? (
+              <input className={inputClass()} value={cardSuffix} onChange={event => setCardSuffix(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="Últimos 4 dígitos do cartão (opcional)" maxLength={4} inputMode="numeric" />
+            ) : (
+              <input className={inputClass()} value={accountSuffix} onChange={event => setAccountSuffix(event.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="Últimos 4 dígitos da conta (opcional)" maxLength={4} inputMode="numeric" />
+            )}
+            <input className={inputClass()} value={openingBalance} onChange={(event) => setOpeningBalance(event.target.value)} placeholder="Saldo inicial (opcional; para cartão deixe vazio)" inputMode="decimal" disabled={accountKind === "credit_card"} />
             <label className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700">
               <input type="checkbox" checked={includeInCash && accountKind !== "credit_card"} disabled={accountKind === "credit_card"} onChange={(event) => setIncludeInCash(event.target.checked)} />
               Incluir no saldo em caixa
             </label>
-            <button className={`${buttonClass()} sm:col-span-2`} type="submit">Adicionar conta</button>
+            <button className={`${buttonClass()} sm:col-span-2`} type="submit">Salvar conta/cartão conferido</button>
           </form>
         </section>
 
