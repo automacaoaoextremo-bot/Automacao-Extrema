@@ -9,7 +9,7 @@ const source = readFileSync(
 );
 
 test('a vitrine Caixa Claro possui os três tópicos da referência RMC', () => {
-  for (const title of ['Por que usar', 'Como funciona', 'Serviços atendidos']) {
+  for (const title of ['Por que usar', 'Como funciona', 'Suas finanças em um só lugar']) {
     assert.ok(source.includes(`title: "${title}"`), `Faltou: ${title}`);
   }
   assert.equal((source.match(/title: "/g) ?? []).length, 3);

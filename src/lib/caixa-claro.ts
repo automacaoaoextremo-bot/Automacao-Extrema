@@ -35,6 +35,9 @@ export type FamilyAccount = {
   nickname: string;
   kind: "checking" | "savings" | "credit_card" | "investment" | "wallet" | "other";
   current_balance_cents: number;
+  holder_name: string | null;
+  account_suffix: string | null;
+  card_suffix: string | null;
   include_in_cash: boolean;
   active: boolean;
 };
