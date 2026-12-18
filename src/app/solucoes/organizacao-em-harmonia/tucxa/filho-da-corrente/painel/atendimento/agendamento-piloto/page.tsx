@@ -504,7 +504,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [modal, setModal] = useState<ModalKind>(null);
-  const [gestaoView, setGestaoView] = useState<"inicio" | "envios" | "relatorios">("inicio");
+  const [gestaoView, setGestaoView] = useState<"inicio" | "envios" | "relatorios" | "historico" | "agendamentos">("inicio");
   const [gestaoResetKey, setGestaoResetKey] = useState(0);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -2716,7 +2716,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           )}
 
           {modal === "gestao" && (
-            <TucxaGestaoContent key={gestaoResetKey} embedded onViewChange={setGestaoView} />
+            <TucxaGestaoContent key={gestaoResetKey} embedded onViewChange={setGestaoView} onAppointmentsChanged={() => { void load(payload?.selectedDate); }} />
           )}
 
           {modal === "painel" && (

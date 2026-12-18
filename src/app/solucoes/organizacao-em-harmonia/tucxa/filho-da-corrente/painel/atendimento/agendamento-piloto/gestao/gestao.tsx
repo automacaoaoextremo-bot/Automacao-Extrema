@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FilhoCorrentePanelHeader, filhoAgendamentoSignOutAction, filhoSupportAction } from "@/components/organizacao-em-harmonia/filho-corrente-panel-header";
+import { TucxaAg38History } from "@/components/organizacao-em-harmonia/tucxa-ag38-history";
 import { TucxaPilotReports } from "@/components/organizacao-em-harmonia/tucxa-pilot-reports";
 import { supabaseBrowser } from "@/lib/supabase-browser";
 
 const API = "/api/organizacao-em-harmonia/filhos-corrente/agendamento-piloto";
 
-type View = "inicio" | "envios" | "relatorios";
+type View = "inicio" | "envios" | "relatorios" | "historico" | "agendamentos";
 type DispatchType = "reminder" | "confirmation" | "pizza" | "christmas_basket";
 const DISPATCH_LABELS: Record<DispatchType, string> = {
   reminder: "Lembretes",
@@ -83,8 +84,22 @@ async function token() {
   return data.session?.access_token || "";
 }
 
-export function TucxaGestaoContent({ embedded = false, onViewChange }: { embedded?: boolean; onViewChange?: (view: View) => void }) {
+export function TucxaGestaoContent({ embedded = false, onViewChange, onAppointmentsChanged }: { embedded?: boolean; onViewChange?: (view: View) => void; onAppointmentsChanged?: () => void }) {
   const [view, setView] = useState<View>("inicio");
+  const [canReception, setCanReception] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const accessToken = await token();
+        if (!accessToken) return;
+        const response = await fetch(API + "/historico?access=1", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
+        const data = await response.json();
+        if (active && response.ok) setCanReception(data.canReception === true);
+      } catch { /* fail closed */ }
+    })();
+    return () => { active = false; };
+  }, []);
   const [date, setDate] = useState(() => isoDateOffset(1));
   const [appointments, setAppointments] = useState<DispatchAppointment[]>([]);
   const [availableDates, setAvailableDates] = useState<string[]>([]);
@@ -277,6 +292,10 @@ export function TucxaGestaoContent({ embedded = false, onViewChange }: { embedde
               <span className="block text-lg font-black text-[#123D2C]">Relatórios</span>
               <span className="mt-1 block text-sm text-slate-600">Acompanhar atendimentos, Consulentes, Entidades e Cavalinhos.</span>
             </button>
+            {canReception && <button type="button" onClick={() => navigate("agendamentos")} className="rounded-2xl bg-white p-4 text-left ring-1 ring-[#123D2C]/10 hover:bg-[#E9F2E7]">
+              <span className="block text-lg font-black text-[#123D2C]">Agendamentos</span>
+              <span className="mt-1 block text-sm text-slate-600">Consultar, alterar e registrar comparecimentos dos Consulentes.</span>
+            </button>}
           </div>
         )}
 
@@ -324,8 +343,10 @@ export function TucxaGestaoContent({ embedded = false, onViewChange }: { embedde
             </div>
           </div>
         )}
+        {view === "historico" && <div className="grid gap-2"><button type="button" className="rounded-xl border p-2 font-bold" onClick={() => navigate("relatorios")}>← Voltar aos Relatórios</button><TucxaAg38History /></div>}
+        {view === "agendamentos" && canReception && <TucxaAg38History manage onChanged={onAppointmentsChanged} />}
         {view === "relatorios" ? (
-          <div className="min-w-0"><TucxaPilotReports /></div>
+          <div className="grid min-w-0 gap-3"><button type="button" onClick={() => navigate("historico")} className="rounded-xl bg-[#123D2C] p-3 font-bold text-white">Histórico de Agendamentos</button><TucxaPilotReports /></div>
         ) : view === "envios" && dispatchStep === "recipients" ? (
           <div className="grid min-w-0 gap-3">
             <section className="min-w-0 rounded-2xl bg-white p-3 ring-1 ring-[#123D2C]/10 sm:p-4">
