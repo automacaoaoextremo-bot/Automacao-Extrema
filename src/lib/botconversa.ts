@@ -1338,10 +1338,10 @@ function tucxaAppointmentFields(input: TucxaAppointmentBotConversaInput): BotCon
       label: "tucxa_entidade",
       value: input.entityName,
     },
-    ...(input.appointmentOrder ? [{
+    ...((input.appointmentOrder || ["confirmation", "reminder", "confirmed_reminder", "reception_booking", "reschedule"].includes(input.kind)) ? [{
       fieldId: firstEnv("BOTCONVERSA_TUCXA_FIELD_ORDER_ID", "BOTCONVERSA_TUCXA_FIELD_ORDER"),
       label: "tucxa_ordem",
-      value: String(input.appointmentOrder),
+      value: String(input.appointmentOrder ?? 0),
     }] : []),
     ...(input.individualNotice ? [{
       fieldId: firstEnv("BOTCONVERSA_TUCXA_FIELD_INDIVIDUAL_NOTICE_ID", "BOTCONVERSA_TUCXA_FIELD_INDIVIDUAL_NOTICE"),
@@ -1748,6 +1748,7 @@ export async function sendTucxaEntityChangeWhatsapp(
     ["BOTCONVERSA_TUCXA_FIELD_NAME_ID", firstEnv("BOTCONVERSA_TUCXA_FIELD_NAME_ID", "BOTCONVERSA_TUCXA_FIELD_NAME")],
     ["BOTCONVERSA_TUCXA_FIELD_DATE_ID", firstEnv("BOTCONVERSA_TUCXA_FIELD_DATE_ID", "BOTCONVERSA_TUCXA_FIELD_DATE")],
     ["BOTCONVERSA_TUCXA_FIELD_ENTITY_ID", firstEnv("BOTCONVERSA_TUCXA_FIELD_ENTITY_ID", "BOTCONVERSA_TUCXA_FIELD_ENTITY")],
+    ...(input.appointmentOrder ? [["BOTCONVERSA_TUCXA_FIELD_ORDER_ID", firstEnv("BOTCONVERSA_TUCXA_FIELD_ORDER_ID", "BOTCONVERSA_TUCXA_FIELD_ORDER")]] : []),
     ["BOTCONVERSA_TUCXA_FIELD_PREVIOUS_ENTITY_ID", previousEntityFieldId],
     ["BOTCONVERSA_TUCXA_FIELD_CHANGE_REASON_ID", reasonFieldId],
     ["BOTCONVERSA_TUCXA_ENTITY_CHANGE_FLOW_ID", flowId],
@@ -1776,7 +1777,7 @@ export async function sendTucxaEntityChangeWhatsapp(
       { fieldId: firstEnv("BOTCONVERSA_TUCXA_FIELD_ENTITY_ID", "BOTCONVERSA_TUCXA_FIELD_ENTITY"), label: "tucxa_entidade", value: input.newEntityName },
       { fieldId: previousEntityFieldId, label: "tucxa_entidade_anterior", value: input.previousEntityName },
       { fieldId: reasonFieldId, label: "tucxa_motivo_alteracao", value: input.reason },
-      ...(input.appointmentOrder ? [{ fieldId: firstEnv("BOTCONVERSA_TUCXA_FIELD_ORDER_ID", "BOTCONVERSA_TUCXA_FIELD_ORDER"), label: "tucxa_ordem", value: String(input.appointmentOrder) }] : []),
+      ...(isConfigured(firstEnv("BOTCONVERSA_TUCXA_FIELD_ORDER_ID", "BOTCONVERSA_TUCXA_FIELD_ORDER")) ? [{ fieldId: firstEnv("BOTCONVERSA_TUCXA_FIELD_ORDER_ID", "BOTCONVERSA_TUCXA_FIELD_ORDER"), label: "tucxa_ordem", value: String(input.appointmentOrder ?? 0) }] : []),
     ];
 
     const steps = [...subscriber.steps];

@@ -1,5 +1,7 @@
 "use client";
 
+import { serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
+
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FilhoCorrentePanelHeader,
@@ -313,7 +315,7 @@ function todaySaoPaulo() {
 
 function statusLabel(item: Appointment) {
   if (item.status === "cancelado") return "Cancelado";
-  if (item.arrivalStatus === "arrived") return item.arrivalOrder ? `Chegou · ordem ${item.arrivalOrder}` : "Chegou";
+  if (item.arrivalStatus === "arrived") return item.arrivalOrder ? `Chegou · chegada ${item.arrivalOrder}` : "Chegou";
   if (item.arrivalStatus === "absent") return "Não Chegou";
   if (item.confirmationStatus === "confirmed") return "Confirmado";
   if (item.confirmationStatus === "expired") return "Prazo encerrado";
@@ -998,11 +1000,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
     }
     return [{ label: "Consulentes", appointments: [...visibleConsultAppointments] }];
   }, [compareEntityLabels, effectiveConsultView, payload, visibleConsultAppointments]);
+  const serviceBookingMode = payload?.settings.serviceOrderMode === "booking";
   const forwardingAppointments = useMemo(
     () => (payload?.appointments ?? []).filter(
-      (item) => item.status !== "cancelado" && item.arrivalStatus === "arrived" && ((item.arrivalOrder ?? 0) > 0 || (item.servicePriority ?? 0) > 0) && (forwardingStage === "completed" ? Boolean(item.forwardedAt) : !item.forwardedAt),
+      (item) => item.status !== "cancelado" && item.arrivalStatus === "arrived" && (serviceOrder(serviceBookingMode ? "booking" : "arrival", item) !== null || (item.servicePriority ?? 0) > 0) && (forwardingStage === "completed" ? Boolean(item.forwardedAt) : !item.forwardedAt),
     ),
-    [payload?.appointments, forwardingStage],
+    [payload?.appointments, forwardingStage, serviceBookingMode],
   );
   const forwardingLetters = useMemo(() => {
     const letters = new Set<string>();
@@ -1028,7 +1031,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       if (forwardingView === "consulente") {
         const priorityOrder = (a.servicePriority ?? Number.MAX_SAFE_INTEGER) - (b.servicePriority ?? Number.MAX_SAFE_INTEGER);
         if (priorityOrder !== 0) return priorityOrder;
-        const arrivalOrder = (a.arrivalOrder ?? Number.MAX_SAFE_INTEGER) - (b.arrivalOrder ?? Number.MAX_SAFE_INTEGER);
+        const arrivalOrder = (serviceOrder(serviceBookingMode ? "booking" : "arrival", a) ?? Number.MAX_SAFE_INTEGER) - (serviceOrder(serviceBookingMode ? "booking" : "arrival", b) ?? Number.MAX_SAFE_INTEGER);
         if (arrivalOrder !== 0) return arrivalOrder;
         return a.consulenteName.localeCompare(b.consulenteName, "pt-BR", { sensitivity: "base" });
       }
@@ -1036,11 +1039,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
       if (entityOrder !== 0) return entityOrder;
       const priorityOrder = (a.servicePriority ?? Number.MAX_SAFE_INTEGER) - (b.servicePriority ?? Number.MAX_SAFE_INTEGER);
         if (priorityOrder !== 0) return priorityOrder;
-        const arrivalOrder = (a.arrivalOrder ?? Number.MAX_SAFE_INTEGER) - (b.arrivalOrder ?? Number.MAX_SAFE_INTEGER);
+        const arrivalOrder = (serviceOrder(serviceBookingMode ? "booking" : "arrival", a) ?? Number.MAX_SAFE_INTEGER) - (serviceOrder(serviceBookingMode ? "booking" : "arrival", b) ?? Number.MAX_SAFE_INTEGER);
       if (arrivalOrder !== 0) return arrivalOrder;
       return a.consulenteName.localeCompare(b.consulenteName, "pt-BR", { sensitivity: "base" });
     }),
-    [filteredForwardingAppointments, forwardingView],
+    [filteredForwardingAppointments, forwardingView, serviceBookingMode],
   );
   const forwardingPageSize = 2;
   const forwardingPaginationEnabled = !forwardingWide && payload?.settings.forwardingPaginationEnabled !== false;
@@ -1948,6 +1951,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   async function saveCadernoArrival(appointmentId: string) {
+    if (serviceBookingMode) return;
     if (triageFinalized) {
       setErrorNotice({ title: "Triagem finalizada", message: "A ordem não pode ser alterada após a finalização da Triagem." });
       return;
@@ -3072,24 +3076,24 @@ export default function AgendamentoPilotoRecepcaoPage() {
                               )}
                               {appointment.status !== "cancelado" && (
                                 <div className="mt-1 grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2" aria-label={`Definir ordem de chegada de ${appointment.consulenteName}`}>
-                                  <span className="text-[11px] font-black text-[#123D2C]">Ordem de chegada</span>
+                                  <span className="text-[11px] font-black text-[#123D2C]">{serviceBookingMode ? "Ordem de agendamento" : "Ordem de chegada"}</span>
                                   <input
                                     type="text"
                                     inputMode="numeric"
                                     pattern="[0-9]*"
-                                    aria-label={`Ordem de chegada de ${firstTwoPersonNames(appointment.consulenteName)}`}
-                                    disabled={saving || triageFinalized || (appointment.servicePriority ?? 0) > 0}
-                                    value={cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : "")}
+                                    aria-label={`Ordem de ${serviceBookingMode ? "agendamento" : "chegada"} de ${firstTwoPersonNames(appointment.consulenteName)}`}
+                                    disabled={serviceBookingMode || saving || triageFinalized || (appointment.servicePriority ?? 0) > 0}
+                                    value={serviceBookingMode ? String(appointment.order ?? "") : (cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : ""))}
                                     onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))}
                                     placeholder="Ordem"
                                     className="min-w-0 rounded-lg border border-[#123D2C]/20 p-2 text-center text-xs font-black disabled:bg-slate-100 disabled:opacity-50"
                                   />
                                   <button
                                     type="button"
-                                    disabled={saving || triageFinalized || (appointment.servicePriority ?? 0) > 0}
+                                    disabled={serviceBookingMode || saving || triageFinalized || (appointment.servicePriority ?? 0) > 0}
                                     onClick={() => void saveCadernoArrival(appointment.id)}
                                     className="rounded-lg bg-[#123D2C] px-3 py-2 text-[11px] font-black text-white disabled:opacity-50"
-                                  >Salvar</button>
+                                  >{serviceBookingMode ? "Automática" : "Salvar"}</button>
                                 </div>
                               )}
                               {appointment.status === "cancelado" && <p className="text-[10px] font-semibold text-red-700">Vaga liberada</p>}
@@ -3144,8 +3148,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
                               {appointment.status === "cancelado" && <p className="mt-1 text-[10px] font-semibold text-red-700">Vaga liberada{appointment.cancellationReason ? ` · ${cancellationDisplayReason(appointment.cancellationReason)}` : ""}</p>}
                               {appointment.previousEntityName && <p className="mt-1 text-[10px] font-semibold text-blue-800">Realocado de: {appointment.previousEntityName}{appointment.entityChangeReason ? ` · ${appointment.entityChangeReason}` : ""}</p>}
                             </div>
-                            <input disabled={triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} aria-label={`Ordem de chegada de ${firstTwoPersonNames(appointment.consulenteName)}`} inputMode="numeric" value={cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : "")} onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))} className="w-full rounded-lg border border-[#123D2C]/20 p-2 text-center text-sm font-black disabled:bg-slate-100 disabled:opacity-50" placeholder="Ordem ou vazio" />
-                            <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} onClick={() => void saveCadernoArrival(appointment.id)} className="rounded-lg bg-[#123D2C] px-2 py-2 text-[10px] font-black text-white disabled:opacity-50">Salvar</button>
+                            <input disabled={serviceBookingMode || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} aria-label={`Ordem de ${serviceBookingMode ? "agendamento" : "chegada"} de ${firstTwoPersonNames(appointment.consulenteName)}`} inputMode="numeric" value={serviceBookingMode ? String(appointment.status === "cancelado" ? "" : appointment.order ?? "") : (cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : ""))} onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))} className="w-full rounded-lg border border-[#123D2C]/20 p-2 text-center text-sm font-black disabled:bg-slate-100 disabled:opacity-50" placeholder="Ordem ou vazio" />
+                            {serviceBookingMode ? <div className="grid gap-1">
+                              <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || appointment.arrivalStatus === "arrived"} onClick={() => void markArrival(appointment.id, "arrived")} className="rounded-md bg-emerald-700 px-1 py-1 text-[10px] font-bold text-white disabled:opacity-50">Chegou</button>
+                              <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || appointment.arrivalStatus === "absent"} onClick={() => void markArrival(appointment.id, "absent")} className="rounded-md bg-orange-50 px-1 py-1 text-[10px] font-bold text-orange-900 disabled:opacity-50">Não chegou</button>
+                              </div> : <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} onClick={() => void saveCadernoArrival(appointment.id)} className="rounded-lg bg-[#123D2C] px-2 py-2 text-[10px] font-black text-white disabled:opacity-50">Salvar</button>}
                           </div>
                         ))}
                       </div>
@@ -3410,7 +3417,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                               <div className="min-w-0 flex-1">
                                 <h4 className="text-sm font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}</h4>
                                 <p className="text-[11px] font-semibold text-slate-600">
-                                  {(appointment.servicePriority ?? 0) > 0 ? `Prioridade ${appointment.servicePriority}` : `Chegada ${appointment.arrivalOrder ?? "-"}`}
+                                  {(appointment.servicePriority ?? 0) > 0 ? `Prioridade ${appointment.servicePriority}` : `${serviceBookingMode ? "Agendamento" : "Chegada"} ${serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) ?? "-"}`}
                                 </p>
                                 <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                               </div>
@@ -3441,7 +3448,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     <article key={`enc-${appointment.id}`} className="flex flex-wrap items-center gap-2 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
                       <div className="min-w-0 flex-1">
                         <h4 className="font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}</h4>
-                        <p className="mt-1 text-sm font-semibold text-slate-600">{appointment.servicePriority ? `Prioridade ${appointment.servicePriority}` : `Chegada ${appointment.arrivalOrder ?? "-"}`}</p>
+                        <p className="mt-1 text-sm font-semibold text-slate-600">{appointment.servicePriority ? `Prioridade ${appointment.servicePriority}` : `${serviceBookingMode ? "Agendamento" : "Chegada"} ${serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) ?? "-"}`}</p>
                         <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                       </div>
                       <button
@@ -3462,7 +3469,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   <div className="min-w-0 flex-1">
                     <h4 className="font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}</h4>
                     <p className="mt-1 text-sm font-semibold text-slate-600">
-                      {appointment.entityName} · {appointment.servicePriority ? `Prioridade ${appointment.servicePriority}` : `chegada ${appointment.arrivalOrder ?? "-"}`}
+                      {appointment.entityName} · {appointment.servicePriority ? `Prioridade ${appointment.servicePriority}` : `${serviceBookingMode ? "Agendamento" : "Chegada"} ${serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) ?? "-"}`}
                     </p>
                     <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                   </div>

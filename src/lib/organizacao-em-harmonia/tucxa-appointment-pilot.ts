@@ -1,3 +1,4 @@
+import { bookingOrder, isArchived } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { createHash, randomBytes } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -1247,7 +1248,8 @@ export async function loadPilotAppointments(organizationId: string, startDate: s
       entityChangedAt: asText(change?.changed_at),
       notes: asText(item.notes),
       createdAt: asText(item.created_at),
-      order: Number(metadata.order ?? 0) || null,
+      order: bookingOrder(metadata),
+      archived: isArchived(metadata),
       isFirstTimeAppointment: firstTime.isFirstTimeAppointment,
       firstTimeIndicatorActive: firstTime.indicatorActive,
       excessAuthorizationLabel: tucxaExcessAuthorizationLabel(metadata),

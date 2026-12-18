@@ -1,3 +1,4 @@
+import { bookingOrder, communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { isTucxaCalendarDateOpen } from "@/lib/organizacao-em-harmonia/tucxa-pilot-calendar";
 import { formatTucxaReceptionSummary, tucxaConsulenteNameWithStatus, tucxaReceptionCommunicationTotals } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { tucxaReceptionOperationalMessage, tucxaCavalinhoOperationalMessage } from "@/lib/organizacao-em-harmonia/tucxa-daily-message-templates";
@@ -219,6 +220,7 @@ export async function GET(request: Request) {
             appointmentDate: date,
             entityName: entityNames.get(entityId) || "Entidade",
             confirmed,
+            order: communicationOrder(settings.serviceOrderMode, bookingOrder(item.metadata)),
           }) + (confirmed ? "" : "\n\n[O link individual de confirmação, quando aplicável, somente será gerado no envio real.]"),
         };
       });

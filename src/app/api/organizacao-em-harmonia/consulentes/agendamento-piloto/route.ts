@@ -62,7 +62,7 @@ async function buildPayload(context: NonNullable<Awaited<ReturnType<typeof curre
 
   const entities = filterEntities(rawEntities);
   const calendar = rawMatrixEntities.map((item) => ({ ...item, entities: filterEntities(item.entities) }));
-  return { settings, dates, selectedDate: selected, entities, appointments, preferences, bookingRule, calendar };
+  return { settings, dates, selectedDate: selected, entities, appointments: appointments.filter((item) => !item.archived), preferences, bookingRule, calendar };
 }
 
 export async function GET(request: Request) {

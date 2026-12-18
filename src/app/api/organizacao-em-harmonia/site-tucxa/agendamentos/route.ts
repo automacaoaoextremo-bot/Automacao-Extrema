@@ -799,7 +799,7 @@ async function sendConfirmationEmail(input: {
       `Data: ${formattedDate}`,
       `Horário/período: ${appointment.appointmentTime}`,
       `Entidade: ${appointment.entityName}`,
-      `Ordem confirmada: ${appointment.order}`,
+      `Ordem de agendamento: ${appointment.order}`,
       "",
     ];
   });
@@ -851,7 +851,7 @@ function confirmationWhatsappMessage(input: {
       }).format(dateFromIso(appointment.appointmentDate))}`,
       `Período: ${appointment.appointmentTime}`,
       `Entidade: ${appointment.entityName}`,
-      `Ordem confirmada: ${appointment.order}`,
+      `Ordem de agendamento: ${appointment.order}`,
     ]),
     "",
     input.guidance,

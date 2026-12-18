@@ -1,3 +1,4 @@
+import { isArchived, bookingOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -51,29 +52,36 @@ function phoneLabel(value: unknown) {
   return text(value);
 }
 
+// Bound PostgREST URI length and read complete deterministic pages.
+async function reportPages<T>(fetchPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> {
+  const result: T[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const {data,error} = await fetchPage(offset,offset+499);
+    if (error) throw error;
+    result.push(...(data ?? []));
+    if ((data ?? []).length < 500) return result;
+    if (result.length >= 50000) throw new Error("AG39_REPORT_LIMIT");
+  }
+}
+async function reportIds<T>(ids: string[], fetchBatch: (ids: string[]) => Promise<T[]>): Promise<T[]> {
+  const rows: T[] = [];
+  for (let i = 0; i < ids.length; i += 80) rows.push(...await fetchBatch(ids.slice(i,i+80)));
+  return rows;
+}
+
 async function entityNames(organizationId: string, ids: string[]) {
   if (!ids.length) return new Map<string, string>();
-  const { data, error } = await supabaseAdmin
-    .from("oh_spiritual_entities")
-    .select("id,name,line")
-    .eq("organization_id", organizationId)
-    .in("id", ids);
-  if (error) throw error;
-
-  const { data: links, error: linksError } = await supabaseAdmin
-    .from("oh_person_entity_links")
-    .select("entity_id,person_id,active,relationship_type")
-    .eq("organization_id", organizationId)
-    .eq("active", true)
-    .eq("relationship_type", "recebe")
-    .in("entity_id", ids);
-  if (linksError) throw linksError;
-
-  const personIds = Array.from(new Set((links ?? []).map((item) => text(item.person_id)).filter(Boolean)));
-  const { data: people, error: peopleError } = personIds.length
-    ? await supabaseAdmin.from("oh_people").select("id,full_name").eq("organization_id", organizationId).in("id", personIds)
-    : { data: [], error: null };
-  if (peopleError) throw peopleError;
+  const data = await reportIds<DbRow>(ids, chunk => reportPages<DbRow>((from,to) =>
+    supabaseAdmin.from("oh_spiritual_entities").select("id,name,line")
+      .eq("organization_id",organizationId).in("id",chunk).order("id").range(from,to)));
+  const links = await reportIds<DbRow>(ids, chunk => reportPages<DbRow>((from,to) =>
+    supabaseAdmin.from("oh_person_entity_links").select("entity_id,person_id,active,relationship_type")
+      .eq("organization_id",organizationId).eq("active",true).eq("relationship_type","recebe")
+      .in("entity_id",chunk).order("entity_id").order("person_id").range(from,to)));
+  const personIds = Array.from(new Set(links.map(item => text(item.person_id)).filter(Boolean)));
+  const people = await reportIds<DbRow>(personIds, chunk => reportPages<DbRow>((from,to) =>
+    supabaseAdmin.from("oh_people").select("id,full_name").eq("organization_id",organizationId)
+      .in("id",chunk).order("id").range(from,to)));
   const peopleMap = new Map((people ?? []).map((item) => [text(item.id), text(item.full_name)]));
 
   return new Map((data ?? []).map((item) => {
@@ -180,23 +188,17 @@ export async function GET(request: Request) {
     // histórico do próprio TUCXA para datas passadas. Somente leitura.
     if (kind === "service-dates") {
       const today = todayInSaoPaulo();
-      const [upcoming, pastResult] = await Promise.all([
+      const [upcoming, pastRows] = await Promise.all([
         loadPilotDates(context.organizationId, 365),
-        supabaseAdmin.from("oh_consulente_appointments")
+        reportPages<DbRow>((from,to) => supabaseAdmin.from("oh_consulente_appointments")
           .select("appointment_date")
           .eq("organization_id", context.organizationId)
-          .gte("appointment_date", "2026-01-01")
           .lt("appointment_date", today)
-          .order("appointment_date", { ascending: true })
-          .limit(10000),
+          .order("appointment_date", { ascending: true }).order("id").range(from,to)),
       ]);
-      if (pastResult.error) throw pastResult.error;
-      if ((pastResult.data ?? []).length >= 10000) {
-        return NextResponse.json({ error: "Limite de datas históricas atingido. Revisar consulta." }, { status: 503 });
-      }
       const dates = [...new Set([
         ...upcoming.map((item) => item.date),
-        ...(pastResult.data ?? []).map((item) => text(item.appointment_date)),
+        ...pastRows.map((item) => text(item.appointment_date)),
       ])].filter((date) => {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
         const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
@@ -211,7 +213,7 @@ export async function GET(request: Request) {
         .select("id,person_id,source_contact_person_id,entity_id,consulente_name,whatsapp,appointment_date,appointment_time,status,confirmation_status,arrival_status,cancelled_at,cancellation_reason,notification_contact_type,notification_contact_name,notification_contact_relationship,notification_contact_whatsapp,priority_order,metadata,created_at")
         .eq("organization_id", context.organizationId)
         .order("appointment_date", { ascending: true })
-        .order("created_at", { ascending: true });
+        .order("created_at", { ascending: true }).order("id", { ascending: true });
 
       const today = todayInSaoPaulo();
       if (dateMode === "specific" && dateFrom) query = query.eq("appointment_date", dateFrom);
@@ -220,21 +222,15 @@ export async function GET(request: Request) {
       else if (dateMode !== "all") query = query.gte("appointment_date", today);
       if (kind === "sem_whatsapp_terceiros") query = query.eq("notification_contact_type", "alternate");
 
-      const { data, error } = await query;
-      if (error) throw error;
-      const source = (data ?? []) as DbRow[];
+      const allRows = await reportPages((from,to) => query.range(from,to));
+      const source = (allRows as DbRow[]).filter(item => kind !== "caderno" || !isArchived(item.metadata));
 
       const sourceAppointmentIds = source.map((item) => text(item.id)).filter(Boolean);
-      const { data: entityChanges, error: entityChangesError } = sourceAppointmentIds.length
-        ? await supabaseAdmin
-            .from("oh_tucxa_appointment_entity_changes")
-            .select("appointment_id,previous_entity_id,new_entity_id,reason,change_mode,changed_at")
-            .eq("organization_id", context.organizationId)
-            .in("appointment_id", sourceAppointmentIds)
-            .order("changed_at", { ascending: false })
-        : { data: [], error: null };
-      if (entityChangesError) throw entityChangesError;
-
+      const entityChanges = await reportIds<DbRow>(sourceAppointmentIds, ids => reportPages<DbRow>((from,to) =>
+        supabaseAdmin.from("oh_tucxa_appointment_entity_changes")
+          .select("appointment_id,previous_entity_id,new_entity_id,reason,change_mode,changed_at")
+          .eq("organization_id", context.organizationId).in("appointment_id",ids)
+          .order("changed_at", { ascending: false }).order("id").range(from,to)));
       const latestChangeByAppointment = new Map<string, DbRow>();
       for (const change of (entityChanges ?? []) as DbRow[]) {
         const appointmentId = text(change.appointment_id);
@@ -267,15 +263,9 @@ export async function GET(request: Request) {
 
 
       const sourcePersonIds = Array.from(new Set(source.map((item) => text(item.person_id)).filter(Boolean)));
-      const { data: people, error: peopleError } = sourcePersonIds.length
-        ? await supabaseAdmin
-            .from("oh_people")
-            .select("id,full_name,whatsapp")
-            .eq("organization_id", context.organizationId)
-            .in("id", sourcePersonIds)
-        : { data: [], error: null };
-      if (peopleError) throw peopleError;
-
+      const people = await reportIds<DbRow>(sourcePersonIds, ids => reportPages<DbRow>((from,to) =>
+        supabaseAdmin.from("oh_people").select("id,full_name,whatsapp")
+          .eq("organization_id",context.organizationId).in("id",ids).order("id").range(from,to)));
       const currentPersonName = new Map((people ?? []).map((item) => [text(item.id), text(item.full_name)]));
       const ownWhatsapp = new Map((people ?? []).map((item) => [text(item.id), text(item.whatsapp)]));
       const resolvedName = (item: DbRow) => currentPersonName.get(text(item.person_id)) || text(item.consulente_name);
@@ -370,8 +360,8 @@ export async function GET(request: Request) {
             Data: dateLabel(item.appointment_date),
             Entidade: cadernoLabels.get(key) || entity,
             Consulente: firstTwoPersonNames(consulenteName),
-            Ordem: text(item.status) === "cancelado" ? "" : (Number((item.metadata as Record<string, unknown> | null)?.confirmed_order ?? (item.metadata as Record<string, unknown> | null)?.order ?? 0) || ""),
-            Status: text(item.status),
+            Ordem: text(item.status) === "cancelado" ? "" : (bookingOrder(item.metadata) ?? ""),
+            Status: isArchived(item.metadata) ? "excluido" : text(item.status),
             Confirmação: text(item.confirmation_status),
             Chegada: text(item.arrival_status),
           };
@@ -392,11 +382,12 @@ export async function GET(request: Request) {
         return {
           Data: dateLabel(item.appointment_date),
           Horário: text(item.appointment_time),
+          Ordem: text(item.status) === "cancelado" ? "" : bookingOrder(item.metadata) ?? "",
           Consulente: firstTwoPersonNames(consulenteName),
           "Autorização excedente": tucxaExcessAuthorizationLabel(item.metadata),
           Entidade: entity,
           WhatsApp: phoneLabel(item.whatsapp),
-          Status: text(item.status),
+          Status: isArchived(item.metadata) ? "excluido" : text(item.status),
           Confirmação: text(item.confirmation_status),
           Chegada: text(item.arrival_status),
           "Motivo do cancelamento": cancellationReason,
@@ -672,6 +663,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Relatório não reconhecido." }, { status: 400 });
   } catch (error) {
     console.error("[TUCXA][pilot-reports]", error);
-    return NextResponse.json({ error: "Não foi possível gerar o relatório." }, { status: 500 });
+    return NextResponse.json({ error: error instanceof Error && error.message === "AG39_REPORT_LIMIT" ? "Consulta muito extensa. Reduza o período." : "Não foi possível gerar o relatório." }, { status: error instanceof Error && error.message === "AG39_REPORT_LIMIT" ? 413 : 500 });
   }
 }

@@ -1,3 +1,4 @@
+import { bookingOrder, isArchived, arrivalWindowForDate, communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
   confirmationTokenHash,
@@ -32,6 +33,7 @@ export type TucxaConfirmationAppointment = {
   confirmationExpiresAt: string;
   confirmedAt: string;
   order: number | null;
+  archived: boolean;
 };
 
 export async function loadTucxaConfirmationAppointment(
@@ -94,7 +96,7 @@ export async function loadTucxaConfirmationAppointment(
     appointmentDate: asText(appointment.appointment_date),
     appointmentDateLabel: longDateLabel(asText(appointment.appointment_date)),
     appointmentTime: asText(appointment.appointment_time) || settings?.appointmentTime || "20:00",
-    arrivalWindow: settings?.arrivalWindow || "18:30–19:20",
+    arrivalWindow: arrivalWindowForDate(asText(appointment.appointment_date), settings?.arrivalWindow || "18:30–19:20"),
     doorClosesAt: settings?.doorClosesAt || "19:20",
     doorReopensAt: settings?.doorReopensAt || "20:00",
     endTime: settings?.endTime || "21:40",
@@ -103,6 +105,7 @@ export async function loadTucxaConfirmationAppointment(
     confirmationStatus: shouldAutoCancel ? "expired" : asText(appointment.confirmation_status),
     confirmationExpiresAt: deadline,
     confirmedAt: asText(appointment.confirmed_at),
-    order: Number((appointment.metadata as Record<string, unknown> | null)?.order ?? 0) || null,
+    order: settings?.serviceOrderMode === "booking" ? communicationOrder("booking", bookingOrder(appointment.metadata)) : null,
+    archived: isArchived(appointment.metadata),
   };
 }
