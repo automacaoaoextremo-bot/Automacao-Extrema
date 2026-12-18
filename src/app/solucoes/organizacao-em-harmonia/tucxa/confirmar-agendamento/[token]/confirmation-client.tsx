@@ -89,6 +89,7 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
               <div className="mt-3 grid gap-1.5 rounded-xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10 sm:gap-2 sm:p-4">
                 <Detail label="Data" value={appointment.appointmentDateLabel} />
                 <Detail label="Entidade" value={appointment.entityName} />
+                {!declined && appointment.order != null && <Detail label="Ordem de agendamento" value={String(appointment.order)} />}
                 <Detail label="Chegada" value={appointment.arrivalWindow} />
                 <Detail label="Porta fecha" value={appointment.doorClosesAt} />
               </div>
@@ -123,7 +124,7 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
                 </div>
               )}
 
-              {declined && !expired && <StateBox title="Vaga liberada">Recebemos seu aviso de que não poderá comparecer.</StateBox>}
+              {declined && !expired && <StateBox title="Vaga liberada">{appointment.archived ? "Este agendamento foi excluído pela Recepção. A vaga foi liberada." : "Recebemos seu aviso de que não poderá comparecer."}</StateBox>}
               {expired && <StateBox title="Prazo encerrado">O prazo de confirmação terminou. Fale com a Recepção do TUCXA para verificar a situação.</StateBox>}
             </>
           )}

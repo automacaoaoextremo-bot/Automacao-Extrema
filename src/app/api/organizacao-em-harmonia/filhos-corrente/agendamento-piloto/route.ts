@@ -1,3 +1,4 @@
+import { bookingOrder, communicationOrder, serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -531,7 +532,7 @@ async function loadManualDispatchAppointments(organizationId: string, appointmen
       status,
       confirmationStatus,
       category: confirmed ? "confirmed" : "requested",
-      order: Number(asRecord(appointment.metadata).order ?? 0) || null,
+      order: bookingOrder(appointment.metadata),
       reminderSentAt: asText(sent[MANUAL_REMINDER_TYPE] || sent[AUTOMATIC_DAY_REMINDER_TYPE]),
       confirmationLinkSentAt: asText(sent[MANUAL_CONFIRMATION_LINK_TYPE] || (!confirmed ? sent[AUTOMATIC_DAY_REMINDER_TYPE] : "")),
       pizzaSentAt: asText(sent[MANUAL_PIZZA_TYPE]),
@@ -892,7 +893,7 @@ async function buildPayload(organizationId: string, receptionPersonId: string, s
   }));
 
   const summary = summarizeAppointments(
-    appointments,
+    appointments.filter((item) => !item.archived),
     "date",
     selected,
     selected,
@@ -917,7 +918,7 @@ async function buildPayload(organizationId: string, receptionPersonId: string, s
     })),
     entityCatalog,
     cavalinhos,
-    appointments,
+    appointments: appointments.filter((item) => !item.archived),
     receptionPreferences,
   };
 }
@@ -1123,7 +1124,7 @@ export async function POST(request: Request) {
             appointmentDate: appointment.appointmentDate,
             entityName: appointment.entityName,
             confirmationUrl: link || undefined,
-            appointmentOrder: appointment.order,
+            appointmentOrder: communicationOrder(settings.serviceOrderMode, appointment.order),
             individualNotice: appointment.category === "confirmed"
               ? TUCXA_INDIVIDUAL_NOTICE
               : `Sua presença ainda não foi confirmada. Confirme pelo link para ajudar a Recepção a organizar as vagas. ${TUCXA_INDIVIDUAL_NOTICE}`,
@@ -1175,7 +1176,7 @@ export async function POST(request: Request) {
               fullName: appointment.consulenteName,
               appointmentDate: appointment.appointmentDate,
               entityName: appointment.entityName,
-              order: appointment.order,
+              order: communicationOrder(settings.serviceOrderMode, appointment.order),
               confirmed: appointment.category === "confirmed",
               confirmationUrl: link || undefined,
             });
@@ -1199,7 +1200,7 @@ export async function POST(request: Request) {
             whatsapp: appointment.whatsapp,
             appointmentDate: appointment.appointmentDate,
             entityName: appointment.entityName,
-            appointmentOrder: appointment.order,
+            appointmentOrder: communicationOrder(settings.serviceOrderMode, appointment.order),
           });
           await upsertManualDispatchLog({
             organizationId: context.organizationId,
@@ -1233,7 +1234,7 @@ export async function POST(request: Request) {
             whatsapp: appointment.whatsapp,
             appointmentDate: appointment.appointmentDate,
             entityName: appointment.entityName,
-            appointmentOrder: appointment.order,
+            appointmentOrder: communicationOrder(settings.serviceOrderMode, appointment.order),
           });
           await upsertManualDispatchLog({
             organizationId: context.organizationId,
@@ -1989,7 +1990,7 @@ export async function POST(request: Request) {
             appointmentDate,
             entityName: entity.name,
             confirmationUrl: link,
-            appointmentOrder: Number(reservation.confirmed_order ?? 0) || null,
+            appointmentOrder: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order),
             individualNotice: TUCXA_INDIVIDUAL_NOTICE,
           }).catch((dispatchError: unknown) => {
             const info = asRecord(dispatchError);
@@ -2024,7 +2025,7 @@ export async function POST(request: Request) {
           fullName: appointmentPersonName,
           appointmentDate,
           entityName: entity.name,
-          order: Number(reservation.confirmed_order ?? 0) || null,
+          order: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order),
           confirmationUrl: link,
         });
         void sendTucxaAppointmentAuditEmail({
@@ -2085,7 +2086,7 @@ export async function POST(request: Request) {
       const phone = normalizeBrazilPhone(appointment.notification_contact_whatsapp || appointment.whatsapp);
       if (!phone) return NextResponse.json({ error: "O contato deste agendamento não possui WhatsApp válido.", requestId: code }, { status: 409 });
       const link = buildTucxaConfirmationUrl(token);
-      const order = Number(asRecord(appointment.metadata).order ?? 0) || null;
+      const order = communicationOrder(settings.serviceOrderMode, bookingOrder(appointment.metadata));
       const fullName = asText(appointment.consulente_name) || "Consulente";
       const entityName = asText(entity?.name) || "Entidade";
       const dispatch = await sendTucxaAppointmentWhatsapp({
@@ -2484,7 +2485,7 @@ export async function POST(request: Request) {
           if (targetEntityError) console.error("[AG30 reagendamento entidade]", targetEntityError);
           const sent = await sendTucxaAppointmentWhatsapp({ kind: "reschedule", fullName: asText(current.consulente_name),
             whatsapp: recipient, appointmentDate: targetDate, entityName: asText(targetEntity?.name) || "TUCXA",
-            confirmationUrl, appointmentOrder: Number(confirmed?.confirmed_order ?? 0) || null });
+            confirmationUrl, appointmentOrder: communicationOrder(settings.serviceOrderMode, confirmed?.confirmed_order) });
           notification = { sent: sent.sent, status: sent.sent ? "sent" : "failed", error: sent.error };
         } else notification = { sent: false, status: "missing_whatsapp", error: "Nao ha WhatsApp de contato valido." };
       }
@@ -2593,6 +2594,7 @@ export async function POST(request: Request) {
     }
 
     if (action === "set-caderno-arrival") {
+      if (settings.serviceOrderMode === "booking") return NextResponse.json({ error: "A ordem de agendamento é automática. Registre Chegou ou Não Chegou.", requestId: code }, { status: 409 });
       const appointmentId = asText(body.appointmentId);
       const orderInput = typeof body.arrivalOrder === "number" ? String(body.arrivalOrder) : asText(body.arrivalOrder);
       if (!appointmentId) {
@@ -2649,13 +2651,13 @@ export async function POST(request: Request) {
       }
       const { data: appointment, error: appointmentError } = await supabaseAdmin
         .from("oh_consulente_appointments")
-        .select("id,arrival_status,arrival_order,priority_order,status")
+        .select("id,arrival_status,arrival_order,priority_order,status,metadata")
         .eq("organization_id", context.organizationId)
         .eq("id", appointmentId)
         .maybeSingle();
       if (appointmentError) throw appointmentError;
       if (!appointment?.id) return NextResponse.json({ error: "Agendamento não localizado.", requestId: code }, { status: 404 });
-      if (forwarded && (asText(appointment.arrival_status) !== "arrived" || (Number(appointment.arrival_order ?? 0) < 1 && Number(appointment.priority_order ?? 0) < 1))) {
+      if (forwarded && (asText(appointment.status) === "cancelado" || asText(appointment.arrival_status) !== "arrived" || (!serviceOrder(settings.serviceOrderMode, { order: bookingOrder(appointment.metadata), arrivalOrder: Number(appointment.arrival_order ?? 0) }) && Number(appointment.priority_order ?? 0) < 1))) {
         return NextResponse.json({ error: "Registre primeiro a chegada do Consulente na Triagem.", requestId: code }, { status: 409 });
       }
       const { error } = await supabaseAdmin
@@ -2977,7 +2979,7 @@ export async function POST(request: Request) {
             previousEntityName: entityNames.get(asText(appointment.entity_id)) || "Entidade anterior",
             newEntityName,
             reason,
-            appointmentOrder: changedOrderByAppointmentId.get(asText(appointment.id)) ?? null,
+            appointmentOrder: communicationOrder(settings.serviceOrderMode, changedOrderByAppointmentId.get(asText(appointment.id))),
           });
           if (dispatch.sent) sent += 1;
           else failures.push(`${asText(appointment.consulente_name) || "Consulente"}: ${dispatch.error || "falha no envio"}`);

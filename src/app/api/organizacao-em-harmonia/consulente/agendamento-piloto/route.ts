@@ -1,3 +1,4 @@
+import { communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
@@ -237,7 +238,7 @@ async function payload(request: Request) {
     defaultEntityName = asText(data?.name);
   }
   const labels = await publicEntityNames(context.organizationId, [defaultEntityId, ...appointments.map((item) => item.entityId)]);
-  const displayAppointments = appointments.map((appointment) => ({
+  const displayAppointments = appointments.filter((item) => !item.archived).map((appointment) => ({
     ...appointment,
     entityName: labels.get(appointment.entityId) || appointment.entityName,
   }));
@@ -430,7 +431,7 @@ export async function POST(request: Request) {
       const dispatch = recipientPhone ? await sendTucxaAppointmentWhatsapp({
         kind: "confirmation", fullName: firstTwoPersonNames(target.fullName), recipientName,
         whatsapp: recipientPhone, appointmentDate, entityName: entity.displayName || entity.name,
-        confirmationUrl: link, appointmentOrder: Number(reservation.confirmed_order ?? 0) || null,
+        confirmationUrl: link, appointmentOrder: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order),
         individualNotice: TUCXA_INDIVIDUAL_NOTICE,
       }) : { sent: false, provider: "disabled" as const, error: "WhatsApp não informado." };
       if (dispatch.sent) {
@@ -441,7 +442,7 @@ export async function POST(request: Request) {
           event: "WhatsApp de confirmação enviado", consulenteName: target.fullName,
           appointmentDate, entityName: entity.displayName || entity.name,
           message: appointmentConfirmationMessage({ fullName: target.fullName, appointmentDate,
-            entityName: entity.displayName || entity.name, order: Number(reservation.confirmed_order ?? 0) || null, confirmationUrl: link }),
+            entityName: entity.displayName || entity.name, order: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order), confirmationUrl: link }),
         });
       }
       await sendNewBookingReceptionNotices({ organizationId: context.organizationId,

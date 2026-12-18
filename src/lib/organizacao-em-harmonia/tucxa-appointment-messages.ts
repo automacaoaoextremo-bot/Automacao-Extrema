@@ -1,3 +1,4 @@
+import { arrivalWindowForDate, positiveOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { firstTwoPersonNames } from "@/lib/organizacao-em-harmonia/person-display";
 import { TUCXA_ADDRESS, TUCXA_MAPS_URL } from "@/lib/organizacao-em-harmonia/tucxa-location";
 
@@ -23,7 +24,8 @@ export function appointmentConfirmationMessage(input: {
     `🌿 TUCXA — Confirmação de agendamento`,
     `Olá, ${firstTwoPersonNames(input.fullName)}!`,
     `📅 ${datePtBr(input.appointmentDate)} · 🙏 ${input.entityName}`,
-    `🕒 Chegada: 18h30 às 19h20`,
+    positiveOrder(input.order) ? `🔢 Ordem de agendamento: ${input.order}` : "",
+    `🕒 Chegada: ${arrivalWindowForDate(input.appointmentDate)}`,
     input.confirmationUrl ? `✅ Confirme sua presença: ${input.confirmationUrl}` : "",
     `📍 Endereço e orientações no link de confirmação.`,
   ].filter(Boolean).join("\n\n");
@@ -41,7 +43,8 @@ export function appointmentReminderMessage(input: {
     `🌿 TUCXA — Lembrete de atendimento`,
     `Olá, ${firstTwoPersonNames(input.fullName)}!`,
     `📅 ${datePtBr(input.appointmentDate)} · 🙏 ${input.entityName}`,
-    `🕒 Chegada: 18h30 às 19h20`,
+    positiveOrder(input.order) ? `🔢 Ordem de agendamento: ${input.order}` : "",
+    `🕒 Chegada: ${arrivalWindowForDate(input.appointmentDate)}`,
     input.confirmed
       ? `✅ Sua presença já está confirmada.`
       : input.confirmationUrl

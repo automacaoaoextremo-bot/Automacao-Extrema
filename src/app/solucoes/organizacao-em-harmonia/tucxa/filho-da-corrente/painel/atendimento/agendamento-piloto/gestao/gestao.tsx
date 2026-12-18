@@ -292,6 +292,10 @@ export function TucxaGestaoContent({ embedded = false, onViewChange, onAppointme
               <span className="block text-lg font-black text-[#123D2C]">Relatórios</span>
               <span className="mt-1 block text-sm text-slate-600">Acompanhar atendimentos, Consulentes, Entidades e Cavalinhos.</span>
             </button>
+            <button type="button" onClick={() => navigate("historico")} className="rounded-2xl bg-white p-4 text-left ring-1 ring-[#123D2C]/10 hover:bg-[#E9F2E7]">
+              <span className="block text-lg font-black text-[#123D2C]">Histórico de Agendamentos</span>
+              <span className="mt-1 block text-sm text-slate-600">Consultar desde o início, com totais, médias e agrupamentos.</span>
+            </button>
             {canReception && <button type="button" onClick={() => navigate("agendamentos")} className="rounded-2xl bg-white p-4 text-left ring-1 ring-[#123D2C]/10 hover:bg-[#E9F2E7]">
               <span className="block text-lg font-black text-[#123D2C]">Agendamentos</span>
               <span className="mt-1 block text-sm text-slate-600">Consultar, alterar e registrar comparecimentos dos Consulentes.</span>

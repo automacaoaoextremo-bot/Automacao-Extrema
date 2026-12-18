@@ -1,3 +1,4 @@
+import { bookingOrder, communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
@@ -22,12 +23,6 @@ function asText(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function appointmentOrder(metadata: unknown) {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
-  const record = metadata as Record<string, unknown>;
-  const value = Number(record.order ?? record.confirmed_order ?? 0);
-  return Number.isFinite(value) && value > 0 ? value : null;
-}
 
 function authorize(request: Request) {
   const secrets = [process.env.CRON_SECRET, process.env.TUCXA_SCHEDULER_SECRET]
@@ -151,6 +146,7 @@ async function processDayOfReminders(
   const rows = (appointments ?? []) as AppointmentRow[];
   if (!rows.length) return { sent: 0, skipped: 0, failed: 0, checked: 0 };
 
+  const settings = await loadPilotSettings(organizationId);
   const appointmentIds = rows.map((item) => item.id);
   const [{ preferences, entityNames }, logsResult] = await Promise.all([
     loadPreferencesAndEntities(organizationId, rows),
@@ -202,7 +198,6 @@ async function processDayOfReminders(
     const isConfirmed = appointment.confirmation_status === "confirmed";
     let confirmationUrl: string | undefined;
     if (!isConfirmed) {
-      const settings = await loadPilotSettings(organizationId);
       const expiry = confirmationDeadlineIso(appointment.appointment_date, settings.confirmationCutoff);
       if (Date.parse(expiry) > Date.now()) {
         const token = createConfirmationToken();
@@ -222,7 +217,7 @@ async function processDayOfReminders(
       appointmentDate: appointment.appointment_date,
       entityName,
       reminderOffsetHours: null,
-      appointmentOrder: appointmentOrder(appointment.metadata),
+      appointmentOrder: communicationOrder(settings.serviceOrderMode, bookingOrder(appointment.metadata)),
       individualNotice: appointment.confirmation_status === "confirmed"
         ? TUCXA_INDIVIDUAL_NOTICE
         : `Sua presença ainda não foi confirmada. Confirme para ajudar a Recepção a organizar as vagas. ${TUCXA_INDIVIDUAL_NOTICE}`,
@@ -273,7 +268,7 @@ async function processDayOfReminders(
           fullName: asText(appointment.consulente_name) || "Consulente",
           appointmentDate: appointment.appointment_date,
           entityName,
-          order: appointmentOrder(appointment.metadata),
+          order: communicationOrder(settings.serviceOrderMode, bookingOrder(appointment.metadata)),
           confirmed: isConfirmed,
           confirmationUrl,
         }),
