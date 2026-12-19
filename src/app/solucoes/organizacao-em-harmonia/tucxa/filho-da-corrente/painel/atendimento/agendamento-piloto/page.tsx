@@ -1,5 +1,6 @@
 "use client";
 
+import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
 import { serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -901,8 +902,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
         return false;
       }
       if (normalizedSearch) {
-        const haystack = `${item.consulenteName} ${item.whatsapp}`.toLocaleLowerCase("pt-BR");
-        if (!haystack.includes(normalizedSearch)) return false;
+        if (consultDisplayMode === "caderno" || consultDisplayMode === "caderno_amplo") {
+          if (!cadernoSearchMatches(consultSearch, item.consulenteName, item.entityName)) return false;
+        } else {
+          const haystack = `${item.consulenteName} ${item.whatsapp}`.toLocaleLowerCase("pt-BR");
+          if (!haystack.includes(normalizedSearch)) return false;
+        }
       }
       if (normalizedEntitySearch && !item.entityName.toLocaleLowerCase("pt-BR").includes(normalizedEntitySearch)) return false;
       return true;
@@ -1003,7 +1008,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const serviceBookingMode = payload?.settings.serviceOrderMode === "booking";
   const forwardingAppointments = useMemo(
     () => (payload?.appointments ?? []).filter(
-      (item) => item.status !== "cancelado" && item.arrivalStatus === "arrived" && (serviceOrder(serviceBookingMode ? "booking" : "arrival", item) !== null || (item.servicePriority ?? 0) > 0) && (forwardingStage === "completed" ? Boolean(item.forwardedAt) : !item.forwardedAt),
+      (item) => serviceBookingMode
+        ? bookingForwardingVisible(item, forwardingStage === "completed")
+        : item.status !== "cancelado" && item.arrivalStatus === "arrived" && (serviceOrder("arrival", item) !== null || (item.servicePriority ?? 0) > 0) && (forwardingStage === "completed" ? Boolean(item.forwardedAt) : !item.forwardedAt),
     ),
     [payload?.appointments, forwardingStage, serviceBookingMode],
   );
@@ -1924,12 +1931,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
     }
   }
 
-  async function markArrival(appointmentId: string, arrivalStatus: "arrived" | "absent" | "pending") {
+  async function markArrival(appointmentId: string, arrivalStatus: "arrived" | "absent" | "pending", fromForwarding = false) {
     setSaving(true);
     setError("");
     setErrorNotice(null);
     try {
-      const result = await postPilot({ action: "mark-arrival", appointmentId, arrivalStatus });
+      const result = await postPilot({ action: fromForwarding ? "mark-forwarding-arrival" : "mark-arrival", appointmentId, arrivalStatus });
       const successMessage = typeof result.message === "string" ? result.message : "Chegada atualizada.";
       setMessage("");
       setOpenAppointmentActions({});
@@ -2014,6 +2021,24 @@ export default function AgendamentoPilotoRecepcaoPage() {
     } catch (actionError) {
       setErrorNotice({ title: "Não foi possível atualizar a prioridade", message: actionError instanceof Error ? actionError.message : "Tente novamente." });
     } finally { setSaving(false); }
+  }
+
+  function renderForwardingActions(appointment: Appointment) {
+    const completed = forwardingStage === "completed";
+    const pending = arrivalIsPending(appointment.arrivalStatus);
+    const arrived = appointment.arrivalStatus === "arrived";
+    const canForward = arrived && (serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) !== null || (appointment.servicePriority ?? 0) > 0);
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        {serviceBookingMode && (pending && !completed ? (
+          <>
+            <button type="button" disabled={saving || triageFinalized || forwardingFinalized} onClick={() => void markArrival(appointment.id, "arrived", true)} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-black text-white disabled:opacity-50">Chegou</button>
+            <button type="button" disabled={saving || triageFinalized || forwardingFinalized} onClick={() => void markArrival(appointment.id, "absent", true)} className="rounded-lg bg-orange-50 px-3 py-2 text-xs font-black text-orange-900 disabled:opacity-50">Não chegou</button>
+          </>
+        ) : <span className={`rounded-lg px-2 py-1 text-xs font-black ${arrived ? "bg-emerald-100 text-emerald-900" : "bg-orange-50 text-orange-900"}`}>{arrived ? "Chegou" : appointment.arrivalStatus === "absent" ? "Não chegou" : "Chegada pendente"}</span>)}
+        {(!serviceBookingMode || completed || canForward) && <button type="button" disabled={saving || forwardingFinalized || (!completed && !canForward)} onClick={() => void markForwarded(appointment.id, !completed)} className="min-h-9 rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">{completed ? "Desfazer Encaminhamento" : "Marcar Encaminhado"}</button>}
+      </div>
+    );
   }
 
   async function markForwarded(appointmentId: string, forwarded: boolean) {
@@ -2649,7 +2674,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
               setCadastroMode("menu");
               return;
             }
-            if (["painel", "consultar", "encaminhamento", "gestao"].includes(modal)) {
+            if (["painel", "consultar", "encaminhamento"].includes(modal)) {
               setModal("acolhimento");
               return;
             }
@@ -2956,15 +2981,15 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 {consultDisplayMode !== "caderno_amplo" && <div className="grid grid-cols-3 gap-2">
                   <button type="button" onClick={() => { setConsultView("entity_day"); setConsultDisplayMode("lista"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "lista" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Entidade</span>
-                    <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista" ? "text-white/80" : "text-[#2F6B43]"}`}>TOQUE PARA VER</span>
+                    <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "lista" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
                   <button type="button" onClick={() => { setConsultView("day_entity"); setConsultDisplayMode("lista_consulente"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "lista_consulente" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Consulente</span>
-                    <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista_consulente" ? "text-white/80" : "text-[#2F6B43]"}`}>TOQUE PARA VER</span>
+                    <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista_consulente" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "lista_consulente" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
                   <button type="button" onClick={() => { setConsultView("entity_day"); setConsultDisplayMode("caderno"); setConsultPage(1); setCadernoOrders(Object.fromEntries((payload.appointments ?? []).map((item) => [item.id, item.arrivalOrder ? String(item.arrivalOrder) : ""]))); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "caderno" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Caderno</span>
-                    <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "caderno" ? "text-white/80" : "text-[#2F6B43]"}`}>TOQUE PARA VER</span>
+                    <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "caderno" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "caderno" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
                 </div>}
 
@@ -2978,7 +3003,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 {consultDisplayMode === "caderno_amplo" ? (
                   <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]" aria-label="Filtros independentes da Triagem em Caderno">
                     <div className="grid min-w-0 content-start gap-1.5">
-                      <input aria-label="Buscar consulente" value={consultSearch} onChange={(event) => { setConsultSearch(event.target.value); setConsultPage(1); }} placeholder="Buscar nome do consulente ou WhatsApp" className="min-w-0 w-full rounded-xl border border-[#123D2C]/15 p-2.5 text-sm font-semibold" />
+                      <input aria-label="Buscar Consulente ou Entidade" value={consultSearch} onChange={(event) => { setConsultSearch(event.target.value); setConsultPage(1); }} placeholder="Busca por nome: Consulente ou Entidade" className="min-w-0 w-full rounded-xl border border-[#123D2C]/15 p-2.5 text-sm font-semibold" />
                       <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrar Consulentes por inicial">
                         <span className="mr-1 text-[10px] font-bold text-[#123D2C]">Consulentes:</span>
                         <button type="button" aria-pressed={!consultLetter} onClick={() => { setConsultLetter(""); setConsultPage(1); }} className={`flex min-h-7 min-w-7 items-center justify-center rounded-lg px-1.5 text-[10px] font-black ring-1 ${!consultLetter ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>Todos</button>
@@ -3002,7 +3027,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 ) : (
                   <>
                     <div className="grid grid-cols-[1fr_auto] gap-2">
-                      <input aria-label="Buscar consulente" value={consultSearch} onChange={(event) => { setConsultSearch(event.target.value); setConsultPage(1); }} placeholder="Buscar por nome ou WhatsApp" className="min-w-0 rounded-xl border border-[#123D2C]/15 p-2.5 text-sm font-semibold" />
+                      <input aria-label={consultDisplayMode === "caderno" ? "Buscar Consulente ou Entidade" : "Buscar consulente"} value={consultSearch} onChange={(event) => { setConsultSearch(event.target.value); setConsultPage(1); }} placeholder={consultDisplayMode === "caderno" ? "Busca por nome: Consulente ou Entidade" : "Buscar por nome ou WhatsApp"} className="min-w-0 rounded-xl border border-[#123D2C]/15 p-2.5 text-sm font-semibold" />
                       <button type="button" onClick={() => setShowConsultStatusFilter(true)} className="rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">Status</button>
                     </div>
                     <div className="flex flex-wrap gap-1" role="group" aria-label="Filtrar Consulentes pela letra inicial">
@@ -3137,6 +3162,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                               {appointment.status !== "cancelado" && (
                                 <div className="mt-1 flex flex-wrap gap-1">
                                   <button type="button" disabled={saving} onClick={() => openIndividualEntityChange(appointment)} className="rounded-md bg-[#E9F2E7] px-1.5 py-1 text-[9px] font-black text-[#123D2C] disabled:opacity-50">Trocar Entidade</button>
+                                  <button type="button" disabled={saving || triageFinalized} onClick={() => openCancelAppointment(appointment)} className="rounded-md bg-red-50 px-1.5 py-1 text-[9px] font-black text-red-700 disabled:opacity-50">Cancelar</button>
                                   {appointment.arrivalStatus !== "arrived" && <button type="button" disabled={saving || rescheduleLoading || triageFinalized} onClick={() => void openReschedule(appointment)} className="rounded-md bg-blue-50 px-1.5 py-1 text-[9px] font-black text-blue-800 disabled:opacity-50">Reagendar</button>}
                                 </div>
                               )}
@@ -3415,21 +3441,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
                           <article key={`enc-amplo-person-${appointment.id}`} className="grid gap-2 px-3 py-3">
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
-                                <h4 className="text-sm font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}</h4>
+                                <h4 className="text-sm font-black text-[#123D2C]" title={appointment.consulenteName}>{firstLastName(appointment.consulenteName)}</h4>
                                 <p className="text-[11px] font-semibold text-slate-600">
                                   {(appointment.servicePriority ?? 0) > 0 ? `Prioridade ${appointment.servicePriority}` : `${serviceBookingMode ? "Agendamento" : "Chegada"} ${serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) ?? "-"}`}
                                 </p>
                                 <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                               </div>
-                              <button
-                                type="button"
-                                disabled={saving || forwardingFinalized}
-                                onClick={() => void markForwarded(appointment.id, forwardingStage !== "completed")}
-                                className="min-h-9 shrink-0 rounded-lg bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50"
-                                aria-label={`${forwardingStage === "completed" ? "Desfazer encaminhamento de" : "Encaminhar"} ${appointment.consulenteName}`}
-                              >
-                                {forwardingStage === "completed" ? "Desfazer" : "Encaminhar"}
-                              </button>
+                              {renderForwardingActions(appointment)}
                             </div>
                           </article>
                         ))}
@@ -3447,18 +3465,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   {group.appointments.map((appointment) => (
                     <article key={`enc-${appointment.id}`} className="flex flex-wrap items-center gap-2 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
                       <div className="min-w-0 flex-1">
-                        <h4 className="font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}</h4>
+                        <h4 className="font-black text-[#123D2C]" title={appointment.consulenteName}>{firstLastName(appointment.consulenteName)}</h4>
                         <p className="mt-1 text-sm font-semibold text-slate-600">{appointment.servicePriority ? `Prioridade ${appointment.servicePriority}` : `${serviceBookingMode ? "Agendamento" : "Chegada"} ${serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) ?? "-"}`}</p>
                         <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                       </div>
-                      <button
-                        type="button"
-                        disabled={saving || forwardingFinalized}
-                        onClick={() => void markForwarded(appointment.id, forwardingStage !== "completed")}
-                        className="min-h-10 shrink-0 rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50"
-                      >
-                        {forwardingStage === "completed" ? "Desfazer Encaminhamento" : "Marcar Encaminhado"}
-                      </button>
+                      {renderForwardingActions(appointment)}
                     </article>
                   ))}
                 </section>
@@ -3467,20 +3478,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
               {!forwardingWide && forwardingView === "consulente" && visibleForwardingAppointments.map((appointment) => (
                 <article key={`enc-person-${appointment.id}`} className="flex flex-wrap items-center gap-2 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
                   <div className="min-w-0 flex-1">
-                    <h4 className="font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}</h4>
+                    <h4 className="font-black text-[#123D2C]" title={appointment.consulenteName}>{firstLastName(appointment.consulenteName)}</h4>
                     <p className="mt-1 text-sm font-semibold text-slate-600">
                       {appointment.entityName} · {appointment.servicePriority ? `Prioridade ${appointment.servicePriority}` : `${serviceBookingMode ? "Agendamento" : "Chegada"} ${serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) ?? "-"}`}
                     </p>
                     <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                   </div>
-                  <button
-                    type="button"
-                    disabled={saving || forwardingFinalized}
-                    onClick={() => void markForwarded(appointment.id, forwardingStage !== "completed")}
-                    className="min-h-10 shrink-0 rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50"
-                  >
-                    {forwardingStage === "completed" ? "Desfazer Encaminhamento" : "Marcar Encaminhado"}
-                  </button>
+                  {renderForwardingActions(appointment)}
                 </article>
               ))}
 

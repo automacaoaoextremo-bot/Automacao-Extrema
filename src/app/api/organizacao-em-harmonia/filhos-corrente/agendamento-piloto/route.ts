@@ -2520,13 +2520,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, message: stage === "triage" ? "Triagem finalizada. Ordens não podem mais ser alteradas." : "Encaminhamento finalizado." });
     }
 
-    if (action === "mark-arrival") {
+    if (action === "mark-arrival" || action === "mark-forwarding-arrival") {
+      const fromForwarding = action === "mark-forwarding-arrival";
       const appointmentId = asText(body.appointmentId);
       const arrivalStatus = asText(body.arrivalStatus);
       if (!appointmentId || !["arrived", "absent", "pending"].includes(arrivalStatus)) {
         return NextResponse.json({ error: "Informe o agendamento e a situação de chegada.", requestId: code }, { status: 400 });
       }
 
+      if (fromForwarding && (settings.serviceOrderMode !== "booking" || arrivalStatus === "pending")) {
+        return NextResponse.json({ error: "Esta ação só permite registrar chegada ou ausência no modo de agendamento.", requestId: code }, { status: 409 });
+      }
       const { data: appointment, error: appointmentError } = await supabaseAdmin
         .from("oh_consulente_appointments")
         .select("id,person_id,entity_id,appointment_date,status,metadata")
@@ -2557,12 +2561,15 @@ export async function POST(request: Request) {
         }
       }
 
-      const { data, error } = await supabaseAdmin.rpc(arrivalStatus === "arrived" ? "oh_tucxa_pilot_mark_arrival_ag34" : "oh_tucxa_pilot_mark_arrival", {
+      const { data, error } = await supabaseAdmin.rpc(fromForwarding ? "oh_tucxa_ag40_forwarding_arrival" : arrivalStatus === "arrived" ? "oh_tucxa_pilot_mark_arrival_ag34" : "oh_tucxa_pilot_mark_arrival", {
         p_organization_id: context.organizationId,
         p_appointment_id: appointmentId,
         p_actor_person_id: context.personId,
         p_arrival_status: arrivalStatus,
       });
+      if (error && fromForwarding && ["AG40_ARRIVAL_ALREADY_REGISTERED", "AG40_ARRIVAL_NOT_ALLOWED", "TRIAGE_FINALIZED", "FORWARDING_FINALIZED"].some(message => error.message.includes(message))) {
+        return NextResponse.json({ error: "A chegada já foi registrada ou a etapa foi finalizada. Atualize a tela.", requestId: code }, { status: 409 });
+      }
       if (error) throw error;
 
       if (arrivalStatus === "arrived") {
@@ -2658,7 +2665,7 @@ export async function POST(request: Request) {
       if (appointmentError) throw appointmentError;
       if (!appointment?.id) return NextResponse.json({ error: "Agendamento não localizado.", requestId: code }, { status: 404 });
       if (forwarded && (asText(appointment.status) === "cancelado" || asText(appointment.arrival_status) !== "arrived" || (!serviceOrder(settings.serviceOrderMode, { order: bookingOrder(appointment.metadata), arrivalOrder: Number(appointment.arrival_order ?? 0) }) && Number(appointment.priority_order ?? 0) < 1))) {
-        return NextResponse.json({ error: "Registre primeiro a chegada do Consulente na Triagem.", requestId: code }, { status: 409 });
+        return NextResponse.json({ error: "Registre primeiro a chegada do Consulente antes de encaminhar.", requestId: code }, { status: 409 });
       }
       const { error } = await supabaseAdmin
         .from("oh_consulente_appointments")
