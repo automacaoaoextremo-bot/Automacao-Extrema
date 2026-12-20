@@ -159,7 +159,7 @@ type Settings = {
   automaticDispatchWeekdays: number[];
   cavalinhoNoticeEntityIds: string[];
 };
-type ReceptionPreferences = { receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
+type ReceptionPreferences = { receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionCancellationChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
 type Payload = {
   profile: { fullName: string; canManage: boolean; excessRole?: "recepcao" | "coordenacao" | null };
   settings: Settings;
@@ -240,6 +240,8 @@ type SettingsDraft = {
   entityChangeWhatsapp: boolean;
   rescheduleEmail: boolean;
   rescheduleWhatsapp: boolean;
+  cancellationEmail: boolean;
+  cancellationWhatsapp: boolean;
   summaryViewMode: ViewMode;
   entityOrderMode: "alphabetical" | "custom";
   openAcolhimentoOnLogin: boolean;
@@ -2259,6 +2261,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
       linkRequestWhatsapp: payload.receptionPreferences.receptionLinkRequestChannels?.includes("whatsapp") === true,
       entityChangeEmail: payload.receptionPreferences.receptionEntityChangeChannels?.includes("email") === true,
       entityChangeWhatsapp: payload.receptionPreferences.receptionEntityChangeChannels?.includes("whatsapp") === true,
+      cancellationEmail: payload.receptionPreferences.receptionCancellationChannels?.includes("email") === true,
+      cancellationWhatsapp: payload.receptionPreferences.receptionCancellationChannels?.includes("whatsapp") === true,
       rescheduleEmail: payload.receptionPreferences.receptionRescheduleChannels?.includes("email") === true,
       rescheduleWhatsapp: payload.receptionPreferences.receptionRescheduleChannels?.includes("whatsapp") === true,
       summaryEmail: payload.receptionPreferences.receptionSummaryChannels.includes("email"),
@@ -2280,14 +2284,15 @@ export default function AgendamentoPilotoRecepcaoPage() {
   async function saveSettings(event: FormEvent) {
     event.preventDefault();
     if (!settingsDraft) return;
-    if (settingsDraft.cavalinhoDailyWhatsappEnabled && settingsDraft.cavalinhoNoticeEntityIds.length === 0) {
+    const personalNoticeSection = settingsSection === "resumo" || settingsSection?.startsWith("aviso-");
+    if (!personalNoticeSection && settingsDraft.cavalinhoDailyWhatsappEnabled && settingsDraft.cavalinhoNoticeEntityIds.length === 0) {
       setErrorNotice({ title: "Selecione uma Entidade/Cavalinho", message: "Para ativar o envio aos Cavalinhos, selecione pelo menos uma Entidade/Cavalinho." });
       return;
     }
     setSaving(true);
     setError("");
     try {
-      await postPilot({
+      if (!personalNoticeSection) await postPilot({
         action: "save-settings",
         serviceOrderMode: settingsDraft.serviceOrderMode,
         triageDisplayOrder: settingsDraft.triageDisplayOrder,
@@ -2312,6 +2317,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
         newBookingChannels: [settingsDraft.newBookingEmail ? "email" : "", settingsDraft.newBookingWhatsapp ? "whatsapp" : ""].filter(Boolean),
         linkRequestChannels: [settingsDraft.linkRequestEmail ? "email" : "", settingsDraft.linkRequestWhatsapp ? "whatsapp" : ""].filter(Boolean),
         entityChangeChannels: [settingsDraft.entityChangeEmail ? "email" : "", settingsDraft.entityChangeWhatsapp ? "whatsapp" : ""].filter(Boolean),
+        cancellationChannels: [settingsDraft.cancellationEmail ? "email" : "", settingsDraft.cancellationWhatsapp ? "whatsapp" : ""].filter(Boolean),
         rescheduleChannels: [settingsDraft.rescheduleEmail ? "email" : "", settingsDraft.rescheduleWhatsapp ? "whatsapp" : ""].filter(Boolean),
         viewMode: settingsDraft.summaryViewMode,
         entityOrderMode: settingsDraft.entityOrderMode,
@@ -2656,7 +2662,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
               return;
             }
             if (modal === "configuracoes" && settingsSection) {
-              setSettingsSection(null);
+              setSettingsSection(settingsSection.startsWith("aviso-") ? "resumo" : null);
               return;
             }
             if (modal === "cadastros" && cadastroMode === "consulentes" && foundPerson && alphabetReturnLetter) {
@@ -2759,7 +2765,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     <option value="date">Data específica</option><option value="future">Todos a partir da data atual</option><option value="period">Período específico</option><option value="before">Somente anteriores à data específica</option>
                   </select>
                 </label>
-                {(summaryMode === "date" || summaryMode === "period") && <label className="grid gap-1 text-sm font-black text-[#123D2C]">{summaryMode === "period" ? "Data inicial" : "Data"}<div className="grid grid-cols-[1fr_auto] gap-2"><input value={summaryDate ? formatDateInputPtBr(summaryDate) : ""} onChange={(event) => setSummaryDate(parseDateInputPtBr(event.target.value))} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} className="min-w-0 rounded-xl border border-[#123D2C]/15 bg-white p-3 font-semibold" /><span className="relative flex min-w-[8.5rem] cursor-pointer items-center justify-center rounded-xl border border-[#123D2C]/15 bg-white p-3 font-semibold text-[#123D2C]">
+                {summaryMode === "date" && <label className="grid gap-1 text-sm font-black text-[#123D2C]">Data de atendimento<select value={payload.dates.some((item) => item.date === summaryDate) ? summaryDate : ""} onChange={(event) => setSummaryDate(event.target.value)} className="rounded-xl border border-[#123D2C]/15 bg-white p-3"><option value="">Selecione uma data prevista</option>{groupedDateOptions(payload.dates)}</select></label>}
+                {summaryMode === "period" && <label className="grid gap-1 text-sm font-black text-[#123D2C]">{summaryMode === "period" ? "Data inicial" : "Data"}<div className="grid grid-cols-[1fr_auto] gap-2"><input value={summaryDate ? formatDateInputPtBr(summaryDate) : ""} onChange={(event) => setSummaryDate(parseDateInputPtBr(event.target.value))} placeholder="dd/mm/aaaa" inputMode="numeric" maxLength={10} className="min-w-0 rounded-xl border border-[#123D2C]/15 bg-white p-3 font-semibold" /><span className="relative flex min-w-[8.5rem] cursor-pointer items-center justify-center rounded-xl border border-[#123D2C]/15 bg-white p-3 font-semibold text-[#123D2C]">
                       <span aria-hidden="true">{formatDateInputPtBr(summaryDate || effectiveSummaryDate)}</span>
                       <input type="date" value={summaryDate || effectiveSummaryDate} onChange={(event) => setSummaryDate(event.target.value)} aria-label="Escolher data inicial no calendário" className="absolute inset-0 h-full w-full cursor-pointer opacity-0" />
                     </span></div></label>}
@@ -2767,7 +2774,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <span aria-hidden="true">{formatDateInputPtBr(summaryDateTo)}</span>
                       <input type="date" value={summaryDateTo} onChange={(event) => setSummaryDateTo(event.target.value)} aria-label="Escolher data final no calendário" className="absolute inset-0 h-full w-full cursor-pointer opacity-0" />
                     </span></div></label>}
-                <button type="button" onClick={() => void refreshSummary(summaryMode, summaryDate || payload.selectedDate, summaryDateTo)} className="rounded-xl bg-[#123D2C] px-4 py-3 font-black text-white">Atualizar indicadores</button>
+                <button type="button" disabled={summaryMode === "date" && !payload.dates.some((item) => item.date === summaryDate)} onClick={() => void refreshSummary(summaryMode, summaryDate || payload.selectedDate, summaryDateTo)} className="rounded-xl bg-[#123D2C] px-4 py-3 font-black text-white">Atualizar indicadores</button>
               </section>
               <p className="rounded-xl bg-[#E9F2E7] px-3 py-2 text-center text-xs font-black text-[#123D2C]">Indicadores considerando: {summaryMode === "date" ? formatDateInputPtBr(displayedSummary.date || effectiveSummaryDate) : summaryMode === "future" ? `a partir de ${formatDateInputPtBr(displayedSummary.fromDate)}` : summaryMode === "period" ? `${formatDateInputPtBr(displayedSummary.date)} a ${formatDateInputPtBr(summaryDateTo)}` : `anteriores a ${formatDateInputPtBr(summaryDateTo)}`}</p>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -4073,21 +4080,22 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
                   {settingsSection === "entrada" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Ao entrar no sistema</p><div className="mt-2"><Toggle checked={settingsDraft.openAcolhimentoOnLogin} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, openAcolhimentoOnLogin: checked } : current)} label="Abrir Acolhimento automaticamente na próxima data de atendimento" /></div><p className="mt-2 text-xs font-semibold leading-5 text-slate-500">Esta preferência é pessoal para cada integrante da Recepção.</p></section>}
 
-                  {settingsSection === "resumo" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Receber resumo agendamentos</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.summaryEmail} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, summaryEmail: checked } : current)} label="E-mail" /><Toggle checked={settingsDraft.summaryWhatsapp} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, summaryWhatsapp: checked } : current)} label="WhatsApp" /></div><div className="mt-4 border-t border-[#123D2C]/10 pt-3"><p className="mb-2 text-xs font-black uppercase tracking-[0.12em] text-[#2F6B43]">Avisos individuais de agendamentos</p><div className="grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.newBookingEmail} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, newBookingEmail: checked } : current)} label="E-mail (cadastrado)" /><Toggle checked={settingsDraft.newBookingWhatsapp} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, newBookingWhatsapp: checked } : current)} label="WhatsApp" /></div><p className="mt-2 text-xs text-slate-600">Inclui novos agendamentos, trocas, reagendamentos e cancelamentos. Os envios dependem da habilitação administrativa do canal.</p></div><div className="mt-3 border-t border-[#123D2C]/10 pt-3">
-                    <p className="text-xs font-black uppercase tracking-wide text-[#2F6B43]">Solicitação de vínculo — preferências</p>
-                    <div className="grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.linkRequestEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, linkRequestEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.linkRequestWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, linkRequestWhatsapp: v } : p)} label="WhatsApp" /></div>
-                    <p className="mt-2 text-xs font-black uppercase tracking-wide text-[#2F6B43]">Troca de Entidade — preferências</p>
-                    <div className="grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.entityChangeEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, entityChangeEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.entityChangeWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, entityChangeWhatsapp: v } : p)} label="WhatsApp" /></div>
-                    <p className="mt-2 text-xs font-black uppercase tracking-wide text-[#2F6B43]">Reagendamento — preferências</p>
-                    <div className="grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.rescheduleEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, rescheduleEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.rescheduleWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, rescheduleWhatsapp: v } : p)} label="WhatsApp" /></div>
-                    <p className="mt-2 text-xs text-slate-600">As preferências serão usadas pelos novos fluxos após a homologação e ativação administrativa. Marcar a caixa não dispara mensagens.</p>
-                  </div><p className="mt-3 text-xs font-black uppercase tracking-[0.12em] text-[#2F6B43]">Ordenação</p><select value={settingsDraft.summaryViewMode === "both" ? "entity_day" : settingsDraft.summaryViewMode} onChange={(event) => setSettingsDraft((current) => current ? { ...current, summaryViewMode: event.target.value as ViewMode } : current)} className="mt-1 w-full rounded-xl border border-[#123D2C]/15 p-3"><option value="entity_day">Entidade</option><option value="day_entity">Dia</option></select></section>}
+                  {settingsSection === "resumo" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Receber resumo agendamentos</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.summaryEmail} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, summaryEmail: checked } : current)} label="E-mail" /><Toggle checked={settingsDraft.summaryWhatsapp} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, summaryWhatsapp: checked } : current)} label="WhatsApp" /></div><div className="mt-3 grid grid-cols-2 gap-2">{([
+                      ["novo", "Novo agendamento"], ["vinculo", "Solicitação de vínculo"], ["troca", "Troca de Entidade"],
+                      ["reagendamento", "Reagendamento"], ["cancelamento", "Cancelamento"]
+                    ] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setSettingsSection("aviso-" + key)} className="rounded-xl bg-white p-3 text-sm font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">{label}</button>)}</div><p className="mt-3 text-xs font-black uppercase tracking-[0.12em] text-[#2F6B43]">Ordenação</p><select value={settingsDraft.summaryViewMode === "both" ? "entity_day" : settingsDraft.summaryViewMode} onChange={(event) => setSettingsDraft((current) => current ? { ...current, summaryViewMode: event.target.value as ViewMode } : current)} className="mt-1 w-full rounded-xl border border-[#123D2C]/15 p-3"><option value="entity_day">Entidade</option><option value="day_entity">Dia</option></select></section>}
 
+
+                  {settingsSection === "aviso-novo" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Novo agendamento</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.newBookingEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, newBookingEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.newBookingWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, newBookingWhatsapp: v } : p)} label="WhatsApp" /></div><button type="button" onClick={() => setSettingsSection("resumo")} className="mt-3 w-full rounded-xl bg-white p-2 font-bold text-[#123D2C]">Voltar aos avisos</button></section>}
+                  {settingsSection === "aviso-vinculo" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Solicitação de vínculo</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.linkRequestEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, linkRequestEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.linkRequestWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, linkRequestWhatsapp: v } : p)} label="WhatsApp" /></div><button type="button" onClick={() => setSettingsSection("resumo")} className="mt-3 w-full rounded-xl bg-white p-2 font-bold text-[#123D2C]">Voltar aos avisos</button></section>}
+                  {settingsSection === "aviso-troca" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Troca de Entidade</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.entityChangeEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, entityChangeEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.entityChangeWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, entityChangeWhatsapp: v } : p)} label="WhatsApp" /></div><button type="button" onClick={() => setSettingsSection("resumo")} className="mt-3 w-full rounded-xl bg-white p-2 font-bold text-[#123D2C]">Voltar aos avisos</button></section>}
+                  {settingsSection === "aviso-reagendamento" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Reagendamento</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.rescheduleEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, rescheduleEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.rescheduleWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, rescheduleWhatsapp: v } : p)} label="WhatsApp" /></div><button type="button" onClick={() => setSettingsSection("resumo")} className="mt-3 w-full rounded-xl bg-white p-2 font-bold text-[#123D2C]">Voltar aos avisos</button></section>}
+                  {settingsSection === "aviso-cancelamento" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Cancelamento</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.cancellationEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, cancellationEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.cancellationWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, cancellationWhatsapp: v } : p)} label="WhatsApp" /></div><button type="button" onClick={() => setSettingsSection("resumo")} className="mt-3 w-full rounded-xl bg-white p-2 font-bold text-[#123D2C]">Voltar aos avisos</button></section>}
                   {settingsSection === "avisos" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Avisos operacionais pelo WhatsApp</p><div className="mt-3 rounded-xl bg-white p-3 text-sm ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Lembretes dos Consulentes</p></div><div className="mt-3"><Toggle checked={settingsDraft.cavalinhoDailyWhatsappEnabled} onChange={(checked) => { setSettingsDraft((current) => current ? { ...current, cavalinhoDailyWhatsappEnabled: checked } : current); if (checked) { setCavalinhoPickerPage(1); setShowCavalinhoPicker(true); } }} label="Enviar aos Cavalinhos a lista dos próprios Consulentes" /></div><button type="button" onClick={() => { setCavalinhoPickerPage(1); setShowCavalinhoPicker(true); }} className="mt-3 w-full rounded-xl bg-white px-3 py-2 text-sm font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">Selecionar Entidades/Cavalinhos ({settingsDraft.cavalinhoNoticeEntityIds.length})</button><label className="mt-3 grid gap-1 text-sm font-black text-[#123D2C]">Horário do envio aos Cavalinhos<input type="time" value={settingsDraft.cavalinhoDailyWhatsappTime} onChange={(event) => setSettingsDraft((current) => current ? { ...current, cavalinhoDailyWhatsappTime: event.target.value } : current)} className="rounded-xl border border-[#123D2C]/15 bg-white p-3" /></label><div className="mt-4"><Toggle checked={settingsDraft.receptionDailyWhatsappEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, receptionDailyWhatsappEnabled: checked } : current)} label="Enviar à Recepção o resumo por Entidade/Cavalinho" /></div><label className="mt-2 grid gap-1 text-sm font-black text-[#123D2C]">Horário do envio à Recepção<input type="time" value={settingsDraft.receptionDailyWhatsappTime} onChange={(event) => setSettingsDraft((current) => current ? { ...current, receptionDailyWhatsappTime: event.target.value } : current)} className="rounded-xl border border-[#123D2C]/15 bg-white p-3" /></label></section>}
                 </div>
               )}
               {settingsSection && (
-                <button disabled={saving || settingsDraft.automaticDispatchWeekdays.length === 0} className="rounded-xl bg-[#123D2C] px-4 py-3 font-black text-white disabled:opacity-50">
+                <button disabled={saving || (!(settingsSection === "resumo" || settingsSection?.startsWith("aviso-")) && settingsDraft.automaticDispatchWeekdays.length === 0)} className="rounded-xl bg-[#123D2C] px-4 py-3 font-black text-white disabled:opacity-50">
                   {saving ? "Salvando..." : "Salvar configurações"}
                 </button>
               )}

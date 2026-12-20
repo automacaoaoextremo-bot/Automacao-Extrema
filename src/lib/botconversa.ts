@@ -1471,7 +1471,7 @@ export async function sendTucxaAppointmentWhatsapp(
   }
 
   const flowId = input.kind === "reschedule"
-    ? firstEnv("BOTCONVERSA_TUCXA_RESCHEDULE_RECEPTION_FLOW_ID")
+    ? firstEnv("BOTCONVERSA_TUCXA_RESCHEDULE_CONSULENTE_FLOW_ID")
     : input.kind === "reception_booking"
     ? firstEnv("BOTCONVERSA_TUCXA_RECEPTION_BOOKING_FLOW_ID", "BOTCONVERSA_TUCXA_RECEPTION_BOOKING_FLOW")
     : input.kind === "reminder"

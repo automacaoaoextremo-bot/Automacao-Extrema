@@ -70,6 +70,7 @@ export type PilotPersonPreferences = {
   receptionLinkRequestChannels: string[];
   receptionEntityChangeChannels: string[];
   receptionRescheduleChannels: string[];
+  receptionCancellationChannels: string[];
   receptionSummaryViewMode: "entity_day" | "day_entity" | "both";
   receptionEntityOrderMode: "alphabetical" | "custom";
   receptionOpenAcolhimentoOnLogin: boolean;
@@ -593,7 +594,7 @@ export async function loadPilotSettings(organizationId: string): Promise<PilotSe
 export async function loadPilotPersonPreferences(organizationId: string, personId: string): Promise<PilotPersonPreferences> {
   const { data, error } = await supabaseAdmin
     .from("oh_tucxa_pilot_person_preferences")
-    .select("default_entity_id, default_entity_changed_at, allow_different_entity, allow_filho_corrente_booking, pilot_declared_first_time, reminder_whatsapp_enabled, reminder_offsets_hours, reception_summary_channels, reception_new_booking_channels, reception_link_request_channels, reception_entity_change_channels, reception_reschedule_channels, reception_summary_view_mode, reception_entity_order_mode, reception_open_acolhimento_on_login, consulente_open_upcoming_on_login")
+    .select("default_entity_id, default_entity_changed_at, allow_different_entity, allow_filho_corrente_booking, pilot_declared_first_time, reminder_whatsapp_enabled, reminder_offsets_hours, reception_summary_channels, reception_new_booking_channels, reception_link_request_channels, reception_entity_change_channels, reception_reschedule_channels, reception_cancellation_channels, reception_summary_view_mode, reception_entity_order_mode, reception_open_acolhimento_on_login, consulente_open_upcoming_on_login")
     .eq("organization_id", organizationId)
     .eq("person_id", personId)
     .maybeSingle();
@@ -608,7 +609,7 @@ export async function loadPilotPersonPreferences(organizationId: string, personI
     reminderOffsetsHours: positiveHourList(data?.reminder_offsets_hours, []),
     receptionSummaryChannels: Array.isArray(data?.reception_summary_channels)
       ? data.reception_summary_channels.map(asText).filter((item) => item === "email" || item === "whatsapp")
-      : [],
+      : ["whatsapp"],
     receptionNewBookingChannels: Array.isArray(data?.reception_new_booking_channels)
       ? data.reception_new_booking_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
     receptionLinkRequestChannels: Array.isArray(data?.reception_link_request_channels)
@@ -617,7 +618,9 @@ export async function loadPilotPersonPreferences(organizationId: string, personI
       ? data.reception_entity_change_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
     receptionRescheduleChannels: Array.isArray(data?.reception_reschedule_channels)
       ? data.reception_reschedule_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
-    receptionSummaryViewMode: viewMode(data?.reception_summary_view_mode),
+    receptionCancellationChannels: Array.isArray(data?.reception_cancellation_channels)
+      ? data.reception_cancellation_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
+    receptionSummaryViewMode: data ? viewMode(data.reception_summary_view_mode) : "entity_day",
     receptionEntityOrderMode: data?.reception_entity_order_mode === "alphabetical" ? "alphabetical" : "custom",
     receptionOpenAcolhimentoOnLogin: data?.reception_open_acolhimento_on_login !== false,
     consulenteOpenUpcomingOnLogin: data?.consulente_open_upcoming_on_login !== false,
@@ -653,6 +656,8 @@ export async function savePilotPersonPreferences(
       ? current.receptionEntityChangeChannels : Array.from(new Set(input.receptionEntityChangeChannels.filter((item) => item === "email" || item === "whatsapp"))),
     reception_reschedule_channels: input.receptionRescheduleChannels === undefined
       ? current.receptionRescheduleChannels : Array.from(new Set(input.receptionRescheduleChannels.filter((item) => item === "email" || item === "whatsapp"))),
+    reception_cancellation_channels: input.receptionCancellationChannels === undefined
+      ? current.receptionCancellationChannels : Array.from(new Set(input.receptionCancellationChannels.filter((item) => item === "email" || item === "whatsapp"))),
     reception_summary_view_mode: input.receptionSummaryViewMode ?? current.receptionSummaryViewMode,
     reception_entity_order_mode: input.receptionEntityOrderMode ?? current.receptionEntityOrderMode,
     reception_open_acolhimento_on_login: input.receptionOpenAcolhimentoOnLogin ?? current.receptionOpenAcolhimentoOnLogin,
