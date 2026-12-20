@@ -618,7 +618,7 @@ export async function loadPilotPersonPreferences(organizationId: string, personI
     receptionRescheduleChannels: Array.isArray(data?.reception_reschedule_channels)
       ? data.reception_reschedule_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
     receptionSummaryViewMode: viewMode(data?.reception_summary_view_mode),
-    receptionEntityOrderMode: data?.reception_entity_order_mode === "custom" ? "custom" : "alphabetical",
+    receptionEntityOrderMode: data?.reception_entity_order_mode === "alphabetical" ? "alphabetical" : "custom",
     receptionOpenAcolhimentoOnLogin: data?.reception_open_acolhimento_on_login !== false,
     consulenteOpenUpcomingOnLogin: data?.consulente_open_upcoming_on_login !== false,
   };
