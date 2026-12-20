@@ -37,7 +37,7 @@ import { appointmentBeneficentPizzaMessage, appointmentChristmasBasketMessage, a
 import { firstTwoPersonNames } from "@/lib/organizacao-em-harmonia/person-display";
 import { buildTucxaConfirmationUrl } from "@/lib/organizacao-em-harmonia/tucxa-confirmation-link";
 import { sendNewBookingReceptionNotices } from "@/lib/organizacao-em-harmonia/tucxa-new-booking-notice";
-import { sendTucxaReceptionEventNotice, sendTucxaCancellationReceptionNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
+import { sendTucxaReceptionEventNotice, sendTucxaCancellationReceptionNotice, sendTucxaAppointmentEventEmail } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 
 export const dynamic = "force-dynamic";
 
@@ -2391,6 +2391,7 @@ export async function POST(request: Request) {
         receptionLinkRequestChannels: parseChannels(body.linkRequestChannels),
         receptionEntityChangeChannels: parseChannels(body.entityChangeChannels),
         receptionRescheduleChannels: parseChannels(body.rescheduleChannels),
+        receptionCancellationChannels: Array.isArray(body.cancellationChannels) ? parseChannels(body.cancellationChannels) : undefined,
         receptionSummaryViewMode: mode,
         receptionEntityOrderMode: asText(body.entityOrderMode) === "custom" ? "custom" : "alphabetical",
         receptionOpenAcolhimentoOnLogin: asBoolean(body.openAcolhimentoOnLogin, true),
@@ -2405,7 +2406,7 @@ export async function POST(request: Request) {
       }
       const { data: current, error: lookupError } = await supabaseAdmin
         .from("oh_consulente_appointments")
-        .select("id,person_id,entity_id,appointment_date,consulente_name,whatsapp,notification_contact_whatsapp,status,arrival_status,forwarded_at,metadata")
+        .select("id,person_id,entity_id,appointment_date,consulente_name,whatsapp,email,notification_contact_type,notification_contact_whatsapp,status,arrival_status,forwarded_at,metadata")
         .eq("organization_id", context.organizationId)
         .eq("id", appointmentId)
         .maybeSingle();
@@ -2491,15 +2492,7 @@ export async function POST(request: Request) {
         sent: false, status: "disabled", error: "Envio automatico ainda desabilitado."
       };
       if (process.env.VERCEL_ENV === "production" && process.env.TUCXA_AG30_RESCHEDULE_WHATSAPP_ENABLED === "true") {
-        let recipient = normalizeBrazilPhone(current.whatsapp);
-        if (personId) {
-          const { data: recipientPerson, error: recipientError } = await supabaseAdmin.from("oh_people")
-            .select("whatsapp,normalized_whatsapp").eq("organization_id", context.organizationId)
-            .eq("id", personId).maybeSingle();
-          if (recipientError) console.error("[AG30 reagendamento pessoa]", recipientError);
-          else recipient = normalizeBrazilPhone(recipientPerson?.normalized_whatsapp || recipientPerson?.whatsapp) || recipient;
-        }
-        if (!recipient) recipient = normalizeBrazilPhone(current.notification_contact_whatsapp);
+        const recipient = normalizeBrazilPhone(current.notification_contact_whatsapp || current.whatsapp);
         if (recipient.length === 11) {
           const { data: targetEntity, error: targetEntityError } = await supabaseAdmin.from("oh_spiritual_entities")
             .select("name").eq("organization_id", context.organizationId).eq("id", targetEntityId).maybeSingle();
@@ -2510,6 +2503,25 @@ export async function POST(request: Request) {
           notification = { sent: sent.sent, status: sent.sent ? "sent" : "failed", error: sent.error };
         } else notification = { sent: false, status: "missing_whatsapp", error: "Nao ha WhatsApp de contato valido." };
       }
+      let emailSent = false;
+      if (process.env.VERCEL_ENV === "production") {
+        try {
+          let email = asText(current.email);
+          if (!email && personId && current.notification_contact_type !== "alternate") {
+            const { data: contact, error: contactError } = await supabaseAdmin.from("oh_people")
+              .select("notification_email,email").eq("organization_id", context.organizationId)
+              .eq("id", personId).eq("active", true).maybeSingle();
+            if (!contactError) email = asText(contact?.notification_email || contact?.email);
+          }
+          if (email) emailSent = await sendTucxaAppointmentEventEmail(email, "reschedule", [
+            "TUCXA — Reagendamento", `Consulente: ${asText(current.consulente_name)}`,
+            `Data anterior: ${asText(current.appointment_date)}`, `Nova data: ${targetDate}`,
+            `Entidade: ${catalog?.find(e => asText(e.id) === targetEntityId)?.name || "TUCXA"}`,
+            `Confirmação: ${confirmationUrl}`
+          ].join("\n"));
+        } catch { console.error("[AG43 reagendamento] falha no aviso por e-mail"); }
+      }
+      console.info("[AG43 reagendamento] canais", { whatsappSent: notification.sent, emailSent });
       await sendTucxaReceptionEventNotice({ organizationId: context.organizationId,
         eventId: crypto.randomUUID(), kind: "reschedule", details: [
           "TUCXA — REAGENDAMENTO", `Consulente: ${asText(current.consulente_name)}`,
@@ -2518,7 +2530,7 @@ export async function POST(request: Request) {
           `Nova Entidade: ${catalog?.find(e => asText(e.id) === targetEntityId)?.name || "Entidade"} · ordem ${confirmed?.confirmed_order ?? "não informada"}`].join("\n") });
       return NextResponse.json({ ok: true, appointmentId, appointmentDate: targetDate,
         entityId: targetEntityId, order: confirmed?.confirmed_order ?? null,
-        confirmationUrl, notification,
+        confirmationUrl, notification, emailSent,
         message: notification.sent
           ? "Reagendamento salvo. Fluxo do BotConversa acionado; confira a entrega nos registros do provedor."
           : "Reagendamento salvo. Aviso automatico nao confirmado; use o link individual para contato manual." });

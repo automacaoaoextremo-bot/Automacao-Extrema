@@ -1,6 +1,5 @@
 /** AG28 — avisos à Recepção, sempre opt-in, auditados e desligados no Preview. */
 import nodemailer from "nodemailer";
-import { receptionEventChannels } from "@/lib/organizacao-em-harmonia/tucxa-ag41-history";
 import { bookingOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadPilotPersonPreferences, normalizeBrazilPhone } from "@/lib/organizacao-em-harmonia/tucxa-appointment-pilot";
@@ -23,7 +22,8 @@ const validEmail = (x: unknown) => {
   const v = asText(x).toLowerCase();
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) && !v.endsWith("@organizacao-em-harmonia.local") ? v : "";
 };
-async function sendEmail(to: string, kind: Kind, details: string) {
+export async function sendTucxaAppointmentEventEmail(to: string, kind: Kind, details: string) {
+  if (process.env.VERCEL_ENV !== "production" || !validEmail(to)) return false;
   const host = process.env.SMTP_HOST, user = process.env.SMTP_USER, pass = process.env.SMTP_PASS;
   if (!host || !user || !pass) return false;
   try {
@@ -40,7 +40,10 @@ export async function sendTucxaReceptionEventNotice(input: {
   organizationId: string; eventId: string; kind: Kind; details: string;
 }) {
   // Sem automatismo no Preview; um único controle administrativo para todos os canais.
-  if (process.env.VERCEL_ENV !== "production" || process.env.TUCXA_AG28_NOTICES_ENABLED !== "true") return;
+  if (process.env.VERCEL_ENV !== "production" || process.env.TUCXA_AG28_NOTICES_ENABLED !== "true") {
+    console.info("[AG43 avisos] envio desabilitado", { kind: input.kind, production: process.env.VERCEL_ENV === "production", enabled: process.env.TUCXA_AG28_NOTICES_ENABLED === "true" });
+    return;
+  }
   try {
     const { data: memberships, error: membershipError } = await supabaseAdmin.from("oh_memberships")
       .select("person_id,role_id,status,agenda_viva_profile").eq("organization_id", input.organizationId).eq("active", true);
@@ -63,12 +66,14 @@ export async function sendTucxaReceptionEventNotice(input: {
     let claimed = 0;
     for (const row of contacts) {
       const personId = asText(row.person.id);
-      const preferences = await loadPilotPersonPreferences(input.organizationId, personId);
+      let preferences;
+      try { preferences = await loadPilotPersonPreferences(input.organizationId, personId); }
+      catch { console.error("[AG43 avisos] falha ao consultar preferências"); continue; }
       const specific = input.kind === "link_request" ? preferences.receptionLinkRequestChannels
         : input.kind === "entity_change" ? preferences.receptionEntityChangeChannels
-        : input.kind === "reschedule" ? preferences.receptionRescheduleChannels : [];
-      // AG41: individual booking opt-in covers lifecycle events; link requests remain separate.
-      const channels = receptionEventChannels(input.kind, specific, preferences.receptionNewBookingChannels);
+        : input.kind === "reschedule" ? preferences.receptionRescheduleChannels : preferences.receptionCancellationChannels;
+      // AG43: cada tipo tem autorização individual.
+      const channels = [...new Set(specific)];
       for (const channel of channels) {
         if (channel !== "email" && channel !== "whatsapp") continue;
         if (channel === "whatsapp" && process.env.TUCXA_AG28_RECEPTION_WHATSAPP_ENABLED !== "true") continue;
@@ -81,7 +86,7 @@ export async function sendTucxaReceptionEventNotice(input: {
         if (claimError?.code === "23505") continue;
         if (claimError) { console.error("[AG28 claim]", claimError); continue; }
         claimed += 1;
-        const sent = channel === "email" ? await sendEmail(address, input.kind, input.details)
+        const sent = channel === "email" ? await sendTucxaAppointmentEventEmail(address, input.kind, input.details)
           : (await sendTucxaReceptionEventWhatsapp({
               kind: input.kind, whatsapp: address, recipientName: asText(row.person.full_name), details: input.details,
             })).sent;
@@ -126,7 +131,7 @@ export async function sendTucxaCancellationReceptionNotice(organizationId: strin
     let whatsappSent = false;
     // Stored notification contact is the booking's designated recipient; do not
     // infer an address from names or search other relatives.
-    if (email) emailSent = email === TUCXA_AUDIT_EMAIL ? auditSent : await sendEmail(email, "cancellation", details);
+    if (email) emailSent = email === TUCXA_AUDIT_EMAIL ? auditSent : await sendTucxaAppointmentEventEmail(email, "cancellation", details);
     if (phone && process.env.TUCXA_AG42_CANCELLATION_WHATSAPP_ENABLED === "true") {
       whatsappSent = (await sendTucxaReceptionEventWhatsapp({ kind: "cancellation_consulente",
         whatsapp: phone, recipientName: asText(data.notification_contact_name) || input.name, details })).sent;
