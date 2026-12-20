@@ -2,11 +2,11 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { PHOTO_CONSENT_VERSION, photoConsentKey, parsePhotoConsent, type PhotoConsent } from "@/lib/presenca-photo-consent";
 import { AeSolutionHeader } from "@/components/ae-solution-header";
-import { PresencaMemoryPreview } from "@/components/presenca-memory-preview";
+import { PresencaMemoryGallery, PresencaMemoryPreview } from "@/components/presenca-memory-preview";
 import { looksLikeVideo, videoMime, VIDEO_MAX_BYTES, type MediaKind } from "@/lib/presenca-media";
 import { sendPresencaVideo, type VideoReservation } from "@/lib/presenca-video-browser";
 
-type Photo = { id: string; url: string; author_name: string; caption: string; media_kind?: MediaKind };
+type Photo = { id: string; url: string; author_name: string; caption: string; media_kind?: MediaKind; mime_type?: string };
 type Payload = { name: string; open: boolean; videosOpen?: boolean; photos?: Photo[]; more?: boolean; albumHref?: string; error?: string };
 type Item = { id: string; file: File; status: "waiting" | "sending" | "done" | "failed"; error?: string; stage?: string };
 async function jpeg(file: File) {
@@ -130,10 +130,10 @@ export function PresencaPhotoPublic({slug, album=false}:{slug:string;album?:bool
       <h1 className="text-xl font-black leading-tight sm:text-2xl">{album?"Álbum de memórias":"A festa passa. As lembranças ficam!"}</h1>
       {loading?<p>Carregando…</p>:error?<p role="alert" className="rounded-xl bg-rose-100 p-3">{error} <button className="underline" onClick={()=>window.location.reload()}>Tentar novamente</button></p>:!data?.open?<p className="rounded-xl bg-white p-4">{album?"O álbum ainda não foi liberado pela organização.":"O recebimento de lembranças está fechado neste momento."}</p>:album?<>
         <p className="text-sm">Lembranças compartilhadas pelos convidados.</p>
-        <div className="grid grid-cols-2 gap-2">{data.photos?.map(p=><figure key={p.id} className="overflow-hidden rounded-xl bg-white p-2">
-          <PresencaMemoryPreview url={p.url} caption={p.caption} kind={p.media_kind}/>
+        <PresencaMemoryGallery key={page} items={data.photos ?? []}><div className="grid grid-cols-2 gap-2">{data.photos?.map(p=><figure key={p.id} className="overflow-hidden rounded-xl bg-white p-2">
+          <PresencaMemoryPreview id={p.id} url={p.url} caption={p.caption} kind={p.media_kind}/>
           <figcaption className="break-words text-sm">{p.caption}{p.author_name&&<span className="block">— {p.author_name}</span>}</figcaption>
-        </figure>)}</div>
+        </figure>)}</div></PresencaMemoryGallery>
         {!data.photos?.length&&<p>Nenhuma lembrança publicada nesta página.</p>}
         <div className="flex flex-wrap gap-2"><button className={button} disabled={page===0} onClick={()=>setPage(p=>p-1)}>Anterior</button><button className={button} disabled={!data.more} onClick={()=>setPage(p=>p+1)}>Próxima</button><button className={button} onClick={()=>window.location.reload()}>Atualizar</button></div>
       </>:<>
