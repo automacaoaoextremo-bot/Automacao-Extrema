@@ -4,6 +4,9 @@ import { receptionEventChannels } from "@/lib/organizacao-em-harmonia/tucxa-ag41
 import { bookingOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { loadPilotPersonPreferences, normalizeBrazilPhone } from "@/lib/organizacao-em-harmonia/tucxa-appointment-pilot";
+import { resolveAppointmentCapabilities, isReceptionRole } from "@/lib/organizacao-em-harmonia/appointment-permissions";
+import { sendTucxaAppointmentAuditEmail, TUCXA_AUDIT_EMAIL } from "@/lib/organizacao-em-harmonia/tucxa-appointment-audit-email";
+import { cancellationMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag42-cancellation";
 import { sendTucxaReceptionEventWhatsapp } from "@/lib/botconversa";
 
 type Kind = "link_request" | "entity_change" | "reschedule" | "cancellation";
@@ -13,7 +16,7 @@ function reception(profile: unknown) {
   const p = profile as Record<string, unknown>;
   if (p.supportsReception === true || p.isReception === true || asText(p.pilotAccessKind).toLowerCase() === "recepcao") return true;
   return [p.functions, p.selectedFunctions, p.functionSlugs].some((source) => Array.isArray(source) && source.some((item) =>
-    asText(typeof item === "object" && item ? (item as Record<string, unknown>).slug || (item as Record<string, unknown>).name : item)
+    asText(typeof item === "object" && item ? (item as Record<string, unknown>).slug || (item as Record<string, unknown>).name || (item as Record<string, unknown>).label : item)
       .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().includes("recepc")));
 }
 const validEmail = (x: unknown) => {
@@ -40,11 +43,13 @@ export async function sendTucxaReceptionEventNotice(input: {
   if (process.env.VERCEL_ENV !== "production" || process.env.TUCXA_AG28_NOTICES_ENABLED !== "true") return;
   try {
     const { data: memberships, error: membershipError } = await supabaseAdmin.from("oh_memberships")
-      .select("person_id,agenda_viva_profile").eq("organization_id", input.organizationId).eq("active", true);
+      .select("person_id,role_id,status,agenda_viva_profile").eq("organization_id", input.organizationId).eq("active", true);
     if (membershipError) throw membershipError;
-    const ids = [...new Set((memberships || []).filter((row) => reception(row.agenda_viva_profile))
+    const { data: roles, error: roleError } = await supabaseAdmin.from("oh_roles").select("id,name,slug,active").eq("organization_id", input.organizationId).eq("active", true);
+    if (roleError) throw roleError;
+    const ids = [...new Set((memberships || []).filter((row) => asText(row.status).toLowerCase() === "ativo" && (reception(row.agenda_viva_profile) || resolveAppointmentCapabilities({ profile: row.agenda_viva_profile, roles: roles ?? [] }).canReception || (roles ?? []).some(role => role.id === row.role_id && isReceptionRole(role))))
       .map((row) => asText(row.person_id)).filter(Boolean))];
-    if (!ids.length) return;
+    if (!ids.length) { console.warn("[AG42 recepcao] nenhum destinatario elegivel", input.kind); return; }
     const { data: people, error: peopleError } = await supabaseAdmin.from("oh_people")
       .select("id,full_name,whatsapp,normalized_whatsapp,email,notification_email")
       .eq("organization_id", input.organizationId).eq("active", true).in("id", ids);
@@ -55,6 +60,7 @@ export async function sendTucxaReceptionEventNotice(input: {
     }));
     const duplicates = (channel: "email" | "whatsapp", value: string) =>
       contacts.filter((r) => r[channel] === value).length > 1;
+    let claimed = 0;
     for (const row of contacts) {
       const personId = asText(row.person.id);
       const preferences = await loadPilotPersonPreferences(input.organizationId, personId);
@@ -74,34 +80,60 @@ export async function sendTucxaReceptionEventNotice(input: {
         });
         if (claimError?.code === "23505") continue;
         if (claimError) { console.error("[AG28 claim]", claimError); continue; }
+        claimed += 1;
         const sent = channel === "email" ? await sendEmail(address, input.kind, input.details)
           : (await sendTucxaReceptionEventWhatsapp({
               kind: input.kind, whatsapp: address, recipientName: asText(row.person.full_name), details: input.details,
             })).sent;
-        await supabaseAdmin.from("oh_tucxa_ag28_event_dispatches")
+        const { error: updateError } = await supabaseAdmin.from("oh_tucxa_ag28_event_dispatches")
           .update({ status: sent ? "sent" : "error", error: sent ? null : "Envio não confirmado. Verificar manualmente.",
             sent_at: sent ? new Date().toISOString() : null, updated_at: new Date().toISOString() })
           .eq("event_id", input.eventId).eq("recipient_person_id", personId).eq("channel", channel);
+        if (updateError) console.error("[AG42 log de aviso]", updateError.code);
       }
     }
+    console.info("[AG42 recepcao] avisos registrados", { kind: input.kind, recipients: contacts.length, claimed });
   } catch (error) { console.error("[AG28 avisos recepcao]", error); }
 }
 
-/** AG41: called only after an actual cancellation was persisted. */
+/** AG42: only after a successful cancellation transition; no historical replay. */
 export async function sendTucxaCancellationReceptionNotice(organizationId: string, appointmentId: string) {
-  if (process.env.VERCEL_ENV !== "production" || process.env.TUCXA_AG28_NOTICES_ENABLED !== "true") return;
+  if (process.env.VERCEL_ENV !== "production") return;
   try {
     const { data, error } = await supabaseAdmin.from("oh_consulente_appointments")
-      .select("id,consulente_name,appointment_date,entity_id,metadata,status,cancellation_reason")
+      .select("id,consulente_name,appointment_date,entity_id,metadata,status,cancellation_reason,person_id,email,whatsapp,notification_contact_type,notification_contact_name,notification_contact_whatsapp")
       .eq("organization_id", organizationId).eq("id", appointmentId).maybeSingle();
     if (error) throw error;
     if (!data || data.status !== "cancelado") return;
-    const { data: entity } = await supabaseAdmin.from("oh_spiritual_entities").select("name")
+    const { data: entity, error: entityError } = await supabaseAdmin.from("oh_spiritual_entities").select("name")
       .eq("organization_id", organizationId).eq("id", data.entity_id).maybeSingle();
-    await sendTucxaReceptionEventNotice({ organizationId, eventId: crypto.randomUUID(), kind: "cancellation",
-      details: ["TUCXA — CANCELAMENTO", `Consulente: ${data.consulente_name}`,
-        `Data: ${data.appointment_date}`, `Entidade: ${entity?.name || "Entidade"}`,
-        `Ordem de agendamento: ${bookingOrder(data.metadata) ?? "não informada"}`,
-        "Vaga liberada; as demais posições permanecem inalteradas."].join("\n") });
-  } catch (error) { console.error("[AG41 aviso cancelamento]", error); }
+    if (entityError) console.error("[AG42 entidade do cancelamento]", entityError.code);
+    const input = { name: asText(data.consulente_name), date: asText(data.appointment_date),
+      entity: asText(entity?.name) || "Entidade não informada", order: bookingOrder(data.metadata) };
+    const details = cancellationMessage(input);
+    const audit = cancellationMessage({ ...input, reason: asText(data.cancellation_reason) });
+    // Separate the administrative copy from recipient and reception opt-ins.
+    const auditSent = await sendTucxaAppointmentAuditEmail({ event: "Cancelamento de agendamento", message: audit });
+    let email = validEmail(data.email);
+    if (!email && data.notification_contact_type !== "alternate" && data.person_id) {
+      const { data: person, error: contactError } = await supabaseAdmin.from("oh_people")
+        .select("notification_email,email").eq("organization_id", organizationId).eq("id", data.person_id).eq("active", true).maybeSingle();
+      if (contactError) console.error("[AG42 contato email]", contactError.code);
+      email = validEmail(person?.notification_email) || validEmail(person?.email);
+    }
+    const phone = normalizeBrazilPhone(data.notification_contact_whatsapp || data.whatsapp);
+    let emailSent = false;
+    let whatsappSent = false;
+    // Stored notification contact is the booking's designated recipient; do not
+    // infer an address from names or search other relatives.
+    if (email) emailSent = email === TUCXA_AUDIT_EMAIL ? auditSent : await sendEmail(email, "cancellation", details);
+    if (phone && process.env.TUCXA_AG42_CANCELLATION_WHATSAPP_ENABLED === "true") {
+      whatsappSent = (await sendTucxaReceptionEventWhatsapp({ kind: "cancellation_consulente",
+        whatsapp: phone, recipientName: asText(data.notification_contact_name) || input.name, details })).sent;
+    }
+    console.info("[AG42 cancelamento] canais", { appointmentId, auditSent, emailConfigured: !!email, emailSent,
+      whatsappConfigured: !!phone, whatsappEnabled: process.env.TUCXA_AG42_CANCELLATION_WHATSAPP_ENABLED === "true", whatsappSent,
+      receptionEnabled: process.env.TUCXA_AG28_NOTICES_ENABLED === "true" });
+    await sendTucxaReceptionEventNotice({ organizationId, eventId: crypto.randomUUID(), kind: "cancellation", details });
+  } catch (error) { console.error("[AG42 aviso cancelamento]", error); }
 }

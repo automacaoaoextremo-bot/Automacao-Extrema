@@ -2525,6 +2525,7 @@ export async function POST(request: Request) {
     }
 
     if (action === "finalize-operational-stage") {
+      if (settings.serviceOrderMode === "booking") return NextResponse.json({ error: "A finalização manual não se aplica à ordem de agendamento.", requestId: code }, { status: 409 });
       const stage = asText(body.stage);
       const date = asText(body.appointmentDate);
       if (!["triage", "forwarding"].includes(stage) || !/^\d{4}-\d{2}-\d{2}$/.test(date)
@@ -3627,7 +3628,6 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Agendamento não localizado.", requestId: code }, { status: 404 });
       }
       await sendTucxaCancellationReceptionNotice(context.organizationId, appointmentId);
-      void sendTucxaAppointmentAuditEmail({ event: "Cancelamento de agendamento", appointmentDate: "", details: reason });
       return NextResponse.json({ ok: true, message: "Agendamento cancelado e vaga liberada." });
     }
 

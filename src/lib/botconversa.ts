@@ -1875,7 +1875,7 @@ export async function sendTucxaOperationalSummaryWhatsapp(
  * Não é habilitado por esta função; o chamador exige opt-in e controles de produção.
  */
 export async function sendTucxaReceptionEventWhatsapp(input: {
-  kind: "link_request" | "entity_change" | "reschedule" | "cancellation";
+  kind: "link_request" | "entity_change" | "reschedule" | "cancellation" | "cancellation_consulente";
   whatsapp: string;
   recipientName: string;
   details: string;
@@ -1887,8 +1887,12 @@ export async function sendTucxaReceptionEventWhatsapp(input: {
       ? firstEnv("BOTCONVERSA_TUCXA_ENTITY_CHANGE_RECEPTION_FLOW_ID")
       : input.kind === "cancellation"
         ? firstEnv("BOTCONVERSA_TUCXA_CANCELLATION_RECEPTION_FLOW_ID")
-        : firstEnv("BOTCONVERSA_TUCXA_RESCHEDULE_RECEPTION_FLOW_ID");
-  const fieldId = firstEnv("BOTCONVERSA_TUCXA_RECEPTION_EVENT_DETAILS_FIELD_ID");
+        : input.kind === "cancellation_consulente"
+          ? firstEnv("BOTCONVERSA_TUCXA_CANCELLATION_CONSULENTE_FLOW_ID")
+          : firstEnv("BOTCONVERSA_TUCXA_RESCHEDULE_RECEPTION_FLOW_ID");
+  const fieldId = input.kind === "cancellation_consulente"
+    ? firstEnv("BOTCONVERSA_TUCXA_CANCELLATION_CONSULENTE_DETAILS_FIELD_ID")
+    : firstEnv("BOTCONVERSA_TUCXA_RECEPTION_EVENT_DETAILS_FIELD_ID");
   if (!isConfigured(flowId) || !isConfigured(fieldId)) return { sent: false, error: "Fluxo/campo AG28 não configurado." };
   try {
     const subscriber = await findOrCreateTucxaSubscriber({
@@ -1896,7 +1900,7 @@ export async function sendTucxaReceptionEventWhatsapp(input: {
       whatsapp: input.whatsapp, appointmentDate: new Date().toISOString().slice(0, 10), entityName: "Recepção TUCXA",
     });
     if (!subscriber.subscriberId) return { sent: false, error: subscriber.error };
-    const steps = await setCustomFields(subscriber.subscriberId, [{ fieldId, label: "tucxa_evento_recepcao", value: input.details }]);
+    const steps = await setCustomFields(subscriber.subscriberId, [{ fieldId, label: input.kind === "cancellation_consulente" ? "tucxa_cancelamento_consulente" : "tucxa_evento_recepcao", value: input.details }]);
     if (failedCustomFieldStep(steps)) return { sent: false, error: "Não foi possível preparar os campos de aviso." };
     const numeric = Number(flowId);
     const response = await botconversaRequest(`/api/v1/webhook/subscriber/${encodeURIComponent(subscriber.subscriberId)}/send_flow/`, {

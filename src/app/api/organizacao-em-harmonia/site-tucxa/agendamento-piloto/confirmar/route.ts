@@ -151,8 +151,6 @@ export async function POST(request: Request) {
       }).eq("id", appointment.id).neq("status", "cancelado").select("id").maybeSingle();
       if (error) throw error;
       if (cancelled?.id) await sendTucxaCancellationReceptionNotice(asText(appointment.organization_id), asText(appointment.id));
-      const declinedDetails = await loadTucxaConfirmationAppointment(token).catch(() => null);
-      void sendTucxaAppointmentAuditEmail({ event: "Cancelamento de agendamento", consulenteName: declinedDetails?.fullName, appointmentDate: declinedDetails?.appointmentDate, entityName: declinedDetails?.entityName, details: "Cancelado pelo link de confirmação." });
       return NextResponse.json({ ok: true, message: "Recebemos seu aviso. A vaga foi liberada." });
     }
 
