@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { sendTucxaCancellationReceptionNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
   addDaysIso,
@@ -262,10 +263,12 @@ export async function POST(request: Request) {
         .eq("organization_id", context.organizationId)
         .eq("person_id", context.personId)
         .eq("id", appointmentId)
+        .neq("status", "cancelado")
         .select("id")
         .maybeSingle();
       if (error) throw error;
       if (!data?.id) return NextResponse.json({ error: "Agendamento não localizado.", requestId: code }, { status: 404 });
+      await sendTucxaCancellationReceptionNotice(context.organizationId, appointmentId);
       return NextResponse.json({ ok: true, message: "Agendamento cancelado e vaga liberada." });
     }
 

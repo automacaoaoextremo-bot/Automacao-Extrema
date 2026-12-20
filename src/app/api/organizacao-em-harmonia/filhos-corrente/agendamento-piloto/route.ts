@@ -1,3 +1,4 @@
+import { AG41_MOVEMENT_SELECT, movementDescription } from "@/lib/organizacao-em-harmonia/tucxa-ag41-history";
 import { bookingOrder, communicationOrder, serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -36,7 +37,7 @@ import { appointmentBeneficentPizzaMessage, appointmentChristmasBasketMessage, a
 import { firstTwoPersonNames } from "@/lib/organizacao-em-harmonia/person-display";
 import { buildTucxaConfirmationUrl } from "@/lib/organizacao-em-harmonia/tucxa-confirmation-link";
 import { sendNewBookingReceptionNotices } from "@/lib/organizacao-em-harmonia/tucxa-new-booking-notice";
-import { sendTucxaReceptionEventNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
+import { sendTucxaReceptionEventNotice, sendTucxaCancellationReceptionNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 
 export const dynamic = "force-dynamic";
 
@@ -892,6 +893,26 @@ async function buildPayload(organizationId: string, receptionPersonId: string, s
     whatsapp: asText(person.whatsapp),
   }));
 
+  const { data: history, error: historyError } = await supabaseAdmin
+    .from("oh_tucxa_ag41_moved_positions").select(AG41_MOVEMENT_SELECT)
+    .eq("organization_id", organizationId).eq("appointment_date", selected).order("id");
+  if (historyError) throw historyError;
+  const catalogNames = new Map(entityCatalog.map(e => [e.id, e.name]));
+  const historicalPositions = (history ?? []).map(row => ({
+    id: `ag41-history-${row.id}`, personId: asText(row.person_id),
+    entityId: asText(row.entity_id), entityName: catalogNames.get(asText(row.entity_id)) || "Entidade",
+    consulenteName: asText(row.consulente_name), whatsapp: "",
+    appointmentDate: asText(row.appointment_date), appointmentTime: asText(row.appointment_time),
+    status: "cancelado", bookingChannel: "", confirmationStatus: "declined",
+    confirmationExpiresAt: "", confirmationSentAt: "", confirmationChannel: "", confirmedAt: "",
+    arrivalStatus: "pending", arrivedAt: "", arrivalOrder: null, forwardedAt: "", forwardedByPersonId: "",
+    cancelledAt: asText(row.moved_at), cancellationReason: movementDescription(row, catalogNames.get(asText(row.target_entity_id)) || "Entidade de destino"),
+    previousEntityId: "", previousEntityName: "", entityChangeReason: "", entityChangeMode: "", entityChangedAt: "",
+    notes: "", createdAt: asText(row.moved_at), order: Number(row.booking_order) || null,
+    archived: false, isFirstTimeAppointment: false, firstTimeIndicatorActive: false, excessAuthorizationLabel: "",
+    priorityFirstService: false, servicePriority: null, firstTimeOriginalEntityId: "", firstTimeOriginalEntityName: "",
+    historicalMovement: asText(row.movement),
+  }));
   const summary = summarizeAppointments(
     appointments.filter((item) => !item.archived),
     "date",
@@ -918,7 +939,7 @@ async function buildPayload(organizationId: string, receptionPersonId: string, s
     })),
     entityCatalog,
     cavalinhos,
-    appointments: appointments.filter((item) => !item.archived),
+    appointments: [...appointments.filter((item) => !item.archived), ...historicalPositions],
     receptionPreferences,
   };
 }
@@ -1972,7 +1993,7 @@ export async function POST(request: Request) {
       try {
         await sendNewBookingReceptionNotices({ organizationId: context.organizationId,
           appointmentId: reservation.appointment_id, fullName: appointmentPersonName,
-          appointmentDate, entityName: entity.name, confirmationUrl: link });
+          appointmentDate, entityName: entity.name, confirmationUrl: link, appointmentOrder: Number(reservation.confirmed_order) });
       } catch (noticeError) {
         const notice = asRecord(noticeError);
         console.error("[TUCXA AG32 aviso recepcao falhou apos reserva]", {
@@ -2493,8 +2514,8 @@ export async function POST(request: Request) {
         eventId: crypto.randomUUID(), kind: "reschedule", details: [
           "TUCXA — REAGENDAMENTO", `Consulente: ${asText(current.consulente_name)}`,
           `Data anterior: ${asText(current.appointment_date)}`, `Nova data: ${targetDate}`,
-          `Entidade anterior (ID): ${asText(current.entity_id)}`, `Nova Entidade (ID): ${targetEntityId}`,
-          `Agendamento: ${appointmentId}`].join("\n") });
+          `Entidade anterior: ${catalog?.find(e => asText(e.id) === asText(current.entity_id))?.name || "Entidade anterior"} · ordem ${bookingOrder(current.metadata) ?? "não informada"}`,
+          `Nova Entidade: ${catalog?.find(e => asText(e.id) === targetEntityId)?.name || "Entidade"} · ordem ${confirmed?.confirmed_order ?? "não informada"}`].join("\n") });
       return NextResponse.json({ ok: true, appointmentId, appointmentDate: targetDate,
         entityId: targetEntityId, order: confirmed?.confirmed_order ?? null,
         confirmationUrl, notification,
@@ -3007,8 +3028,7 @@ export async function POST(request: Request) {
       await sendTucxaReceptionEventNotice({ organizationId: context.organizationId, eventId: crypto.randomUUID(),
         kind: "entity_change", details: ["TUCXA — TROCA DE ENTIDADE",
           `Data: ${asText(appointments[0]?.appointment_date)}`, `Agendamentos alterados: ${totalChanged}`,
-          `Entidade anterior: ${entityNames.get(asText(appointments[0]?.entity_id)) || "Anterior"}`,
-          `Entidade nova: ${newEntityName}`, `Motivo: ${reason}`].join("\n") });
+          ...appointments.map(a => `${asText(a.consulente_name)}: ${entityNames.get(asText(a.entity_id)) || "Anterior"} (ordem ${bookingOrder(a.metadata) ?? "não informada"}) → ${newEntityName} (ordem ${changedOrderByAppointmentId.get(asText(a.id)) ?? "não informada"})`), `Motivo: ${reason}`].join("\n") });
       return NextResponse.json({
         ok: true,
         changed: totalChanged,
@@ -3595,6 +3615,7 @@ export async function POST(request: Request) {
         })
         .eq("organization_id", context.organizationId)
         .eq("id", appointmentId)
+        .neq("status", "cancelado")
         .select("id")
         .maybeSingle();
       if (error) {
@@ -3605,6 +3626,7 @@ export async function POST(request: Request) {
         if (attachmentPath) await supabaseAdmin.storage.from("tucxa-agendamento-cancelamentos").remove([attachmentPath]);
         return NextResponse.json({ error: "Agendamento não localizado.", requestId: code }, { status: 404 });
       }
+      await sendTucxaCancellationReceptionNotice(context.organizationId, appointmentId);
       void sendTucxaAppointmentAuditEmail({ event: "Cancelamento de agendamento", appointmentDate: "", details: reason });
       return NextResponse.json({ ok: true, message: "Agendamento cancelado e vaga liberada." });
     }

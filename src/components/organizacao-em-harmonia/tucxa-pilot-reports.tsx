@@ -108,7 +108,7 @@ function cadernoStatus(row: Row): CadernoStatus | null {
   const confirmation = String(row["Confirmação"] ?? "").trim().toLowerCase();
   const arrival = String(row.Chegada ?? "").trim().toLowerCase();
 
-  if (status === "cancelado") return { label: "Cancelado · vaga liberada", className: "bg-red-50 text-red-700 ring-red-200", printClass: "status-cancelled" };
+  if (status === "cancelado") return { label: row._historicalMovement === "reschedule" ? "Reagendado · vaga liberada" : row._historicalMovement === "entity_change" ? "Trocou de Entidade · vaga liberada" : "Cancelado · vaga liberada", className: "bg-red-50 text-red-700 ring-red-200", printClass: "status-cancelled" };
   if (arrival === "arrived") return { label: "Chegou", className: "bg-blue-50 text-blue-800 ring-blue-200", printClass: "status-arrived" };
   if (arrival === "absent") return { label: "Não Chegou", className: "bg-orange-50 text-orange-800 ring-orange-200", printClass: "status-absent" };
   if (confirmation === "confirmed") return { label: "Confirmado", className: "bg-emerald-50 text-emerald-800 ring-emerald-200", printClass: "status-confirmed" };
@@ -136,7 +136,7 @@ function cadernoSummary(entities: Map<string, Row[]>) {
 }
 
 function summaryEntries(summary: ReturnType<typeof cadernoSummary>) {
-  const order = ["Confirmado", "Solicitado", "Não Confirmado", "Prazo encerrado", "Não comparecerá", "Chegou", "Não Chegou", "Cancelado · vaga liberada"];
+  const order = ["Confirmado", "Solicitado", "Não Confirmado", "Prazo encerrado", "Não comparecerá", "Chegou", "Não Chegou", "Cancelado · vaga liberada", "Trocou de Entidade · vaga liberada", "Reagendado · vaga liberada"];
   return order.filter((label) => summary.counts.has(label)).map((label) => [label, summary.counts.get(label) ?? 0] as const);
 }
 
@@ -149,9 +149,11 @@ function cadernoEntityState(items: Row[]) {
 }
 
 function cadernoVisibleItems(items: Row[]) {
-  return items.filter((item) =>
+  const visible = items.filter((item) =>
     Boolean(String(item._appointmentId ?? "").trim() || String(item.Consulente ?? "").trim()),
   );
+  return visible.some(item => item._bookingMode === "1")
+    ? visible.sort((a,b) => (Number(a.Ordem) || Number.MAX_SAFE_INTEGER) - (Number(b.Ordem) || Number.MAX_SAFE_INTEGER)) : visible;
 }
 
 function cadernoBlankSlots(items: Row[]) {
@@ -203,7 +205,7 @@ function printableEntityCard(entity: string, items: Row[]) {
             const firstTimeBadge = String(item._firstTimeIndicatorActive ?? "0") === "1"
               ? `<span class="status-badge status-first-time">Primeira vez</span>`
               : "";
-            return `<tr class="${String(item.Status ?? "").toLowerCase() === "cancelado" ? "cancelled-row" : ""}"><td class="order">&nbsp;</td><td><div class="consulente-name">${escapeHtml(firstTwoPersonNames(item.Consulente))}${item._dualAttendanceLabel ? ` <span class="dual-label">(${escapeHtml(String(item._dualAttendanceLabel))})</span>` : ""}</div>${status ? `<span class="status-badge ${status.printClass}">${escapeHtml(status.label)}</span>` : ""}${firstTimeBadge}${item._excessAuthorizationLabel ? `<span class="status-badge">${escapeHtml(String(item._excessAuthorizationLabel))}</span>` : ""}${priorityBadge}${note ? `<div class="row-note">${escapeHtml(note)}</div>` : ""}</td></tr>`;
+            return `<tr class="${String(item.Status ?? "").toLowerCase() === "cancelado" ? "cancelled-row" : ""}"><td class="order">${item._bookingMode === "1" ? escapeHtml(String(item.Ordem ?? "")) : "&nbsp;"}</td><td><div class="consulente-name">${escapeHtml(firstTwoPersonNames(item.Consulente))}${item._dualAttendanceLabel ? ` <span class="dual-label">(${escapeHtml(String(item._dualAttendanceLabel))})</span>` : ""}</div>${status ? `<span class="status-badge ${status.printClass}">${escapeHtml(status.label)}</span>` : ""}${firstTimeBadge}${item._excessAuthorizationLabel ? `<span class="status-badge">${escapeHtml(String(item._excessAuthorizationLabel))}</span>` : ""}${priorityBadge}${note ? `<div class="row-note">${escapeHtml(note)}</div>` : ""}</td></tr>`;
           }).join("")}
           ${Array.from({ length: blankSlots }).map(() => `<tr class="available-slot"><td class="order">&nbsp;</td><td>&nbsp;</td></tr>`).join("")}
         </tbody>
@@ -224,7 +226,7 @@ function printableTable(rows: Row[], title: string, grouped: boolean, orderMode:
   if (!rows.length) return "";
   const headers = visibleHeaders(rows[0]);
   if (!grouped) {
-    return `<h1>${escapeHtml(title)}</h1><table><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${headers.map((h) => `<td>${escapeHtml(reportValue(h, row[h]))}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    return `<h1>${escapeHtml(title)}</h1><table><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${headers.map((h) => `<td${h === "Consulente" && ["cancelado", "Trocou de Entidade", "Reagendado"].includes(String(row.Status)) ? ' style="text-decoration:line-through"' : ""}>${escapeHtml(reportValue(h, row[h]))}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   }
 
   const groups = cadernoGroups(rows);
@@ -502,7 +504,7 @@ export function TucxaPilotReports() {
                             const cancelled = String(item.Status ?? "").trim().toLowerCase() === "cancelado";
                             return (
                               <div key={`${date}-${entity}-${index}`} className={`grid grid-cols-[2.5rem_1fr] gap-2 px-3 py-2 ${cancelled ? "bg-red-50/40" : ""}`}>
-                                <span aria-hidden="true">&nbsp;</span>
+                                <span className="text-center font-bold">{item._bookingMode === "1" ? String(item.Ordem ?? "") : "\u00a0"}</span>
                                 <div>
                                   <div className={`font-bold ${cancelled ? "text-slate-500 line-through" : "text-[#123D2C]"}`}>{firstTwoPersonNames(item.Consulente)}{item._dualAttendanceLabel && <span className="ml-1 text-[10px] font-semibold text-emerald-800">({String(item._dualAttendanceLabel)})</span>}</div>
                                   {status && (
@@ -542,7 +544,7 @@ export function TucxaPilotReports() {
         {rows.length > 0 && kind !== "caderno" && (
           <table className="min-w-full text-sm">
             <thead><tr>{visibleHeaders(rows[0]).map((header) => <th key={header} className="border-b p-2 text-left">{header}</th>)}{kind === "sem_whatsapp_terceiros" && <th className="border-b p-2 text-left">Ação</th>}</tr></thead>
-            <tbody>{rows.map((row, index) => <tr key={index}>{visibleHeaders(rows[0]).map((header) => <td key={header} className="border-b p-2">{reportValue(header, row[header])}</td>)}{kind === "sem_whatsapp_terceiros" && <td className="border-b p-2"><button type="button" onClick={() => {
+            <tbody>{rows.map((row, index) => <tr key={index}>{visibleHeaders(rows[0]).map((header) => <td key={header} className={`border-b p-2 ${header === "Consulente" && ["cancelado", "Trocou de Entidade", "Reagendado"].includes(String(row.Status)) ? "line-through text-slate-500" : ""}`}>{reportValue(header, row[header])}</td>)}{kind === "sem_whatsapp_terceiros" && <td className="border-b p-2"><button type="button" onClick={() => {
               const appointmentId = String(row._appointmentId || "").trim();
               if (!appointmentId) {
                 setError("Não foi possível identificar o agendamento deste Consulente. Atualize a consulta e tente novamente.");

@@ -1,3 +1,4 @@
+import { AG41_MOVEMENT_SELECT, movementDescription, movementLabel } from "@/lib/organizacao-em-harmonia/tucxa-ag41-history";
 import { isArchived, bookingOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { NextResponse } from "next/server";
@@ -224,8 +225,21 @@ export async function GET(request: Request) {
 
       const allRows = await reportPages((from,to) => query.range(from,to));
       const source = (allRows as DbRow[]).filter(item => kind !== "caderno" || !isArchived(item.metadata));
+      const bookingMode = (await loadPilotSettings(context.organizationId)).serviceOrderMode === "booking";
+      if (kind !== "sem_whatsapp_terceiros") {
+        let historyQuery = supabaseAdmin.from("oh_tucxa_ag41_moved_positions").select(AG41_MOVEMENT_SELECT)
+          .eq("organization_id", context.organizationId).order("appointment_date").order("id");
+        if (dateMode === "specific" && dateFrom) historyQuery = historyQuery.eq("appointment_date", dateFrom);
+        else if (dateMode === "period" && dateFrom && dateTo) historyQuery = historyQuery.gte("appointment_date", dateFrom).lte("appointment_date", dateTo);
+        else if (dateMode === "before" && dateTo) historyQuery = historyQuery.lt("appointment_date", dateTo);
+        else if (dateMode !== "all") historyQuery = historyQuery.gte("appointment_date", today);
+        const history = await reportPages<DbRow>((from,to) => historyQuery.range(from,to));
+        for (const h of history) source.push({ ...h, id: `ag41-history-${text(h.id)}`,
+          status: "cancelado", confirmation_status: "declined", arrival_status: "", created_at: h.moved_at,
+          metadata: { order: h.booking_order }, _historicalMovement: h.movement });
+      }
 
-      const sourceAppointmentIds = source.map((item) => text(item.id)).filter(Boolean);
+      const sourceAppointmentIds = source.filter(item => !item._historicalMovement).map((item) => text(item.id)).filter(Boolean);
       const entityChanges = await reportIds<DbRow>(sourceAppointmentIds, ids => reportPages<DbRow>((from,to) =>
         supabaseAdmin.from("oh_tucxa_appointment_entity_changes")
           .select("appointment_id,previous_entity_id,new_entity_id,reason,change_mode,changed_at")
@@ -239,7 +253,7 @@ export async function GET(request: Request) {
       }
 
       const allEntityIds = Array.from(new Set([
-        ...source.map((item) => text(item.entity_id)),
+        ...source.flatMap((item) => [text(item.entity_id), text(item.target_entity_id)]),
         ...(entityChanges ?? []).flatMap((item) => [text(item.previous_entity_id), text(item.new_entity_id)]),
       ].filter(Boolean)));
       const names = await entityNames(context.organizationId, allEntityIds);
@@ -337,12 +351,14 @@ export async function GET(request: Request) {
         const previousEntityId = text(change?.previous_entity_id);
         const previousEntityName = previousEntityId ? names.get(previousEntityId) || "Entidade anterior" : "";
         const changeReason = text(change?.reason);
-        const cancellationReason = text(item.cancellation_reason);
+        const cancellationReason = item._historicalMovement ? movementDescription(item, names.get(text(item.target_entity_id)) || "Entidade de destino") : text(item.cancellation_reason);
         if (kind === "caderno") {
           const key = `${text(item.appointment_date)}|${entityId}`;
           const availability = cadernoAvailability.get(key);
           return {
             _appointmentId: text(item.id),
+            _historicalMovement: text(item._historicalMovement),
+            _bookingMode: bookingMode ? "1" : "0",
             _dualAttendanceLabel: dualLabels.get(text(item.id)) || "",
             _entityId: entityId,
             _entityOrder: orderForDate(entityId, text(item.appointment_date)),
@@ -360,10 +376,11 @@ export async function GET(request: Request) {
             Data: dateLabel(item.appointment_date),
             Entidade: cadernoLabels.get(key) || entity,
             Consulente: firstTwoPersonNames(consulenteName),
-            Ordem: text(item.status) === "cancelado" ? "" : (bookingOrder(item.metadata) ?? ""),
+            Ordem: bookingOrder(item.metadata) ?? "",
             Status: isArchived(item.metadata) ? "excluido" : text(item.status),
             Confirmação: text(item.confirmation_status),
             Chegada: text(item.arrival_status),
+            Ocorrência: cancellationReason,
           };
         }
         if (kind === "sem_whatsapp_terceiros") {
@@ -382,12 +399,12 @@ export async function GET(request: Request) {
         return {
           Data: dateLabel(item.appointment_date),
           Horário: text(item.appointment_time),
-          Ordem: text(item.status) === "cancelado" ? "" : bookingOrder(item.metadata) ?? "",
+          Ordem: bookingOrder(item.metadata) ?? "",
           Consulente: firstTwoPersonNames(consulenteName),
           "Autorização excedente": tucxaExcessAuthorizationLabel(item.metadata),
           Entidade: entity,
           WhatsApp: phoneLabel(item.whatsapp),
-          Status: isArchived(item.metadata) ? "excluido" : text(item.status),
+          Status: item._historicalMovement ? movementLabel(item._historicalMovement) : isArchived(item.metadata) ? "excluido" : text(item.status),
           Confirmação: text(item.confirmation_status),
           Chegada: text(item.arrival_status),
           "Motivo do cancelamento": cancellationReason,
@@ -431,6 +448,8 @@ export async function GET(request: Request) {
             const cadernoEntityName = `${entityName} ${Math.max(0, Number(entity.booked ?? 0) || 0)}/${Math.max(1, Number(entity.capacity ?? 0) || 1)}${entity.isAvailable === false ? " · INDISPONÍVEL" : ""}`;
             rows.push({
               _appointmentId: "",
+              _historicalMovement: "",
+              _bookingMode: bookingMode ? "1" : "0",
               _dualAttendanceLabel: "",
               _entityId: entity.id,
               _entityOrder: orderForDate(entity.id, date),
@@ -452,6 +471,7 @@ export async function GET(request: Request) {
               Status: "",
               Confirmação: "",
               Chegada: "",
+              Ocorrência: "",
             });
           }
         }
@@ -462,6 +482,10 @@ export async function GET(request: Request) {
           if (dateCompare) return dateCompare;
           const entityCompare = String(left.Entidade).localeCompare(String(right.Entidade), "pt-BR");
           if (entityCompare) return entityCompare;
+          if (bookingMode) {
+            const byOrder = (Number(left.Ordem) || Number.MAX_SAFE_INTEGER) - (Number(right.Ordem) || Number.MAX_SAFE_INTEGER);
+            if (byOrder) return byOrder;
+          }
           const leftCancelled = String(left.Status) === "cancelado" ? 1 : 0;
           const rightCancelled = String(right.Status) === "cancelado" ? 1 : 0;
           if (leftCancelled !== rightCancelled) return leftCancelled - rightCancelled;
