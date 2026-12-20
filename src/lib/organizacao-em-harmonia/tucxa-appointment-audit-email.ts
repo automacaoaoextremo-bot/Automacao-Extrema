@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { arrivalWindowForDate } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 
 export const TUCXA_AUDIT_EMAIL = "tucxacentro@gmail.com";
 
@@ -91,7 +92,7 @@ export async function sendTucxaOperationalSummaryEmail(input: {
 
 /** AG26: e-mail igual à comunicação "TUCXA - Agendamento Realizado" da Recepção. */
 export async function sendTucxaReceptionBookingNoticeEmail(input: {
-  to: string; consulenteName: string; date: string; entity: string; confirmationUrl: string;
+  to: string; consulenteName: string; date: string; entity: string; confirmationUrl: string; appointmentOrder: number;
 }) {
   const config = smtpConfig();
   if (!config || !input.to || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(input.to)) return false;
@@ -103,8 +104,9 @@ export async function sendTucxaReceptionBookingNoticeEmail(input: {
     `Olá, consulente ${input.consulenteName} acabou de ter um agendamento registrado`,
     "",
     `📅 Data: ${formattedDate}`,
+    `📋 Ordem de agendamento: ${input.appointmentOrder}`,
     `🙏 Entidade: ${input.entity}`,
-    "🕒 Chegada: 18h30 às 19h20",
+    `🕒 Chegada: ${arrivalWindowForDate(input.date)}`,
     `✅ Link enviado para confirmar presença: ${input.confirmationUrl}`,
     "",
     "📍 Endereço e orientações estão disponíveis no link.",

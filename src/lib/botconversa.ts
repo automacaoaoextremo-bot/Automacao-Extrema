@@ -1875,7 +1875,7 @@ export async function sendTucxaOperationalSummaryWhatsapp(
  * Não é habilitado por esta função; o chamador exige opt-in e controles de produção.
  */
 export async function sendTucxaReceptionEventWhatsapp(input: {
-  kind: "link_request" | "entity_change" | "reschedule";
+  kind: "link_request" | "entity_change" | "reschedule" | "cancellation";
   whatsapp: string;
   recipientName: string;
   details: string;
@@ -1885,7 +1885,9 @@ export async function sendTucxaReceptionEventWhatsapp(input: {
     ? firstEnv("BOTCONVERSA_TUCXA_LINK_REQUEST_FLOW_ID")
     : input.kind === "entity_change"
       ? firstEnv("BOTCONVERSA_TUCXA_ENTITY_CHANGE_RECEPTION_FLOW_ID")
-      : firstEnv("BOTCONVERSA_TUCXA_RESCHEDULE_RECEPTION_FLOW_ID");
+      : input.kind === "cancellation"
+        ? firstEnv("BOTCONVERSA_TUCXA_CANCELLATION_RECEPTION_FLOW_ID")
+        : firstEnv("BOTCONVERSA_TUCXA_RESCHEDULE_RECEPTION_FLOW_ID");
   const fieldId = firstEnv("BOTCONVERSA_TUCXA_RECEPTION_EVENT_DETAILS_FIELD_ID");
   if (!isConfigured(flowId) || !isConfigured(fieldId)) return { sent: false, error: "Fluxo/campo AG28 não configurado." };
   try {

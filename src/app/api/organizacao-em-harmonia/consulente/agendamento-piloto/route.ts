@@ -447,7 +447,7 @@ export async function POST(request: Request) {
       }
       await sendNewBookingReceptionNotices({ organizationId: context.organizationId,
         appointmentId: reservation.appointment_id, fullName: target.fullName,
-        appointmentDate, entityName: entity.displayName || entity.name, confirmationUrl: link });
+        appointmentDate, entityName: entity.displayName || entity.name, confirmationUrl: link, appointmentOrder: Number(reservation.confirmed_order) });
       return NextResponse.json({ ok: true, appointmentId: reservation.appointment_id,
         message: `Agendamento realizado para ${target.fullName} em ${appointmentDate}.` });
     }

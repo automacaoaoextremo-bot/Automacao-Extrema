@@ -65,6 +65,7 @@ type Appointment = {
   appointmentDate: string;
   appointmentTime: string;
   status: string;
+  historicalMovement?: string;
   confirmationStatus: string;
   confirmationExpiresAt: string;
   createdAt: string;
@@ -315,7 +316,7 @@ function todaySaoPaulo() {
 }
 
 function statusLabel(item: Appointment) {
-  if (item.status === "cancelado") return "Cancelado";
+  if (item.status === "cancelado") return item.historicalMovement === "reschedule" ? "Reagendado" : item.historicalMovement === "entity_change" ? "Trocou de Entidade" : "Cancelado";
   if (item.arrivalStatus === "arrived") return item.arrivalOrder ? `Chegou · chegada ${item.arrivalOrder}` : "Chegou";
   if (item.arrivalStatus === "absent") return "Não Chegou";
   if (item.confirmationStatus === "confirmed") return "Confirmado";
@@ -3121,7 +3122,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                                   >{serviceBookingMode ? "Automática" : "Salvar"}</button>
                                 </div>
                               )}
-                              {appointment.status === "cancelado" && <p className="text-[10px] font-semibold text-red-700">Vaga liberada</p>}
+                              {appointment.status === "cancelado" && <p className="text-[10px] font-semibold text-red-700">{appointment.order ? `Ordem ${appointment.order} · ` : ""}Vaga liberada{appointment.cancellationReason ? ` · ${cancellationDisplayReason(appointment.cancellationReason)}` : ""}</p>}
                             </div>
                           ))}
                         </div>
@@ -3174,7 +3175,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                               {appointment.status === "cancelado" && <p className="mt-1 text-[10px] font-semibold text-red-700">Vaga liberada{appointment.cancellationReason ? ` · ${cancellationDisplayReason(appointment.cancellationReason)}` : ""}</p>}
                               {appointment.previousEntityName && <p className="mt-1 text-[10px] font-semibold text-blue-800">Realocado de: {appointment.previousEntityName}{appointment.entityChangeReason ? ` · ${appointment.entityChangeReason}` : ""}</p>}
                             </div>
-                            <input disabled={serviceBookingMode || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} aria-label={`Ordem de ${serviceBookingMode ? "agendamento" : "chegada"} de ${firstTwoPersonNames(appointment.consulenteName)}`} inputMode="numeric" value={serviceBookingMode ? String(appointment.status === "cancelado" ? "" : appointment.order ?? "") : (cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : ""))} onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))} className="w-full rounded-lg border border-[#123D2C]/20 p-2 text-center text-sm font-black disabled:bg-slate-100 disabled:opacity-50" placeholder="Ordem ou vazio" />
+                            <input disabled={serviceBookingMode || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} aria-label={`Ordem de ${serviceBookingMode ? "agendamento" : "chegada"} de ${firstTwoPersonNames(appointment.consulenteName)}`} inputMode="numeric" value={serviceBookingMode ? String(appointment.order ?? "") : (cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : ""))} onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))} className="w-full rounded-lg border border-[#123D2C]/20 p-2 text-center text-sm font-black disabled:bg-slate-100 disabled:opacity-50" placeholder="Ordem ou vazio" />
                             {serviceBookingMode ? <div className="grid gap-1">
                               <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || appointment.arrivalStatus === "arrived"} onClick={() => void markArrival(appointment.id, "arrived")} className="rounded-md bg-emerald-700 px-1 py-1 text-[10px] font-bold text-white disabled:opacity-50">Chegou</button>
                               <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || appointment.arrivalStatus === "absent"} onClick={() => void markArrival(appointment.id, "absent")} className="rounded-md bg-orange-50 px-1 py-1 text-[10px] font-bold text-orange-900 disabled:opacity-50">Não chegou</button>
@@ -3225,7 +3226,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <article key={appointment.id} className="min-w-0 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
                         <div className="flex min-w-0 items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <h4 className="break-words font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)}</h4>
+                            <h4 className={`break-words font-black ${appointment.status === "cancelado" ? "line-through text-slate-500" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)}</h4>
                             {detail && <p className="mt-1 text-sm font-semibold text-slate-600">{detail}</p>}
                           </div>
                           <div className="flex max-w-full shrink-0 flex-col items-end">
@@ -3249,8 +3250,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
                             Realocado de: {appointment.previousEntityName}{appointment.entityChangeReason ? ` · Motivo: ${appointment.entityChangeReason}` : ""}
                           </p>
                         )}
-                        <button type="button" onClick={() => setOpenAppointmentActions((current) => ({ ...current, [appointment.id]: !current[appointment.id] }))} className="mt-2 w-full rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">{actionsOpen ? "Fechar ações" : "Ações"}</button>
-                        {actionsOpen && (
+                        {!appointment.historicalMovement && <button type="button" onClick={() => setOpenAppointmentActions((current) => ({ ...current, [appointment.id]: !current[appointment.id] }))} className="mt-2 w-full rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">{actionsOpen ? "Fechar ações" : "Ações"}</button>}
+                        {actionsOpen && !appointment.historicalMovement && (
                           <div className="mt-2 grid gap-2 rounded-xl bg-white p-2 ring-1 ring-[#123D2C]/10">
                             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                               {appointment.confirmationStatus !== "confirmed" && appointment.status !== "cancelado" && <button type="button" disabled={saving} onClick={() => void appointmentAction("confirm-manual", appointment.id)} className="rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-black text-white">Confirmar</button>}
@@ -3278,7 +3279,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <article key={`lista-consulente-${appointment.id}`} className="min-w-0 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
                         <div className="flex min-w-0 items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <h4 className="break-words font-black text-[#123D2C]">{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)} · {entityWithLine(appointment.entityName)}</h4>
+                            <h4 className={`break-words font-black ${appointment.status === "cancelado" ? "line-through text-slate-500" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)} · {entityWithLine(appointment.entityName)}</h4>
                             {appointment.order && <p className="mt-1 text-sm font-semibold text-slate-600">Ordem de agendamento {appointment.order}</p>}
                           </div>
                           <div className="flex max-w-full shrink-0 flex-col items-end">
@@ -3302,8 +3303,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
                             Realocado de: {appointment.previousEntityName}{appointment.entityChangeReason ? ` · Motivo: ${appointment.entityChangeReason}` : ""}
                           </p>
                         )}
-                        <button type="button" onClick={() => setOpenAppointmentActions((current) => ({ ...current, [appointment.id]: !current[appointment.id] }))} className="mt-2 w-full rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">{actionsOpen ? "Fechar ações" : "Ações"}</button>
-                        {actionsOpen && (
+                        {!appointment.historicalMovement && <button type="button" onClick={() => setOpenAppointmentActions((current) => ({ ...current, [appointment.id]: !current[appointment.id] }))} className="mt-2 w-full rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">{actionsOpen ? "Fechar ações" : "Ações"}</button>}
+                        {actionsOpen && !appointment.historicalMovement && (
                           <div className="mt-2 grid gap-2 rounded-xl bg-white p-2 ring-1 ring-[#123D2C]/10">
                             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                               {appointment.confirmationStatus !== "confirmed" && appointment.status !== "cancelado" && <button type="button" disabled={saving} onClick={() => void appointmentAction("confirm-manual", appointment.id)} className="rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-black text-white">Confirmar</button>}
@@ -4071,7 +4072,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
                   {settingsSection === "entrada" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Ao entrar no sistema</p><div className="mt-2"><Toggle checked={settingsDraft.openAcolhimentoOnLogin} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, openAcolhimentoOnLogin: checked } : current)} label="Abrir Acolhimento automaticamente na próxima data de atendimento" /></div><p className="mt-2 text-xs font-semibold leading-5 text-slate-500">Esta preferência é pessoal para cada integrante da Recepção.</p></section>}
 
-                  {settingsSection === "resumo" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Receber resumo agendamentos</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.summaryEmail} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, summaryEmail: checked } : current)} label="E-mail" /><Toggle checked={settingsDraft.summaryWhatsapp} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, summaryWhatsapp: checked } : current)} label="WhatsApp" /></div><div className="mt-4 border-t border-[#123D2C]/10 pt-3"><p className="mb-2 text-xs font-black uppercase tracking-[0.12em] text-[#2F6B43]">Aviso individual de novo agendamento</p><div className="grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.newBookingEmail} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, newBookingEmail: checked } : current)} label="E-mail (cadastrado)" /><Toggle checked={settingsDraft.newBookingWhatsapp} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, newBookingWhatsapp: checked } : current)} label="WhatsApp" /></div><p className="mt-2 text-xs text-slate-600">Só são enviados avisos após habilitação administrativa do canal, respeitando suas preferências.</p></div><div className="mt-3 border-t border-[#123D2C]/10 pt-3">
+                  {settingsSection === "resumo" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Receber resumo agendamentos</p><div className="mt-2 grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.summaryEmail} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, summaryEmail: checked } : current)} label="E-mail" /><Toggle checked={settingsDraft.summaryWhatsapp} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, summaryWhatsapp: checked } : current)} label="WhatsApp" /></div><div className="mt-4 border-t border-[#123D2C]/10 pt-3"><p className="mb-2 text-xs font-black uppercase tracking-[0.12em] text-[#2F6B43]">Avisos individuais de agendamentos</p><div className="grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.newBookingEmail} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, newBookingEmail: checked } : current)} label="E-mail (cadastrado)" /><Toggle checked={settingsDraft.newBookingWhatsapp} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, newBookingWhatsapp: checked } : current)} label="WhatsApp" /></div><p className="mt-2 text-xs text-slate-600">Inclui novos agendamentos, trocas, reagendamentos e cancelamentos. Os envios dependem da habilitação administrativa do canal.</p></div><div className="mt-3 border-t border-[#123D2C]/10 pt-3">
                     <p className="text-xs font-black uppercase tracking-wide text-[#2F6B43]">Solicitação de vínculo — preferências</p>
                     <div className="grid grid-cols-2 gap-2"><Toggle checked={settingsDraft.linkRequestEmail} onChange={(v) => setSettingsDraft((p) => p ? { ...p, linkRequestEmail: v } : p)} label="E-mail" /><Toggle checked={settingsDraft.linkRequestWhatsapp} onChange={(v) => setSettingsDraft((p) => p ? { ...p, linkRequestWhatsapp: v } : p)} label="WhatsApp" /></div>
                     <p className="mt-2 text-xs font-black uppercase tracking-wide text-[#2F6B43]">Troca de Entidade — preferências</p>

@@ -14,6 +14,7 @@ type NoticeInput = {
   appointmentDate: string;
   entityName: string;
   confirmationUrl: string;
+  appointmentOrder: number;
 };
 const asText = (value: unknown) => typeof value === "string" ? value.trim() : "";
 function asRecord(value: unknown): Record<string, unknown> {
@@ -21,7 +22,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 function hasReception(profile: unknown): boolean {
   const record = asRecord(profile);
-  if (record.supportsReception === true || record.isReception === true) return true;
+  if (record.supportsReception === true || record.isReception === true || asText(record.pilotAccessKind).toLowerCase() === "recepcao") return true;
   return [record.functions, record.functionSlugs, record.selectedFunctions].some((source) =>
     Array.isArray(source) && source.some((item) => {
       const functionData = asRecord(item);
@@ -37,6 +38,9 @@ function validEmail(raw: unknown) {
 export async function sendNewBookingReceptionNotices(input: NoticeInput): Promise<void> {
   if (process.env.VERCEL_ENV !== "production" || process.env.TUCXA_AG26_NEW_BOOKING_NOTICES_ENABLED !== "true") return;
   try {
+    if (!Number.isSafeInteger(input.appointmentOrder) || input.appointmentOrder < 1) {
+      console.error("[AG41 aviso recepcao] ordem de reserva ausente"); return;
+    }
     const { data: memberships, error: memberError } = await supabaseAdmin.from("oh_memberships")
       .select("person_id,agenda_viva_profile").eq("organization_id", input.organizationId).eq("active", true);
     if (memberError) throw memberError;
@@ -48,7 +52,7 @@ export async function sendNewBookingReceptionNotices(input: NoticeInput): Promis
       .eq("organization_id", input.organizationId).eq("active", true).in("id", ids);
     if (peopleError) throw peopleError;
     // Evita envios indevidos por ambiguidade: cada contato deve ser unico entre destinatarios.
-    const recipients = (people ?? []).slice(0, 30);
+    const recipients = people ?? [];
     const emailCounts = new Map<string, number>();
     const phoneCounts = new Map<string, number>();
     for (const person of recipients) {
@@ -74,13 +78,13 @@ export async function sendNewBookingReceptionNotices(input: NoticeInput): Promis
         let sent = false;
         if (channel === "email") sent = await sendTucxaReceptionBookingNoticeEmail({
           to: address, consulenteName: firstTwoPersonNames(input.fullName), date: input.appointmentDate,
-          entity: input.entityName, confirmationUrl: input.confirmationUrl,
+          entity: input.entityName, confirmationUrl: input.confirmationUrl, appointmentOrder: input.appointmentOrder,
         });
         else {
           const result = await sendTucxaAppointmentWhatsapp({ kind: "reception_booking",
             fullName: firstTwoPersonNames(input.fullName), recipientName: asText(person.full_name),
             whatsapp: address, appointmentDate: input.appointmentDate, entityName: input.entityName,
-            confirmationUrl: input.confirmationUrl,
+            confirmationUrl: input.confirmationUrl, appointmentOrder: input.appointmentOrder,
           });
           sent = result.sent;
         }

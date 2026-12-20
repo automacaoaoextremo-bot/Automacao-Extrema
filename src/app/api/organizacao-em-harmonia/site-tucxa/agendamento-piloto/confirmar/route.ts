@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { sendTucxaCancellationReceptionNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
   confirmationTokenHash,
@@ -141,14 +142,15 @@ export async function POST(request: Request) {
     }
 
     if (action === "decline") {
-      const { error } = await supabaseAdmin.from("oh_consulente_appointments").update({
+      const { data: cancelled, error } = await supabaseAdmin.from("oh_consulente_appointments").update({
         status: "cancelado",
         confirmation_status: "declined",
         cancelled_at: now,
         cancellation_reason: "Informou pelo link de confirmação que não poderá comparecer",
         updated_at: now,
-      }).eq("id", appointment.id);
+      }).eq("id", appointment.id).neq("status", "cancelado").select("id").maybeSingle();
       if (error) throw error;
+      if (cancelled?.id) await sendTucxaCancellationReceptionNotice(asText(appointment.organization_id), asText(appointment.id));
       const declinedDetails = await loadTucxaConfirmationAppointment(token).catch(() => null);
       void sendTucxaAppointmentAuditEmail({ event: "Cancelamento de agendamento", consulenteName: declinedDetails?.fullName, appointmentDate: declinedDetails?.appointmentDate, entityName: declinedDetails?.entityName, details: "Cancelado pelo link de confirmação." });
       return NextResponse.json({ ok: true, message: "Recebemos seu aviso. A vaga foi liberada." });
