@@ -2,6 +2,7 @@
 
 import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
 import { serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
+import { entityMatchesOperationalFilter, groupOperationalAppointments, operationalBookingAllowed, operationalServiceDateLabel, paginateOperationalGroups, type OperationalGroup } from "@/lib/organizacao-em-harmonia/tucxa-ag44-operational-groups";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -258,21 +259,6 @@ function shortDate(value: string) {
   return new Date(`${value}T12:00:00Z`).toLocaleDateString("pt-BR", { timeZone: "UTC", weekday: "short", day: "2-digit", month: "2-digit" });
 }
 
-function acolhimentoDateLabel(value: string) {
-  if (!value) return "";
-  const date = new Date(`${value}T12:00:00Z`);
-  const weekday = date.toLocaleDateString("pt-BR", { timeZone: "UTC", weekday: "long" });
-  const calendarDate = date.toLocaleDateString("pt-BR", {
-    timeZone: "UTC",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-  const occurrence = Math.floor((date.getUTCDate() - 1) / 7) + 1;
-  const dayName = date.getUTCDay() === 1 ? "segunda" : "terça";
-  return `${weekday}, ${calendarDate} · ${occurrence}ª ${dayName} do mês`;
-}
-
 function formatDateInputPtBr(value: string) {
   const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   return match ? `${match[3]}/${match[2]}/${match[1]}` : value;
@@ -394,70 +380,6 @@ function entityDirectoryKey(value: string) {
     .replace(/[\u0300-\u036f]/g, "")
     .trim()
     .toLocaleUpperCase("pt-BR");
-}
-
-type WideTriageGroup = {
-  key: string;
-  entityName: string;
-  entity: Entity | undefined;
-  appointments: Appointment[];
-};
-
-// O caderno ampliado identifica cada cartao pelo ID da Entidade, nao pelo
-// texto de apresentacao (que pode incluir o nome do Cavalinho).
-function groupWideTriageAppointments(
-  appointments: Appointment[],
-  entities: Entity[],
-  includeVacantEntities: boolean,
-  entitySearch: string,
-  entityLetter: string,
-): WideTriageGroup[] {
-  const entitiesById = new Map(entities.map((entity) => [entity.id, entity]));
-  const groups = new Map<string, WideTriageGroup>();
-
-  for (const appointment of appointments) {
-    // O ID do agendamento prevalece sobre nomes e homonimos.
-    let entity = entitiesById.get(appointment.entityId);
-    if (!entity && !appointment.entityId) {
-      // Compatibilidade com registros antigos sem um ID presente no retorno:
-      // so usar o nome quando houver UMA Entidade correspondente.
-      const label = entityDirectoryKey(appointment.entityName);
-      const candidates = entities.filter((candidate) => {
-        const name = entityDirectoryKey(candidate.name);
-        return label === name || label.startsWith(`${name} (`);
-      });
-      if (candidates.length === 1) entity = candidates[0];
-    }
-
-    const id = entity?.id || appointment.entityId;
-    const key = id ? `id:${id}` : `name:${entityDirectoryKey(appointment.entityName)}`;
-    let group = groups.get(key);
-    if (!group) {
-      group = {
-        key,
-        entityName: entity?.name || appointment.entityName,
-        entity,
-        appointments: [],
-      };
-      groups.set(key, group);
-    }
-    group.appointments.push(appointment);
-  }
-
-  if (includeVacantEntities) {
-    const query = entitySearch.trim().toLocaleLowerCase("pt-BR");
-    for (const entity of entities) {
-      if (!entity.isAvailable || entity.available <= 0) continue;
-      if (query && !entity.name.toLocaleLowerCase("pt-BR").includes(query)) continue;
-      if (entityLetter && entityDirectoryKey(entity.name).charAt(0) !== entityLetter) continue;
-      const key = `id:${entity.id}`;
-      if (!groups.has(key)) {
-        groups.set(key, { key, entityName: entity.name, entity, appointments: [] });
-      }
-    }
-  }
-
-  return [...groups.values()];
 }
 
 // Telefone local sem DDD não pode identificar uma pessoa nem abrir cadastro sem WhatsApp.
@@ -600,7 +522,6 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [entityAvailabilityLetter, setEntityAvailabilityLetter] = useState("");
   const [entitiesReturnToBooking, setEntitiesReturnToBooking] = useState(false);
   const [entityCalendar, setEntityCalendar] = useState<EntityCalendarState | null>(null);
-  const [consultView, setConsultView] = useState<"entity_day" | "day_entity">("entity_day");
   const [consultStatuses, setConsultStatuses] = useState<ConsultStatus[]>(ALL_CONSULT_STATUSES);
   const [consultPage, setConsultPage] = useState(1);
   const [consultSearch, setConsultSearch] = useState("");
@@ -812,7 +733,6 @@ export default function AgendamentoPilotoRecepcaoPage() {
     unconfirmed: 0,
     arrived: 0,
   };
-  const effectiveConsultView = consultView;
   const consultLetters = useMemo(() => {
     const letters = new Set<string>();
     for (const item of payload?.appointments ?? []) {
@@ -822,17 +742,20 @@ export default function AgendamentoPilotoRecepcaoPage() {
     }
     return [...letters].sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
   }, [payload?.appointments]);
-  // Letras das Entidades que realmente possuem atendimentos ativos na data.
-  // Este filtro e independente da busca pelo Consulente e do filtro de status.
+  // AG44: a inicial da Entidade também existe quando a escala ainda está vazia.
   const consultEntityLetters = useMemo(() => {
     const letters = new Set<string>();
+    for (const entity of payload?.entities ?? []) {
+      if (!entity.isAvailable) continue;
+      const first = entityDirectoryKey(entity.name).charAt(0);
+      if (/^[A-Z]$/.test(first)) letters.add(first);
+    }
     for (const appointment of payload?.appointments ?? []) {
-      if (appointment.status === "cancelado") continue;
       const first = appointment.entityName.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").charAt(0).toLocaleUpperCase("pt-BR");
       if (/^[A-Z]$/.test(first)) letters.add(first);
     }
     return [...letters].sort((a, b) => a.localeCompare(b, "pt-BR"));
-  }, [payload?.appointments]);
+  }, [payload?.appointments, payload?.entities]);
   const selectedStatusLabel = useMemo(() => {
     if (consultStatuses.length === ALL_CONSULT_STATUSES.length) return "todos";
     if (consultStatuses.length === 0) return "nenhum status";
@@ -847,12 +770,16 @@ export default function AgendamentoPilotoRecepcaoPage() {
     return consultStatuses.map((status) => labels[status]).join(" + ");
   }, [consultStatuses]);
 
-  function entityHeading(entityName: string) {
+  function entityHeading(entityName: string, entityId?: string) {
     const baseName = entityName.replace(/\s*\([^)]*\)\s*$/, "").trim();
-    const entity = payload?.entities.find((item) => item.name === entityName)
-      ?? payload?.entities.find((item) => item.name.replace(/\s*\([^)]*\)\s*$/, "").trim() === baseName);
-    const catalogEntity = payload?.entityCatalog.find((item) => item.id === entity?.id)
-      ?? payload?.entityCatalog.find((item) => item.name === baseName);
+    const entity = entityId
+      ? payload?.entities.find((item) => item.id === entityId)
+      : payload?.entities.find((item) => item.name === entityName)
+        ?? payload?.entities.find((item) => item.name.replace(/\s*\([^)]*\)\s*$/, "").trim() === baseName);
+    const catalogEntity = entityId
+      ? payload?.entityCatalog.find((item) => item.id === entityId)
+      : payload?.entityCatalog.find((item) => item.id === entity?.id)
+        ?? payload?.entityCatalog.find((item) => item.name === baseName);
     const cavalinho = catalogEntity?.mediums?.[0]?.name?.trim()
       || entity?.mediums?.[0]?.name?.trim()
       || entityName.match(/\(([^)]+)\)\s*$/)?.[1]?.trim()
@@ -912,7 +839,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           if (!haystack.includes(normalizedSearch)) return false;
         }
       }
-      if (normalizedEntitySearch && !item.entityName.toLocaleLowerCase("pt-BR").includes(normalizedEntitySearch)) return false;
+      if (normalizedEntitySearch && !entityMatchesOperationalFilter(item.entityName, normalizedEntitySearch)) return false;
       return true;
     });
   }, [consultDisplayMode, consultEntityLetter, consultEntitySearch, consultLetter, consultSearch, consultStatuses, payload?.appointments]);
@@ -934,58 +861,52 @@ export default function AgendamentoPilotoRecepcaoPage() {
     }),
     [filteredAppointments],
   );
-  const activeListAppointments = consultDisplayMode === "lista_consulente"
-    ? orderedConsulenteAppointments
-    : orderedConsultAppointments;
   const consultPageSize = 2;
   const triagePaginationEnabled = consultDisplayMode === "caderno_amplo" ? false : consultDisplayMode === "lista"
     ? payload?.settings.triageEntityPaginationEnabled !== false
     : consultDisplayMode === "lista_consulente"
       ? payload?.settings.triageConsulentePaginationEnabled !== false
       : payload?.settings.triageCadernoPaginationEnabled === true;
-  const consultPageCount = triagePaginationEnabled
-    ? Math.max(1, Math.ceil(activeListAppointments.length / consultPageSize))
-    : 1;
-  const effectiveConsultPage = Math.min(consultPage, consultPageCount);
-  const visibleConsultAppointments = useMemo(
-    () => triagePaginationEnabled
-      ? activeListAppointments.slice((effectiveConsultPage - 1) * consultPageSize, effectiveConsultPage * consultPageSize)
-      : activeListAppointments,
-    [activeListAppointments, effectiveConsultPage, triagePaginationEnabled],
-  );
-  const compareEntityLabels = useCallback((a: string, b: string) => {
+  const compareOperationalGroups = useCallback((a: OperationalGroup<Appointment, Entity>, b: OperationalGroup<Appointment, Entity>) => {
     if (payload?.receptionPreferences.receptionEntityOrderMode === "custom") {
       const weekday = payload.selectedDate ? new Date(`${payload.selectedDate}T12:00:00Z`).getUTCDay() : 1;
-      const byName = (name: string) => {
-        const item = payload.entityCatalog.find((entry) => entry.name === name || name.startsWith(`${entry.name} (`));
+      const orderFor = (group: OperationalGroup<Appointment, Entity>) => {
+        const id = group.entity?.id || group.appointments[0]?.entityId;
+        const item = payload.entityCatalog.find((entry) => entry.id === id);
         return weekday === 2 ? (item?.displayOrderTuesday ?? 1000) : (item?.displayOrderMonday ?? 1000);
       };
-      const order = byName(a) - byName(b);
+      const order = orderFor(a) - orderFor(b);
       if (order) return order;
     }
-    return a.localeCompare(b, "pt-BR", { sensitivity: "base" });
+    return a.entityName.localeCompare(b.entityName, "pt-BR", { sensitivity: "base" }) || a.key.localeCompare(b.key);
   }, [payload]);
-  const wideTriageGroups = useMemo(() => {
-    const includeVacantEntities = !consultSearch.trim()
-      && !consultLetter
-      && consultStatuses.length === ALL_CONSULT_STATUSES.length;
-    return groupWideTriageAppointments(
-      visibleConsultAppointments,
+  const triageGroups = useMemo(() => {
+    const wide = consultDisplayMode === "caderno_amplo";
+    const includeEmpty = consultDisplayMode !== "lista_consulente" && !consultLetter
+      && consultStatuses.length === ALL_CONSULT_STATUSES.length
+      && (wide || consultDisplayMode === "caderno" || !consultSearch.trim())
+      && (!wide || !consultSearch.trim());
+    const entityQuery = wide ? consultEntitySearch : consultDisplayMode === "caderno" ? consultSearch : "";
+    return groupOperationalAppointments(
+      orderedConsultAppointments,
       payload?.entities ?? [],
-      includeVacantEntities,
-      consultEntitySearch,
-      consultEntityLetter,
-    ).sort((a, b) => compareEntityLabels(a.entityName, b.entityName));
-  }, [
-    compareEntityLabels,
-    consultEntityLetter,
-    consultEntitySearch,
-    consultLetter,
-    consultSearch,
-    consultStatuses.length,
-    payload?.entities,
-    visibleConsultAppointments,
-  ]);
+      includeEmpty,
+      (entity) => entityMatchesOperationalFilter(entity.name, entityQuery, wide ? consultEntityLetter : ""),
+    ).map((group) => ({
+      ...group,
+      appointments: group.appointments.sort((a, b) => compareTriageAppointments(a, b, payload?.settings.triageDisplayOrder ?? "booking")),
+    })).sort(compareOperationalGroups);
+  }, [compareOperationalGroups, consultDisplayMode, consultEntityLetter, consultEntitySearch, consultLetter, consultSearch, consultStatuses.length, orderedConsultAppointments, payload?.entities, payload?.settings.triageDisplayOrder]);
+  const triageGroupPage = useMemo(() => paginateOperationalGroups(triageGroups, consultPage, consultPageSize, triagePaginationEnabled), [triageGroups, consultPage, triagePaginationEnabled]);
+  const consulenteView = consultDisplayMode === "lista_consulente";
+  const consultPageCount = consulenteView
+    ? (triagePaginationEnabled ? Math.max(1, Math.ceil(orderedConsulenteAppointments.length / consultPageSize)) : 1)
+    : triageGroupPage.pageCount;
+  const effectiveConsultPage = Math.min(consultPage, consultPageCount);
+  const visibleConsultAppointments = triagePaginationEnabled
+    ? orderedConsulenteAppointments.slice((effectiveConsultPage - 1) * consultPageSize, effectiveConsultPage * consultPageSize)
+    : orderedConsulenteAppointments;
+  const visibleTriageGroups = triageGroupPage.groups;
   // Ajuste 12: a indisponibilidade e um estado da escala, independente de
   // haver consulentes agendados. O alerta usa IDs unicos das Entidades
   // escaladas para a data e nao altera totais, vagas ou filtros de pessoas.
@@ -995,19 +916,6 @@ export default function AgendamentoPilotoRecepcaoPage() {
       .sort((left, right) => left.name.localeCompare(right.name, "pt-BR", { sensitivity: "base" }));
   }, [payload?.entities]);
 
-  const groupedAppointments = useMemo(() => {
-    if (!payload) return [] as Array<{ label: string; appointments: Appointment[] }>;
-    if (effectiveConsultView === "entity_day") {
-      const groups = new Map<string, Appointment[]>();
-      for (const appointment of visibleConsultAppointments) {
-        const list = groups.get(appointment.entityName) ?? [];
-        list.push(appointment);
-        groups.set(appointment.entityName, list);
-      }
-      return [...groups.entries()].sort(([a], [b]) => compareEntityLabels(a,b)).map(([label, appointments]) => ({ label, appointments }));
-    }
-    return [{ label: "Consulentes", appointments: [...visibleConsultAppointments] }];
-  }, [compareEntityLabels, effectiveConsultView, payload, visibleConsultAppointments]);
   const serviceBookingMode = payload?.settings.serviceOrderMode === "booking";
   const forwardingAppointments = useMemo(
     () => (payload?.appointments ?? []).filter(
@@ -1039,62 +947,34 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }, [forwardingAppointments, forwardingLetter, forwardingSearch]);
   const orderedForwardingAppointments = useMemo(
     () => [...filteredForwardingAppointments].sort((a, b) => {
-      if (forwardingView === "consulente") {
-        const priorityOrder = (a.servicePriority ?? Number.MAX_SAFE_INTEGER) - (b.servicePriority ?? Number.MAX_SAFE_INTEGER);
-        if (priorityOrder !== 0) return priorityOrder;
-        const arrivalOrder = (serviceOrder(serviceBookingMode ? "booking" : "arrival", a) ?? Number.MAX_SAFE_INTEGER) - (serviceOrder(serviceBookingMode ? "booking" : "arrival", b) ?? Number.MAX_SAFE_INTEGER);
-        if (arrivalOrder !== 0) return arrivalOrder;
-        return a.consulenteName.localeCompare(b.consulenteName, "pt-BR", { sensitivity: "base" });
-      }
-      const entityOrder = a.entityName.localeCompare(b.entityName, "pt-BR", { sensitivity: "base" });
-      if (entityOrder !== 0) return entityOrder;
       const priorityOrder = (a.servicePriority ?? Number.MAX_SAFE_INTEGER) - (b.servicePriority ?? Number.MAX_SAFE_INTEGER);
-        if (priorityOrder !== 0) return priorityOrder;
-        const arrivalOrder = (serviceOrder(serviceBookingMode ? "booking" : "arrival", a) ?? Number.MAX_SAFE_INTEGER) - (serviceOrder(serviceBookingMode ? "booking" : "arrival", b) ?? Number.MAX_SAFE_INTEGER);
+      if (priorityOrder !== 0) return priorityOrder;
+      const arrivalOrder = (serviceOrder(serviceBookingMode ? "booking" : "arrival", a) ?? Number.MAX_SAFE_INTEGER) - (serviceOrder(serviceBookingMode ? "booking" : "arrival", b) ?? Number.MAX_SAFE_INTEGER);
       if (arrivalOrder !== 0) return arrivalOrder;
       return a.consulenteName.localeCompare(b.consulenteName, "pt-BR", { sensitivity: "base" });
     }),
-    [filteredForwardingAppointments, forwardingView, serviceBookingMode],
+    [filteredForwardingAppointments, serviceBookingMode],
   );
   const forwardingPageSize = 2;
   const forwardingPaginationEnabled = !forwardingWide && payload?.settings.forwardingPaginationEnabled !== false;
-  const forwardingPageCount = forwardingPaginationEnabled
-    ? Math.max(1, Math.ceil(orderedForwardingAppointments.length / forwardingPageSize))
-    : 1;
+  const allForwardingGroups = useMemo(() => groupOperationalAppointments(
+    orderedForwardingAppointments,
+    payload?.entities ?? [],
+    forwardingStage === "pending" && !forwardingLetter,
+    (entity) => entityMatchesOperationalFilter(entity.name, forwardingSearch),
+  ).sort(compareOperationalGroups), [compareOperationalGroups, forwardingLetter, forwardingSearch, forwardingStage, orderedForwardingAppointments, payload?.entities]);
+  const forwardingGroupPage = useMemo(() => paginateOperationalGroups(
+    allForwardingGroups, forwardingPage, forwardingPageSize, forwardingPaginationEnabled,
+  ), [allForwardingGroups, forwardingPage, forwardingPaginationEnabled]);
+  const forwardingEntityView = forwardingWide || forwardingView === "entity";
+  const forwardingPageCount = forwardingEntityView
+    ? forwardingGroupPage.pageCount
+    : (forwardingPaginationEnabled ? Math.max(1, Math.ceil(orderedForwardingAppointments.length / forwardingPageSize)) : 1);
   const effectiveForwardingPage = Math.min(forwardingPage, forwardingPageCount);
-  const visibleForwardingAppointments = useMemo(
-    () => forwardingPaginationEnabled
-      ? orderedForwardingAppointments.slice(
-          (effectiveForwardingPage - 1) * forwardingPageSize,
-          effectiveForwardingPage * forwardingPageSize,
-        )
-      : orderedForwardingAppointments,
-    [effectiveForwardingPage, forwardingPaginationEnabled, orderedForwardingAppointments],
-  );
-  const forwardingGroups = useMemo(() => {
-    if (forwardingView !== "entity") return [] as Array<{ label: string; appointments: Appointment[] }>;
-    const groups = new Map<string, Appointment[]>();
-    for (const appointment of visibleForwardingAppointments) {
-      const current = groups.get(appointment.entityName) ?? [];
-      current.push(appointment);
-      groups.set(appointment.entityName, current);
-    }
-    return [...groups.entries()]
-      .sort(([left], [right]) => compareEntityLabels(left, right))
-      .map(([label, appointments]) => ({ label, appointments }));
-  }, [compareEntityLabels, forwardingView, visibleForwardingAppointments]);
-
-  const forwardingWideGroups = useMemo(() => {
-    const groups = new Map<string, Appointment[]>();
-    for (const appointment of orderedForwardingAppointments) {
-      const list = groups.get(appointment.entityName) ?? [];
-      list.push(appointment);
-      groups.set(appointment.entityName, list);
-    }
-    return Array.from(groups.entries())
-      .sort(([left], [right]) => compareEntityLabels(left, right))
-      .map(([label, appointments]) => ({ label, appointments }));
-  }, [compareEntityLabels, orderedForwardingAppointments]);
+  const visibleForwardingAppointments = forwardingPaginationEnabled
+    ? orderedForwardingAppointments.slice((effectiveForwardingPage - 1) * forwardingPageSize, effectiveForwardingPage * forwardingPageSize)
+    : orderedForwardingAppointments;
+  const forwardingGroups = forwardingGroupPage.groups;
 
   const triageFinalized = (payload?.dayClosures ?? []).some((item) => item.stage === "triage");
   const forwardingFinalized = (payload?.dayClosures ?? []).some((item) => item.stage === "forwarding");
@@ -1292,33 +1172,36 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
   // Ajuste 09: o botao da Triagem reutiliza o formulario existente, com
   // a Entidade e a data travadas. A API valida novamente capacidade e escala.
-  function openBookingFromTriage(entity: Entity) {
-    if (!payload || !entity.isAvailable || (entity.available <= 0 && !canAuthorizeExcess) || triageFinalized) return;
+  function openBookingFromTriage(entity: Entity, origin: "consultar" | "encaminhamento" = "consultar") {
+    const stageClosed = triageFinalized || (origin === "encaminhamento" && (forwardingFinalized || forwardingStage !== "pending"));
+    if (!payload || loading || saving || !operationalBookingAllowed(entity, canAuthorizeExcess, stageClosed)) return;
     const selectedDate = payload.selectedDate;
     resetBookingForm();
     setBookingResult(null);
-    setBookingReturnToTriagem(true);
-    setBookingReturnModal(null);
+    setBookingReturnToTriagem(origin === "consultar");
+    setBookingReturnModal(origin === "encaminhamento" ? origin : null);
     setError("");
     setErrorNotice(null);
     setEntitiesReturnToBooking(false);
     setBookingMode("entity");
     setBookingContextLocked(true);
     setBookingEntityLookupId(entity.id);
-    setBookingEntityDateLabel(shortDate(selectedDate));
+    setBookingEntityDateLabel(operationalServiceDateLabel(selectedDate));
     setBookingEntityAvailable(entity.available);
     setEntityId(entity.id);
     setModal("agendar");
     void loadConsulenteAlphabet();
   }
 
-  // Usa o ID da Entidade, nunca o nome do Cavalinho, como identificador.
-  function triageEntityByLabel(entityName: string): Entity | undefined {
-    const id = payload?.appointments.find((appointment) => appointment.entityName === entityName)?.entityId;
-    const base = entityName.replace(/\s*\([^)]*\)\s*$/, "").trim();
-    return payload?.entities.find((entity) => entity.id === id)
-      ?? payload?.entities.find((entity) => entity.name === entityName)
-      ?? payload?.entities.find((entity) => entity.name.replace(/\s*\([^)]*\)\s*$/, "").trim() === base);
+  function renderOperationalBooking(entity: Entity | undefined, origin: "consultar" | "encaminhamento") {
+    const stageClosed = triageFinalized || (origin === "encaminhamento" && (forwardingFinalized || forwardingStage !== "pending"));
+    if (!entity || !operationalBookingAllowed(entity, canAuthorizeExcess, stageClosed)) return null;
+    return <button type="button" disabled={saving || loading}
+      onClick={() => openBookingFromTriage(entity, origin)}
+      aria-label={`Agendar para ${entity.name} em ${operationalServiceDateLabel(payload?.selectedDate || "")}`}
+      className="shrink-0 rounded-lg bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">
+      {entity.available > 0 ? `Agendar · ${entity.available} vaga(s)` : "Agendar excedente"}
+    </button>;
   }
 
   async function selectPerson(person: FoundPerson) {
@@ -2977,8 +2860,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
             <div className="grid gap-3">
               <div className="sticky top-0 z-20 -mx-1 grid gap-2 bg-white px-1 pb-3">
                 <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                  <select value={payload.selectedDate} onChange={(event) => { setConsultPage(1); setConsultEntityLetter(""); setConsultLetter(""); setOpenAppointmentActions({}); void load(event.target.value); }} className="min-w-0 rounded-xl border border-[#123D2C]/15 bg-white p-2.5 text-sm font-bold text-[#123D2C]">
-                    {groupedDateOptions(payload.dates.map((item) => ({ date: item.date, label: acolhimentoDateLabel(item.date) })))}
+                  <select value={payload.selectedDate} disabled={loading || saving} onChange={(event) => { setConsultPage(1); setConsultEntityLetter(""); setConsultLetter(""); setOpenAppointmentActions({}); void load(event.target.value); }} className="min-w-0 rounded-xl border border-[#123D2C]/15 bg-white p-2.5 text-sm font-bold text-[#123D2C]">
+                    {groupedDateOptions(payload.dates.map((item) => ({ date: item.date, label: operationalServiceDateLabel(item.date) })))}
                   </select>
                   {serviceBookingMode ? <button type="button" onClick={() => setShowConsultStatusFilter(true)} className="rounded-xl bg-[#E9F2E7] px-3 py-2 text-xs font-black text-[#123D2C]">Status<span className="block text-[8px] uppercase">TOQUE PARA ABRIR</span></button> : <button type="button" disabled={saving || triageFinalized} onClick={() => void finalizeOperationalStage("triage")} className="rounded-xl bg-amber-800 px-3 py-2.5 text-xs font-black text-white disabled:opacity-55">{triageFinalized ? "Finalizada" : finalizingStage === "triage" ? "Finalizando..." : "FINALIZAR"}</button>}
                 </div>
@@ -2989,15 +2872,15 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 </div>
 
                 {consultDisplayMode !== "caderno_amplo" && <div className="grid grid-cols-3 gap-2">
-                  <button type="button" onClick={() => { setConsultView("entity_day"); setConsultDisplayMode("lista"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "lista" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
+                  <button type="button" onClick={() => { setConsultDisplayMode("lista"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "lista" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Entidade</span>
                     <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "lista" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
-                  <button type="button" onClick={() => { setConsultView("day_entity"); setConsultDisplayMode("lista_consulente"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "lista_consulente" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
+                  <button type="button" onClick={() => { setConsultDisplayMode("lista_consulente"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "lista_consulente" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Consulente</span>
                     <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista_consulente" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "lista_consulente" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
-                  <button type="button" onClick={() => { setConsultView("entity_day"); setConsultDisplayMode("caderno"); setConsultPage(1); setCadernoOrders(Object.fromEntries((payload.appointments ?? []).map((item) => [item.id, item.arrivalOrder ? String(item.arrivalOrder) : ""]))); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "caderno" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
+                  <button type="button" onClick={() => { setConsultDisplayMode("caderno"); setConsultPage(1); setCadernoOrders(Object.fromEntries((payload.appointments ?? []).map((item) => [item.id, item.arrivalOrder ? String(item.arrivalOrder) : ""]))); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "caderno" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Caderno</span>
                     <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "caderno" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "caderno" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
@@ -3062,7 +2945,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   <div className="mt-2 grid gap-2 md:grid-cols-2 2xl:grid-cols-3">
                     {unavailableTriageEntities.map((entity) => (
                       <div key={`triagem-indisponivel-${entity.id}`} className="rounded-lg border border-amber-300 bg-white px-3 py-2">
-                        <p className="text-xs font-black text-amber-950">{entityHeading(entity.name)}</p>
+                        <p className="text-xs font-black text-amber-950">{entityHeading(entity.name, entity.id)}</p>
                         <p className="mt-1 text-xs font-bold text-amber-900">Sem atendimento em {shortDate(payload.selectedDate)}</p>
                         <p className="mt-1 text-xs text-amber-950"><strong>Motivo:</strong> {entity.suspendedReason.trim() || "Motivo não informado no cadastro."}</p>
                       </div>
@@ -3073,22 +2956,16 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
               {consultDisplayMode === "caderno_amplo" && (
                 <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3" aria-label="Triagem em formato de Caderno para tablet e notebook">
-                  {wideTriageGroups.map(({ key, entityName, entity, appointments }) => {
+                  {visibleTriageGroups.map(({ key, entityName, entity, appointments }) => {
                     return (
                       <section key={`triagem-caderno-amplo-${key}`} className="min-w-0 self-start overflow-hidden rounded-xl border border-[#123D2C]/25 bg-white">
                         <div className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 ${entity?.isAvailable === false ? "bg-red-50 text-red-800" : "bg-[#E9F2E7] text-[#123D2C]"}`}>
-                          <h3 className="min-w-0 text-xs font-black uppercase">{entityHeading(entityName)}</h3>
-                          {entity?.isAvailable && (entity.available > 0 || canAuthorizeExcess) && (
-                            <button type="button" disabled={saving || triageFinalized}
-                              onClick={() => openBookingFromTriage(entity)}
-                              aria-label={`Agendar para ${entityName} em ${shortDate(payload.selectedDate)}`}
-                              className="rounded-lg bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">
-                              {entity.available > 0 ? `Agendar · ${entity.available} vaga(s)` : "Agendar excedente"}
-                            </button>
-                          )}
+                          <h3 className="min-w-0 text-xs font-black uppercase">{entityHeading(entityName, entity?.id || appointments[0]?.entityId)}</h3>
+                          {renderOperationalBooking(entity, "consultar")}
                         </div>
                         {entity?.isAvailable === false && <p className="bg-red-50 px-3 py-1 text-xs font-semibold text-red-800">{entity.suspendedReason || "Entidade indisponível nesta data"}</p>}
                         <div className="divide-y divide-[#123D2C]/10">
+                          {appointments.length === 0 && <p className="px-3 py-2 text-xs font-semibold text-slate-500">Nenhum agendamento neste filtro.</p>}
                           {[...appointments].sort((a, b) => compareTriageAppointments(a, b, payload.settings.triageDisplayOrder)).map((appointment) => (
                             <div key={`triagem-ampla-${appointment.id}`} className={`grid gap-1 px-2 py-2 ${appointment.status === "cancelado" ? "bg-red-50" : ""}`}>
                               <div className="flex flex-wrap items-center justify-between gap-1">
@@ -3143,29 +3020,22 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
               {consultDisplayMode === "caderno" && (
                 <div className="grid gap-3">
-                  {Array.from(new Set(visibleConsultAppointments.map((item) => item.entityName))).sort(compareEntityLabels).map((entityName) => (
-                    <section key={`caderno-${entityName}`} className="overflow-hidden rounded-2xl ring-1 ring-[#123D2C]/15">
+                  {visibleTriageGroups.map(({ key, entityName, entity, appointments }) => (
+                    <section key={`caderno-${key}`} className="overflow-hidden rounded-2xl ring-1 ring-[#123D2C]/15">
                       {(() => {
-                        const entity = triageEntityByLabel(entityName);
                         return (
                           <>
                             <div className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 ${entity?.isAvailable === false ? "bg-red-50 text-red-800" : "bg-[#E9F2E7] text-[#123D2C]"}`}>
-                              <h3 className="text-sm font-black uppercase">{entityHeading(entityName)}</h3>
-                              {entity?.isAvailable && (entity.available > 0 || canAuthorizeExcess) && (
-                                <button type="button" disabled={saving || triageFinalized}
-                                  onClick={() => openBookingFromTriage(entity)}
-                                  aria-label={`Agendar para ${entityName} em ${shortDate(payload.selectedDate)}`}
-                                  className="rounded-lg bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">
-                                  {entity.available > 0 ? `Agendar · ${entity.available} vaga(s)` : "Agendar excedente"}
-                                </button>
-                              )}
+                              <h3 className="text-sm font-black uppercase">{entityHeading(entityName, entity?.id || appointments[0]?.entityId)}</h3>
+                              {renderOperationalBooking(entity, "consultar")}
                             </div>
                             {entity?.isAvailable === false && <p className="bg-red-50 px-3 pb-2 text-center text-[10px] font-bold text-red-800">⚠ {entity.suspendedReason || "Atendimento suspenso para esta data."}</p>}
                           </>
                         );
                       })()}
                       <div className="divide-y divide-[#123D2C]/10 bg-white">
-                        {visibleConsultAppointments.filter((item) => item.entityName === entityName).sort((a, b) => compareTriageAppointments(a, b, payload.settings.triageDisplayOrder)).map((appointment) => (
+                        {appointments.length === 0 && <p className="px-3 py-2 text-xs font-semibold text-slate-500">Nenhum agendamento neste filtro.</p>}
+                        {[...appointments].sort((a, b) => compareTriageAppointments(a, b, payload.settings.triageDisplayOrder)).map((appointment) => (
                           <div key={`caderno-row-${appointment.id}`} className={`grid grid-cols-[minmax(0,1fr)_4.5rem_4.5rem] items-center gap-2 px-3 py-2 ${appointment.status === "cancelado" ? "bg-red-50/50" : ""}`}>
                             <div className="min-w-0">
                               <p className={`break-words text-sm font-black ${appointment.status === "cancelado" ? "text-slate-500 line-through" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)}</p>
@@ -3197,39 +3067,35 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 </div>
               )}
 
-              {consultDisplayMode === "lista" && groupedAppointments.map((group) => (
-                <section key={group.label} className="grid gap-2">
-                  <h3 className="flex items-center justify-between gap-2 rounded-xl bg-[#E9F2E7] px-3 py-2 font-black text-[#123D2C]">
-                    <span>{effectiveConsultView === "entity_day" ? entityHeading(group.label) : group.label}</span>
-                    {effectiveConsultView === "entity_day" && (() => {
-                      const groupEntityId = group.appointments[0]?.entityId || "";
-                      const baseName = group.label.replace(/\s*\([^)]*\)\s*$/, "").trim();
-                      const entity = payload.entities.find((item) => item.id === groupEntityId)
-                        ?? payload.entities.find((item) => item.name === group.label)
-                        ?? payload.entities.find((item) => item.name.replace(/\s*\([^)]*\)\s*$/, "").trim() === baseName);
+              {consultDisplayMode === "lista" && visibleTriageGroups.map((group) => (
+                <section key={group.key} className="grid gap-2">
+                  <h3 className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#E9F2E7] px-3 py-2 font-black text-[#123D2C]">
+                    <span>{entityHeading(group.entityName, group.entity?.id || group.appointments[0]?.entityId)}</span>
+                    {(() => {
+                      const entity = group.entity;
                       if (!entity) return null;
                       const activeEntityAppointments = (payload.appointments ?? []).filter(
                         (item) => item.entityId === entity.id && item.status !== "cancelado",
                       );
                       return (
                         <span className="flex flex-wrap items-center justify-end gap-2">
-                          <button
+                          {renderOperationalBooking(entity, "consultar")}
+                          {activeEntityAppointments.length > 0 && <button
                             type="button"
-                            disabled={saving || activeEntityAppointments.length === 0}
+                            disabled={saving || loading}
                             onClick={() => openBulkEntityChange(entity)}
                             className="rounded-lg bg-white px-2 py-1 text-[10px] font-black text-[#123D2C] ring-1 ring-[#123D2C]/15 disabled:opacity-40"
                             title={activeEntityAppointments.length > 0 ? "Trocar todos os atendimentos ativos desta Entidade" : "Nenhum atendimento ativo para trocar"}
                           >
                             Trocar todos
-                          </button>
+                          </button>}
                         </span>
                       );
                     })()}
                   </h3>
+                  {group.appointments.length === 0 && <p className="px-3 py-2 text-xs font-semibold text-slate-500">Nenhum agendamento neste filtro.</p>}
                   {group.appointments.map((appointment) => {
-                    const detail = effectiveConsultView === "entity_day"
-                      ? (appointment.order ? `Ordem de agendamento ${appointment.order}` : "")
-                      : [entityWithLine(appointment.entityName), appointment.order ? `ordem de agendamento ${appointment.order}` : ""].filter(Boolean).join(" · ");
+                    const detail = appointment.order ? `Ordem de agendamento ${appointment.order}` : "";
                     const actionsOpen = openAppointmentActions[appointment.id] === true;
                     return (
                       <article key={appointment.id} className="min-w-0 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
@@ -3333,7 +3199,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 </section>
               )}
 
-              {!filteredAppointments.length && <p className="rounded-2xl bg-slate-50 p-4 text-sm font-bold text-slate-500">Nenhum agendamento para este filtro.</p>}
+              {!filteredAppointments.length && (consulenteView || visibleTriageGroups.length === 0) && <p className="rounded-2xl bg-slate-50 p-4 text-sm font-bold text-slate-500">Nenhum agendamento para este filtro.</p>}
 
               {triagePaginationEnabled && consultPageCount > 1 && (
                 <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
@@ -3351,6 +3217,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 <div className={`grid items-center gap-2 ${serviceBookingMode ? "grid-cols-1" : "grid-cols-[minmax(0,1fr)_auto]"}`}>
                   <select
                     value={payload.selectedDate}
+                    disabled={loading || saving}
                     onChange={(event) => {
                       setForwardingPage(1);
                       setForwardingLetter("");
@@ -3358,7 +3225,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     }}
                     className="min-w-0 rounded-xl border border-[#123D2C]/15 bg-white p-2.5 text-sm font-bold text-[#123D2C]"
                   >
-                    {groupedDateOptions(payload.dates.map((item) => ({ date: item.date, label: acolhimentoDateLabel(item.date) })))}
+                    {groupedDateOptions(payload.dates.map((item) => ({ date: item.date, label: operationalServiceDateLabel(item.date) })))}
                   </select>
                   {!serviceBookingMode && <button type="button" disabled={saving || forwardingFinalized || !triageFinalized} onClick={() => void finalizeOperationalStage("forwarding")} className="rounded-xl bg-amber-800 px-3 py-2.5 text-xs font-black text-white disabled:opacity-55">{forwardingFinalized ? "Finalizado" : "FINALIZAR"}</button>}
                 </div>
@@ -3442,9 +3309,10 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
               {forwardingWide && (
                 <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3" aria-label="Encaminhamento em formato de Caderno para tablet e notebook">
-                  {forwardingWideGroups.map((group) => (
-                    <section key={`enc-amplo-${group.label}`} className="min-w-0 self-start overflow-hidden rounded-xl border border-[#123D2C]/25 bg-white">
-                      <h3 className="bg-[#E9F2E7] px-3 py-2 text-xs font-black uppercase text-[#123D2C]">{entityHeading(group.label)}</h3>
+                  {forwardingGroups.map((group) => (
+                    <section key={`enc-amplo-${group.key}`} className="min-w-0 self-start overflow-hidden rounded-xl border border-[#123D2C]/25 bg-white">
+                      <h3 className="flex flex-wrap items-center justify-between gap-2 bg-[#E9F2E7] px-3 py-2 text-xs font-black uppercase text-[#123D2C]"><span>{entityHeading(group.entityName, group.entity?.id || group.appointments[0]?.entityId)}</span>{renderOperationalBooking(group.entity, "encaminhamento")}</h3>
+                      {group.appointments.length === 0 && <p className="px-3 py-2 text-xs font-semibold text-slate-500">Nenhum Consulente aguardando encaminhamento neste filtro.</p>}
                       <div className="divide-y divide-[#123D2C]/10">
                         {group.appointments.map((appointment) => (
                           <article key={`enc-amplo-person-${appointment.id}`} className="grid gap-2 px-3 py-3">
@@ -3467,10 +3335,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
               )}
 
               {!forwardingWide && forwardingView === "entity" && forwardingGroups.map((group) => (
-                <section key={`enc-group-${group.label}`} className="grid gap-2">
-                  <h3 className="rounded-xl bg-[#E9F2E7] px-3 py-2 text-sm font-black uppercase text-[#123D2C]">
-                    {entityHeading(group.label)}
+                <section key={`enc-group-${group.key}`} className="grid gap-2">
+                  <h3 className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#E9F2E7] px-3 py-2 text-sm font-black uppercase text-[#123D2C]">
+                    <span>{entityHeading(group.entityName, group.entity?.id || group.appointments[0]?.entityId)}</span>
+                    {renderOperationalBooking(group.entity, "encaminhamento")}
                   </h3>
+                  {group.appointments.length === 0 && <p className="px-3 py-2 text-xs font-semibold text-slate-500">Nenhum Consulente aguardando encaminhamento neste filtro.</p>}
                   {group.appointments.map((appointment) => (
                     <article key={`enc-${appointment.id}`} className="flex flex-wrap items-center gap-2 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
                       <div className="min-w-0 flex-1">
@@ -3497,7 +3367,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 </article>
               ))}
 
-              {!orderedForwardingAppointments.length && (
+              {!orderedForwardingAppointments.length && (!forwardingEntityView || forwardingGroups.length === 0) && (
                 <p className="rounded-2xl bg-slate-50 p-4 text-sm font-bold text-slate-500">
                   Nenhum Consulente aguardando encaminhamento para este filtro.
                 </p>
