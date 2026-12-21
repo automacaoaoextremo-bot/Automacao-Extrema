@@ -1373,7 +1373,7 @@ function tucxaAppointmentFields(input: TucxaAppointmentBotConversaInput): BotCon
   return fields.filter((field) => isConfigured(field.fieldId));
 }
 
-async function findOrCreateTucxaSubscriber(input: TucxaAppointmentBotConversaInput) {
+async function findOrCreateTucxaSubscriber(input: TucxaAppointmentBotConversaInput, strictLookup = false) {
   const phone = normalizePhoneForBotConversa(input.whatsapp);
   if (!phone) {
     return { subscriberId: "", steps: [] as BotConversaStepResult[], error: "WhatsApp inválido." };
@@ -1394,7 +1394,11 @@ async function findOrCreateTucxaSubscriber(input: TucxaAppointmentBotConversaInp
     responseText: lookup.ok || lookup.status === 404 ? undefined : lookup.text,
   });
 
-  if (existingId) return { subscriberId: existingId, steps, error: "" };
+  if (existingId && (!strictLookup || lookup.ok)) return { subscriberId: existingId, steps, error: "" };
+  // For operational notices, never create a contact on an ambiguous lookup failure.
+  if (strictLookup && !lookup.ok && lookup.status !== 404) {
+    return { subscriberId: "", steps, error: "Falha na consulta do contato." };
+  }
 
   const create = await botconversaRequest("/api/v1/webhook/subscriber/", {
     method: "POST",
@@ -1407,7 +1411,7 @@ async function findOrCreateTucxaSubscriber(input: TucxaAppointmentBotConversaInp
       has_opt_in_whatsapp: true,
     },
   });
-  const createdId = resolveSubscriberId(create.data);
+  const createdId = !strictLookup || create.ok ? resolveSubscriberId(create.data) : "";
 
   steps.push({
     step: "create_tucxa_subscriber",
@@ -1880,7 +1884,12 @@ export async function sendTucxaReceptionEventWhatsapp(input: {
   recipientName: string;
   details: string;
 }): Promise<{ sent: boolean; error?: string }> {
-  if (!tucxaAppointmentEnabled()) return { sent: false, error: "BotConversa desabilitado." };
+  // AG45: stable, non-sensitive failure categories, also enforce production here.
+  if (process.env.VERCEL_ENV !== "production") return { sent: false, error: "AG45_PREVIEW_BLOCKED" };
+  if (!tucxaAppointmentEnabled()) return { sent: false, error: "AG45_BOT_DISABLED" };
+  if (!isConfigured(firstEnv("BOTCONVERSA_API_KEY", "BOTCONVERSA_WEBHOOK_INTEGRATION_KEY"))) {
+    return { sent: false, error: "AG45_API_KEY_MISSING" };
+  }
   const flowId = input.kind === "link_request"
     ? firstEnv("BOTCONVERSA_TUCXA_LINK_REQUEST_FLOW_ID")
     : input.kind === "entity_change"
@@ -1893,19 +1902,31 @@ export async function sendTucxaReceptionEventWhatsapp(input: {
   const fieldId = input.kind === "cancellation_consulente"
     ? firstEnv("BOTCONVERSA_TUCXA_CANCELLATION_CONSULENTE_DETAILS_FIELD_ID")
     : firstEnv("BOTCONVERSA_TUCXA_RECEPTION_EVENT_DETAILS_FIELD_ID");
-  if (!isConfigured(flowId) || !isConfigured(fieldId)) return { sent: false, error: "Fluxo/campo AG28 não configurado." };
+  if (!isConfigured(flowId)) return { sent: false, error: "AG45_FLOW_MISSING" };
+  if (!isConfigured(fieldId)) return { sent: false, error: "AG45_FIELD_MISSING" };
+  const digits = onlyDigits(input.whatsapp);
+  const phone = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+  if (!/^55[1-9][0-9]{9,10}$/.test(phone)) return { sent: false, error: "AG45_INVALID_CONTACT" };
   try {
     const subscriber = await findOrCreateTucxaSubscriber({
       kind: "reminder", fullName: input.recipientName, recipientName: input.recipientName,
-      whatsapp: input.whatsapp, appointmentDate: new Date().toISOString().slice(0, 10), entityName: "Recepção TUCXA",
-    });
-    if (!subscriber.subscriberId) return { sent: false, error: subscriber.error };
+      whatsapp: phone, appointmentDate: new Date().toISOString().slice(0, 10), entityName: "Recepção TUCXA",
+    }, true);
+    if (!subscriber.subscriberId) {
+      const last = subscriber.steps.at(-1);
+      const stage = last?.step === "create_tucxa_subscriber" ? "CONTACT_CREATE" : "CONTACT_LOOKUP";
+      return { sent: false, error: `AG45_${stage}_HTTP_${last?.status ?? 0}` };
+    }
     const steps = await setCustomFields(subscriber.subscriberId, [{ fieldId, label: input.kind === "cancellation_consulente" ? "tucxa_cancelamento_consulente" : "tucxa_evento_recepcao", value: input.details }]);
-    if (failedCustomFieldStep(steps)) return { sent: false, error: "Não foi possível preparar os campos de aviso." };
+    const failedField = failedCustomFieldStep(steps);
+    if (failedField) return { sent: false, error: `AG45_FIELD_WRITE_HTTP_${failedField.status ?? 0}` };
+    // Same propagation interval as the existing successful appointment flows.
+    await botConversaWait(900);
     const numeric = Number(flowId);
     const response = await botconversaRequest(`/api/v1/webhook/subscriber/${encodeURIComponent(subscriber.subscriberId)}/send_flow/`, {
       method: "POST", body: { flow: Number.isFinite(numeric) ? numeric : flowId },
     });
-    return { sent: response.ok, error: response.ok ? undefined : response.text || "Falha no fluxo." };
-  } catch (error) { return { sent: false, error: error instanceof Error ? error.message : "Falha no BotConversa." }; }
+    // Do not retry: after a timeout or ambiguous HTTP error the flow may already have been accepted.
+    return { sent: response.ok, error: response.ok ? undefined : `AG45_FLOW_SEND_HTTP_${response.status}` };
+  } catch { return { sent: false, error: "AG45_PROVIDER_EXCEPTION" }; }
 }

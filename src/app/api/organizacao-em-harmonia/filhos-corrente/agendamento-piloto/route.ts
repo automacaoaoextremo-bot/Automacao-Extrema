@@ -2635,7 +2635,7 @@ export async function POST(request: Request) {
     }
 
     if (action === "set-caderno-arrival") {
-      if (settings.serviceOrderMode === "booking") return NextResponse.json({ error: "A ordem de agendamento é automática. Registre Chegou ou Não Chegou.", requestId: code }, { status: 409 });
+      if (settings.serviceOrderMode === "booking") return NextResponse.json({ error: "A ordem de agendamento é automática. Registre Chegou quando o consulente estiver presente.", requestId: code }, { status: 409 });
       const appointmentId = asText(body.appointmentId);
       const orderInput = typeof body.arrivalOrder === "number" ? String(body.arrivalOrder) : asText(body.arrivalOrder);
       if (!appointmentId) {

@@ -9,6 +9,7 @@ import { cancellationMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag42-ca
 import { sendTucxaReceptionEventWhatsapp } from "@/lib/botconversa";
 
 type Kind = "link_request" | "entity_change" | "reschedule" | "cancellation";
+const enabled = (name: string) => process.env[name]?.trim().toLowerCase() === "true";
 const asText = (x: unknown) => typeof x === "string" ? x.trim() : "";
 function reception(profile: unknown) {
   if (!profile || typeof profile !== "object" || Array.isArray(profile)) return false;
@@ -40,8 +41,8 @@ export async function sendTucxaReceptionEventNotice(input: {
   organizationId: string; eventId: string; kind: Kind; details: string;
 }) {
   // Sem automatismo no Preview; um único controle administrativo para todos os canais.
-  if (process.env.VERCEL_ENV !== "production" || process.env.TUCXA_AG28_NOTICES_ENABLED !== "true") {
-    console.info("[AG43 avisos] envio desabilitado", { kind: input.kind, production: process.env.VERCEL_ENV === "production", enabled: process.env.TUCXA_AG28_NOTICES_ENABLED === "true" });
+  if (process.env.VERCEL_ENV !== "production" || !enabled("TUCXA_AG28_NOTICES_ENABLED")) {
+    console.info("[AG43 avisos] envio desabilitado", { kind: input.kind, production: process.env.VERCEL_ENV === "production", enabled: enabled("TUCXA_AG28_NOTICES_ENABLED") });
     return;
   }
   try {
@@ -64,11 +65,13 @@ export async function sendTucxaReceptionEventNotice(input: {
     const duplicates = (channel: "email" | "whatsapp", value: string) =>
       contacts.filter((r) => r[channel] === value).length > 1;
     let claimed = 0;
+    const stats = { optInWhatsapp: 0, skippedFlag: 0, skippedContact: 0, skippedDuplicate: 0,
+      duplicateClaim: 0, failedClaim: 0, acceptedWhatsapp: 0, failedWhatsapp: 0, preferenceError: 0 };
     for (const row of contacts) {
       const personId = asText(row.person.id);
       let preferences;
       try { preferences = await loadPilotPersonPreferences(input.organizationId, personId); }
-      catch { console.error("[AG43 avisos] falha ao consultar preferências"); continue; }
+      catch { stats.preferenceError += 1; continue; }
       const specific = input.kind === "link_request" ? preferences.receptionLinkRequestChannels
         : input.kind === "entity_change" ? preferences.receptionEntityChangeChannels
         : input.kind === "reschedule" ? preferences.receptionRescheduleChannels : preferences.receptionCancellationChannels;
@@ -76,28 +79,50 @@ export async function sendTucxaReceptionEventNotice(input: {
       const channels = [...new Set(specific)];
       for (const channel of channels) {
         if (channel !== "email" && channel !== "whatsapp") continue;
-        if (channel === "whatsapp" && process.env.TUCXA_AG28_RECEPTION_WHATSAPP_ENABLED !== "true") continue;
+        if (channel === "whatsapp") {
+          stats.optInWhatsapp += 1;
+          if (!enabled("TUCXA_AG28_RECEPTION_WHATSAPP_ENABLED")) { stats.skippedFlag += 1; continue; }
+        }
         const address = row[channel];
-        if (!address || duplicates(channel, address)) continue;
+        if (!address || (channel === "whatsapp" && !/^[1-9][0-9]{9,10}$/.test(address))) {
+          if (channel === "whatsapp") stats.skippedContact += 1;
+          continue;
+        }
+        if (duplicates(channel, address)) {
+          if (channel === "whatsapp") stats.skippedDuplicate += 1;
+          continue;
+        }
         const { error: claimError } = await supabaseAdmin.from("oh_tucxa_ag28_event_dispatches").insert({
           organization_id: input.organizationId, event_id: input.eventId, event_type: input.kind,
           recipient_person_id: personId, channel, recipient_contact: address, status: "processing",
         });
-        if (claimError?.code === "23505") continue;
-        if (claimError) { console.error("[AG28 claim]", claimError); continue; }
+        if (claimError?.code === "23505") { if (channel === "whatsapp") stats.duplicateClaim += 1; continue; }
+        if (claimError) { if (channel === "whatsapp") stats.failedClaim += 1; console.error("[AG28 claim]", claimError.code); continue; }
         claimed += 1;
-        const sent = channel === "email" ? await sendTucxaAppointmentEventEmail(address, input.kind, input.details)
-          : (await sendTucxaReceptionEventWhatsapp({
+        const result = channel === "email"
+          ? { sent: await sendTucxaAppointmentEventEmail(address, input.kind, input.details), error: undefined }
+          : await sendTucxaReceptionEventWhatsapp({
               kind: input.kind, whatsapp: address, recipientName: asText(row.person.full_name), details: input.details,
-            })).sent;
+            });
+        const sent = result.sent;
+        // Only our own fixed codes enter the audit log; never provider payload or personal data.
+        const failure = channel === "whatsapp" && /^AG45_[A-Z0-9_]+$/.test(result.error || "")
+          ? result.error : "Envio não confirmado. Verificar manualmente.";
+        if (channel === "whatsapp") {
+          if (sent) stats.acceptedWhatsapp += 1;
+          else {
+            stats.failedWhatsapp += 1;
+            console.warn("[AG45 recepcao whatsapp]", { kind: input.kind, reason: failure });
+          }
+        }
         const { error: updateError } = await supabaseAdmin.from("oh_tucxa_ag28_event_dispatches")
-          .update({ status: sent ? "sent" : "error", error: sent ? null : "Envio não confirmado. Verificar manualmente.",
+          .update({ status: sent ? "sent" : "error", error: sent ? null : failure,
             sent_at: sent ? new Date().toISOString() : null, updated_at: new Date().toISOString() })
-          .eq("event_id", input.eventId).eq("recipient_person_id", personId).eq("channel", channel);
+          .eq("organization_id", input.organizationId).eq("event_id", input.eventId).eq("recipient_person_id", personId).eq("channel", channel);
         if (updateError) console.error("[AG42 log de aviso]", updateError.code);
       }
     }
-    console.info("[AG42 recepcao] avisos registrados", { kind: input.kind, recipients: contacts.length, claimed });
+    console.info("[AG45 recepcao] avisos registrados", { kind: input.kind, recipients: contacts.length, claimed, whatsappEnabled: enabled("TUCXA_AG28_RECEPTION_WHATSAPP_ENABLED"), ...stats });
   } catch (error) { console.error("[AG28 avisos recepcao]", error); }
 }
 
@@ -138,7 +163,7 @@ export async function sendTucxaCancellationReceptionNotice(organizationId: strin
     }
     console.info("[AG42 cancelamento] canais", { appointmentId, auditSent, emailConfigured: !!email, emailSent,
       whatsappConfigured: !!phone, whatsappEnabled: process.env.TUCXA_AG42_CANCELLATION_WHATSAPP_ENABLED === "true", whatsappSent,
-      receptionEnabled: process.env.TUCXA_AG28_NOTICES_ENABLED === "true" });
+      receptionEnabled: enabled("TUCXA_AG28_NOTICES_ENABLED") });
     await sendTucxaReceptionEventNotice({ organizationId, eventId: crypto.randomUUID(), kind: "cancellation", details });
   } catch (error) { console.error("[AG42 aviso cancelamento]", error); }
 }
