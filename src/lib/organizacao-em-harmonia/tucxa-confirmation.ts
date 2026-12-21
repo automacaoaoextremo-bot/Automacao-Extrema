@@ -33,6 +33,7 @@ export type TucxaConfirmationAppointment = {
   confirmationExpiresAt: string;
   confirmedAt: string;
   order: number | null;
+  serviceOrderMode: "booking" | "arrival";
   archived: boolean;
 };
 
@@ -105,6 +106,7 @@ export async function loadTucxaConfirmationAppointment(
     confirmationStatus: shouldAutoCancel ? "expired" : asText(appointment.confirmation_status),
     confirmationExpiresAt: deadline,
     confirmedAt: asText(appointment.confirmed_at),
+    serviceOrderMode: settings?.serviceOrderMode ?? "arrival",
     order: settings?.serviceOrderMode === "booking" ? communicationOrder("booking", bookingOrder(appointment.metadata)) : null,
     archived: isArchived(appointment.metadata),
   };

@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useState } from "react";
 import type { TucxaConfirmationAppointment } from "@/lib/organizacao-em-harmonia/tucxa-confirmation";
-import { TUCXA_ADDRESS, TUCXA_ADDRESS_SHORT, TUCXA_MAPS_URL } from "@/lib/organizacao-em-harmonia/tucxa-location";
+import { TUCXA_ADDRESS, TUCXA_ADDRESS_SHORT, TUCXA_MAPS_URL, TUCXA_RECEPTION_WHATSAPP } from "@/lib/organizacao-em-harmonia/tucxa-location";
 
 const API_PATH = "/api/organizacao-em-harmonia/site-tucxa/agendamento-piloto/confirmar";
 
@@ -89,7 +89,7 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
               <div className="mt-3 grid gap-1.5 rounded-xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10 sm:gap-2 sm:p-4">
                 <Detail label="Data" value={appointment.appointmentDateLabel} />
                 <Detail label="Entidade" value={appointment.entityName} />
-                {!declined && appointment.order != null && <Detail label="Ordem de agendamento" value={String(appointment.order)} />}
+                {!declined && appointment.order != null && <Detail label="Ordem de agendamento/atendimento" value={String(appointment.order)} />}
                 <Detail label="Chegada" value={appointment.arrivalWindow} />
                 <Detail label="Porta fecha" value={appointment.doorClosesAt} />
               </div>
@@ -104,10 +104,14 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
                 <summary className="cursor-pointer font-bold text-[#123D2C]">Orientações e horários completos</summary>
                 <div className="mt-2 space-y-1.5 text-xs leading-5 text-slate-700 sm:text-sm">
                   <p><strong>Início dos atendimentos:</strong> {appointment.appointmentTime}. <strong>Término previsto:</strong> {appointment.endTime}.</p>
-                  <p>Mesmo com agendamento, o atendimento é por ordem de chegada.</p>
+                  <p>{appointment.serviceOrderMode === "booking"
+                    ? (appointment.appointmentDate >= "2027-01-01"
+                      ? "Os atendimentos seguem a ordem dos agendamentos. Chegue com antecedência, até as 19h10, para estar organizado e preparado para o início dos trabalhos."
+                      : "Os atendimentos seguem a ordem dos agendamentos. Chegue com antecedência, dentro do horário indicado acima, para estar organizado e preparado para o início dos trabalhos.")
+                    : "Mesmo com agendamento, o atendimento é por ordem de chegada."}</p>
                   <p>O agendamento é individual. Cada acompanhante que precise de atendimento deve ter seu próprio agendamento.</p>
                   <p><strong>Endereço completo:</strong> {TUCXA_ADDRESS}</p>
-                  <p>Em caso de dúvida, fale com a Recepção do TUCXA.</p>
+                  <p>Em caso de dúvida, fale com a Recepção do TUCXA: <a href={`https://wa.me/${TUCXA_RECEPTION_WHATSAPP}`} target="_blank" rel="noopener noreferrer" className="font-bold text-[#176748] underline underline-offset-2">WhatsApp (19) 98904-5150</a>.</p>
                 </div>
               </details>
 
@@ -137,8 +141,8 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
 function Detail({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-start justify-between gap-3">
-      <span className="shrink-0 text-[11px] font-extrabold uppercase tracking-wide text-[#2F6B43]">{label}</span>
-      <span className="text-right text-xs font-extrabold text-[#123D2C] sm:text-sm">{value}</span>
+      <span className="min-w-0 break-words text-[11px] font-extrabold uppercase tracking-wide text-[#2F6B43]">{label}</span>
+      <span className="min-w-0 break-words text-right text-xs font-extrabold text-[#123D2C] sm:text-sm">{value}</span>
     </div>
   );
 }
