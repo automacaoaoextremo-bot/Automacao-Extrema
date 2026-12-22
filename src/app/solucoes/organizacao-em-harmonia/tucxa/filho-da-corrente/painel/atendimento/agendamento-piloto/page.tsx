@@ -1,5 +1,6 @@
 "use client";
 
+import { triageMovement, triageNeighbors } from "@/lib/organizacao-em-harmonia/tucxa-ag46-triage";
 import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
 import { serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { entityMatchesOperationalFilter, groupOperationalAppointments, operationalBookingAllowed, operationalServiceDateLabel, paginateOperationalGroups, type OperationalGroup } from "@/lib/organizacao-em-harmonia/tucxa-ag44-operational-groups";
@@ -67,6 +68,7 @@ type Appointment = {
   appointmentTime: string;
   status: string;
   historicalMovement?: string;
+  targetEntityName?: string;
   confirmationStatus: string;
   confirmationExpiresAt: string;
   createdAt: string;
@@ -594,6 +596,16 @@ export default function AgendamentoPilotoRecepcaoPage() {
       setLoading(false);
     }
   }, []);
+
+  const neighbors = triageNeighbors(payload?.dates ?? [], payload?.selectedDate ?? "");
+  function changeTriageDate(date?: string) {
+    if (!date || loading || saving || date === payload?.selectedDate) return;
+    setConsultPage(1);
+    setConsultEntityLetter("");
+    setConsultLetter("");
+    setOpenAppointmentActions({});
+    void load(date);
+  }
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -2857,11 +2869,22 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
           {modal === "consultar" && (
             <div className="grid gap-3">
-              <div className="sticky top-0 z-20 -mx-1 grid gap-2 bg-white px-1 pb-3">
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                  <select value={payload.selectedDate} disabled={loading || saving} onChange={(event) => { setConsultPage(1); setConsultEntityLetter(""); setConsultLetter(""); setOpenAppointmentActions({}); void load(event.target.value); }} className="min-w-0 rounded-xl border border-[#123D2C]/15 bg-white p-2.5 text-sm font-bold text-[#123D2C]">
+              <div className="sticky top-0 z-20 -mx-1 grid gap-1 bg-white px-1 pb-1">
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
+                  <div className="grid min-w-0 gap-1">
+                    <select aria-label="Data da Triagem" value={payload.selectedDate} disabled={loading || saving} onChange={(event) => changeTriageDate(event.target.value)} className="min-w-0 w-full rounded-xl border border-[#123D2C]/15 bg-white px-1 py-2 text-xs font-bold text-[#123D2C] sm:text-sm">
                     {groupedDateOptions(payload.dates.map((item) => ({ date: item.date, label: operationalServiceDateLabel(item.date) })))}
                   </select>
+                    <div className="grid grid-cols-2 gap-1">
+                      {([["Anterior", neighbors.previous], ["Próxima", neighbors.next]] as const).map(([label, date]) => (
+                        <button key={label} type="button" aria-label={label + " data de atendimento"} disabled={loading || saving || !date}
+                          onClick={() => changeTriageDate(date)}
+                          className="min-h-8 rounded-lg bg-[#E9F2E7] text-xs font-black text-[#123D2C] disabled:opacity-40">
+                          {label === "Anterior" ? "← Anterior" : "Próxima →"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   {serviceBookingMode ? <button type="button" onClick={() => setShowConsultStatusFilter(true)} className="rounded-xl bg-[#E9F2E7] px-3 py-2 text-xs font-black text-[#123D2C]">Status<span className="block text-[8px] uppercase">TOQUE PARA ABRIR</span></button> : <button type="button" disabled={saving || triageFinalized} onClick={() => void finalizeOperationalStage("triage")} className="rounded-xl bg-amber-800 px-3 py-2.5 text-xs font-black text-white disabled:opacity-55">{triageFinalized ? "Finalizada" : finalizingStage === "triage" ? "Finalizando..." : "FINALIZAR"}</button>}
                 </div>
 
@@ -2871,15 +2894,15 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 </div>
 
                 {consultDisplayMode !== "caderno_amplo" && <div className="grid grid-cols-3 gap-2">
-                  <button type="button" onClick={() => { setConsultDisplayMode("lista"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "lista" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
+                  <button type="button" onClick={() => { setConsultDisplayMode("lista"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`min-w-0 rounded-xl px-0.5 py-2 text-[11px] sm:px-2 font-black ring-1 ${consultDisplayMode === "lista" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Entidade</span>
                     <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "lista" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
-                  <button type="button" onClick={() => { setConsultDisplayMode("lista_consulente"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "lista_consulente" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
+                  <button type="button" onClick={() => { setConsultDisplayMode("lista_consulente"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`min-w-0 rounded-xl px-0.5 py-2 text-[11px] sm:px-2 font-black ring-1 ${consultDisplayMode === "lista_consulente" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Consulente</span>
                     <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista_consulente" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "lista_consulente" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
-                  <button type="button" onClick={() => { setConsultDisplayMode("caderno"); setConsultPage(1); setCadernoOrders(Object.fromEntries((payload.appointments ?? []).map((item) => [item.id, item.arrivalOrder ? String(item.arrivalOrder) : ""]))); }} className={`rounded-xl px-2 py-2 text-[11px] font-black ring-1 ${consultDisplayMode === "caderno" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
+                  <button type="button" onClick={() => { setConsultDisplayMode("caderno"); setConsultPage(1); setCadernoOrders(Object.fromEntries((payload.appointments ?? []).map((item) => [item.id, item.arrivalOrder ? String(item.arrivalOrder) : ""]))); }} className={`min-w-0 rounded-xl px-0.5 py-2 text-[11px] sm:px-2 font-black ring-1 ${consultDisplayMode === "caderno" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Caderno</span>
                     <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "caderno" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "caderno" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
                   </button>
@@ -2969,12 +2992,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
                             <div key={`triagem-ampla-${appointment.id}`} className={`grid gap-1 px-2 py-2 ${appointment.status === "cancelado" ? "bg-red-50" : ""}`}>
                               <div className="flex flex-wrap items-center justify-between gap-1">
                                 <span className={`text-sm font-black leading-snug ${appointment.status === "cancelado" ? "text-slate-500 line-through" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)}</span>
-                                <span className={`rounded-full px-2 py-0.5 text-[9px] font-black ring-1 ${statusClasses(appointment)}`}>{statusLabel(appointment)}</span>
+                                <TriageStatus item={appointment} />
                               </div>
                               <div className="flex flex-wrap items-center gap-1">
                                 <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                                 {(appointment.servicePriority ?? 0) > 0 && <span className="rounded bg-amber-100 px-1 text-[9px] font-black text-amber-900">Prioridade {appointment.servicePriority}</span>}
                               </div>
+                              <MovementNote item={appointment} />
                               {appointment.status !== "cancelado" && (
                                 <div className="flex flex-wrap gap-1" aria-label={`Ações para ${appointment.consulenteName}`}>
                                   {appointment.arrivalStatus !== "arrived" && <button type="button" disabled={saving || triageFinalized} onClick={() => void markArrival(appointment.id, "arrived")} className="rounded-md bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50">Chegou</button>}
@@ -3009,7 +3033,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                                   >{serviceBookingMode ? "Automática" : "Salvar"}</button>
                                 </div>
                               )}
-                              {appointment.status === "cancelado" && <p className="text-[10px] font-semibold text-red-700">{appointment.order ? `Ordem ${appointment.order} · ` : ""}Vaga liberada{appointment.cancellationReason ? ` · ${cancellationDisplayReason(appointment.cancellationReason)}` : ""}</p>}
+                              {appointment.status === "cancelado" && appointment.order && <p className="text-[10px] font-semibold text-red-700">Ordem {appointment.order}</p>}
                             </div>
                           ))}
                         </div>
@@ -3037,30 +3061,32 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <div className="divide-y divide-[#123D2C]/10 bg-white">
                         {appointments.length === 0 && <p className="px-3 py-2 text-xs font-semibold text-slate-500">Nenhum agendamento neste filtro.</p>}
                         {[...appointments].sort((a, b) => compareTriageAppointments(a, b, payload.settings.triageDisplayOrder)).map((appointment) => (
-                          <div key={`caderno-row-${appointment.id}`} className={`grid grid-cols-[minmax(0,1fr)_4.5rem_4.5rem] items-center gap-2 px-3 py-2 ${appointment.status === "cancelado" ? "bg-red-50/50" : ""}`}>
+                          <div key={`caderno-row-${appointment.id}`} className={`grid grid-cols-[minmax(0,1fr)_minmax(7rem,46%)] sm:grid-cols-[minmax(0,1fr)_9.5rem] items-center gap-2 px-3 py-2 ${appointment.status === "cancelado" ? "bg-red-50/50" : ""}`}>
                             <div className="min-w-0">
                               <p className={`break-words text-sm font-black ${appointment.status === "cancelado" ? "text-slate-500 line-through" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)}</p>
                               {appointment.status !== "cancelado" && (
                                 <div className="mt-1 flex flex-wrap gap-1">
                                   <button type="button" disabled={saving} onClick={() => openIndividualEntityChange(appointment)} className="rounded-md bg-[#E9F2E7] px-1.5 py-1 text-[9px] font-black text-[#123D2C] disabled:opacity-50">Trocar Entidade</button>
-                                  <div className={`grid min-w-0 gap-1 ${appointment.arrivalStatus === "arrived" ? "grid-cols-1" : "grid-cols-2"}`}>
+                                  <div className={`grid min-w-0 gap-1 w-full ${appointment.arrivalStatus === "arrived" ? "grid-cols-1" : "grid-cols-1 min-[440px]:grid-cols-2"}`}>
                                     <button type="button" disabled={saving || triageFinalized} onClick={() => openCancelAppointment(appointment)} className="rounded-md bg-red-50 px-1.5 py-1 text-[9px] font-black text-red-700 disabled:opacity-50">Cancelar</button>
                                     {appointment.arrivalStatus !== "arrived" && <button type="button" disabled={saving || rescheduleLoading || triageFinalized} onClick={() => void openReschedule(appointment)} className="rounded-md bg-blue-50 px-1.5 py-1 text-[9px] font-black text-blue-800 disabled:opacity-50">Reagendar</button>}
                                   </div>
                                 </div>
                               )}
                               {(appointment.status === "cancelado" || appointment.arrivalStatus === "arrived" || appointment.arrivalStatus === "absent") && (
-                                <span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[9px] font-black ring-1 ${statusClasses(appointment)}`}>{statusLabel(appointment)}</span>
+                                <TriageStatus item={appointment} />
                               )}
                               <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
                         {(appointment.servicePriority ?? 0) > 0 && <span className="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-900">PRIORIDADE {appointment.servicePriority}</span>}
-                              {appointment.status === "cancelado" && <p className="mt-1 text-[10px] font-semibold text-red-700">Vaga liberada{appointment.cancellationReason ? ` · ${cancellationDisplayReason(appointment.cancellationReason)}` : ""}</p>}
-                              {appointment.previousEntityName && <p className="mt-1 text-[10px] font-semibold text-blue-800">Realocado de: {appointment.previousEntityName}{appointment.entityChangeReason ? ` · ${appointment.entityChangeReason}` : ""}</p>}
+
                             </div>
-                            <input disabled={serviceBookingMode || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} aria-label={`Ordem de ${serviceBookingMode ? "agendamento" : "chegada"} de ${firstTwoPersonNames(appointment.consulenteName)}`} inputMode="numeric" value={serviceBookingMode ? String(appointment.order ?? "") : (cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : ""))} onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))} className="w-full rounded-lg border border-[#123D2C]/20 p-2 text-center text-sm font-black disabled:bg-slate-100 disabled:opacity-50" placeholder="Ordem ou vazio" />
+                            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_4.125rem] items-center gap-1">
+                              <div className="col-span-2 text-center empty:hidden"><MovementNote item={appointment} /></div>
+                            <input disabled={serviceBookingMode || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} aria-label={`Ordem de ${serviceBookingMode ? "agendamento" : "chegada"} de ${firstTwoPersonNames(appointment.consulenteName)}`} inputMode="numeric" value={serviceBookingMode ? String(appointment.order ?? "") : (cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : ""))} onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))} className="min-w-0 w-full rounded-lg border border-[#123D2C]/20 p-2 text-center text-sm font-black disabled:bg-slate-100 disabled:opacity-50" placeholder="Ordem ou vazio" />
                             {serviceBookingMode ? <div className="grid gap-1">
                               <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || appointment.arrivalStatus === "arrived"} onClick={() => void markArrival(appointment.id, "arrived")} className="rounded-md bg-emerald-700 px-1 py-1 text-[10px] font-bold text-white disabled:opacity-50">Chegou</button>
                               </div> : <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} onClick={() => void saveCadernoArrival(appointment.id)} className="rounded-lg bg-[#123D2C] px-2 py-2 text-[10px] font-black text-white disabled:opacity-50">Salvar</button>}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -3101,6 +3127,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     const actionsOpen = openAppointmentActions[appointment.id] === true;
                     return (
                       <article key={appointment.id} className="min-w-0 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
+                        <MovementNote item={appointment} />
                         <div className="flex min-w-0 items-start justify-between gap-2">
                           <div className="min-w-0">
                             <h4 className={`break-words font-black ${appointment.status === "cancelado" ? "line-through text-slate-500" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)}</h4>
@@ -3108,7 +3135,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                           </div>
                           <div className="flex max-w-full shrink-0 flex-col items-end">
                             <div className="flex max-w-full flex-wrap items-center justify-end gap-1">
-                              <span className={`rounded-full px-1.5 py-1 text-[9px] font-black ring-1 ${statusClasses(appointment)}`}>{statusLabel(appointment)}</span>
+                              <TriageStatus item={appointment} />
                               {appointment.status !== "cancelado" && appointment.arrivalStatus !== "arrived" && (
                                 <button type="button" disabled={saving || triageFinalized} onClick={() => void markArrival(appointment.id, "arrived")} className="shrink-0 rounded-lg bg-emerald-700 px-2 py-1 text-[10px] font-black text-white disabled:opacity-50" aria-label={`Registrar chegada de ${appointment.consulenteName}`}>Chegou</button>
                               )}
@@ -3117,16 +3144,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         {(appointment.servicePriority ?? 0) > 0 && <span className="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-900">PRIORIDADE {appointment.servicePriority}</span>}
                           </div>
                         </div>
-                        {appointment.status === "cancelado" && (
-                          <p className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-800 ring-1 ring-red-100">
-                            Vaga liberada{appointment.cancellationReason ? ` · ${cancellationDisplayReason(appointment.cancellationReason)}` : ""}
-                          </p>
-                        )}
-                        {appointment.previousEntityName && (
-                          <p className="mt-2 rounded-xl bg-blue-50 px-3 py-2 text-xs font-bold text-blue-900 ring-1 ring-blue-100">
-                            Realocado de: {appointment.previousEntityName}{appointment.entityChangeReason ? ` · Motivo: ${appointment.entityChangeReason}` : ""}
-                          </p>
-                        )}
+
                         {!appointment.historicalMovement && <button type="button" onClick={() => setOpenAppointmentActions((current) => ({ ...current, [appointment.id]: !current[appointment.id] }))} className="mt-2 w-full rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">{actionsOpen ? "Fechar ações" : "Ações"}</button>}
                         {actionsOpen && !appointment.historicalMovement && (
                           <div className="mt-2 grid gap-2 rounded-xl bg-white p-2 ring-1 ring-[#123D2C]/10">
@@ -3156,6 +3174,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     const actionsOpen = openAppointmentActions[appointment.id] === true;
                     return (
                       <article key={`lista-consulente-${appointment.id}`} className="min-w-0 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
+                        <MovementNote item={appointment} />
                         <div className="flex min-w-0 items-start justify-between gap-2">
                           <div className="min-w-0">
                             <h4 className={`break-words font-black ${appointment.status === "cancelado" ? "line-through text-slate-500" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)} · {entityWithLine(appointment.entityName)}</h4>
@@ -3163,7 +3182,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                           </div>
                           <div className="flex max-w-full shrink-0 flex-col items-end">
                             <div className="flex max-w-full flex-wrap items-center justify-end gap-1">
-                              <span className={`rounded-full px-1.5 py-1 text-[9px] font-black ring-1 ${statusClasses(appointment)}`}>{statusLabel(appointment)}</span>
+                              <TriageStatus item={appointment} />
                               {appointment.status !== "cancelado" && appointment.arrivalStatus !== "arrived" && (
                                 <button type="button" disabled={saving || triageFinalized} onClick={() => void markArrival(appointment.id, "arrived")} className="shrink-0 rounded-lg bg-emerald-700 px-2 py-1 text-[10px] font-black text-white disabled:opacity-50" aria-label={`Registrar chegada de ${appointment.consulenteName}`}>Chegou</button>
                               )}
@@ -3172,16 +3191,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         {(appointment.servicePriority ?? 0) > 0 && <span className="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-900">PRIORIDADE {appointment.servicePriority}</span>}
                           </div>
                         </div>
-                        {appointment.status === "cancelado" && (
-                          <p className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-800 ring-1 ring-red-100">
-                            Vaga liberada{appointment.cancellationReason ? ` · ${cancellationDisplayReason(appointment.cancellationReason)}` : ""}
-                          </p>
-                        )}
-                        {appointment.previousEntityName && (
-                          <p className="mt-2 rounded-xl bg-blue-50 px-3 py-2 text-xs font-bold text-blue-900 ring-1 ring-blue-100">
-                            Realocado de: {appointment.previousEntityName}{appointment.entityChangeReason ? ` · Motivo: ${appointment.entityChangeReason}` : ""}
-                          </p>
-                        )}
+
                         {!appointment.historicalMovement && <button type="button" onClick={() => setOpenAppointmentActions((current) => ({ ...current, [appointment.id]: !current[appointment.id] }))} className="mt-2 w-full rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">{actionsOpen ? "Fechar ações" : "Ações"}</button>}
                         {actionsOpen && !appointment.historicalMovement && (
                           <div className="mt-2 grid gap-2 rounded-xl bg-white p-2 ring-1 ring-[#123D2C]/10">
@@ -4660,8 +4670,31 @@ function EntityOccurrencePicker({ label, values, onToggle }: { label: string; va
   );
 }
 
+function TriageStatus({ item }: { item: Appointment }) {
+  const { destination } = triageMovement(item);
+  return (
+    <span className={`mt-1 inline-block max-w-full rounded-lg px-2 py-1 text-center text-[10px] font-black [overflow-wrap:anywhere] ring-1 ${statusClasses(item)}`}>
+      {statusLabel(item)}
+      {destination && <span className="block">{destination}</span>}
+    </span>
+  );
+}
+
+function MovementNote({ item }: { item: Appointment }) {
+  const { changed, origin, reason } = triageMovement(item);
+  if (item.status === "cancelado") {
+    return <p className="text-[11px] font-bold text-red-700 [overflow-wrap:anywhere]">
+      Vaga Liberada{!changed && item.cancellationReason ? " · " + cancellationDisplayReason(item.cancellationReason) : ""}
+    </p>;
+  }
+  if (!origin) return null;
+  return <p className="text-[11px] font-bold text-blue-800 [overflow-wrap:anywhere]">
+    Realocado de {origin}{reason ? " · " + reason : ""}
+  </p>;
+}
+
 function Modal({ title, onClose, children, headerAction, wide = false }: { title: string; onClose: () => void; children: React.ReactNode; headerAction?: React.ReactNode; wide?: boolean }) {
-  return <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#10251C]/75 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`flex max-h-[calc(100dvh-1.5rem)] w-full min-w-0 flex-col overflow-hidden rounded-[2rem] bg-white shadow-2xl ${wide ? "max-w-[95vw]" : "max-w-2xl"}`}><header className="flex min-w-0 shrink-0 items-start justify-between gap-1.5 border-b border-[#123D2C]/10 px-3 py-4 sm:px-5"><h2 className="min-w-0 flex-1 break-words text-[13px] font-black leading-tight text-[#123D2C] sm:text-xl">{title}</h2><div className="flex shrink-0 items-center gap-1.5">{headerAction}<button type="button" onClick={onClose} className="shrink-0 rounded-xl bg-[#123D2C] px-2.5 py-2 text-xs font-black text-white sm:px-4 sm:text-sm">Fechar</button></div></header><div className="min-h-0 min-w-0 overflow-x-hidden overflow-y-auto p-3 sm:p-5">{children}</div></section></div>;
+  return <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#10251C]/75 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`flex max-h-[calc(100dvh-1.5rem)] w-full min-w-0 flex-col overflow-hidden rounded-[2rem] bg-white shadow-2xl ${wide ? "max-w-[95vw]" : "max-w-2xl"}`}><header className={`flex min-w-0 shrink-0 items-start justify-between gap-1.5 border-b border-[#123D2C]/10 px-3 sm:px-5 ${title === "Triagem" ? "py-1.5" : "py-4"}`}><h2 className="min-w-0 flex-1 break-words text-[13px] font-black leading-tight text-[#123D2C] sm:text-xl">{title}</h2><div className="flex shrink-0 items-center gap-1.5">{headerAction}<button type="button" onClick={onClose} className="shrink-0 rounded-xl bg-[#123D2C] px-2.5 py-2 text-xs font-black text-white sm:px-4 sm:text-sm">Fechar</button></div></header><div className={`min-h-0 min-w-0 overflow-x-hidden overflow-y-auto ${title === "Triagem" ? "px-3 pt-1 pb-3 sm:px-5" : "p-3 sm:p-5"}`}>{children}</div></section></div>;
 }
 
 function Info({ title, children }: { title: string; children: React.ReactNode }) {
