@@ -3061,31 +3061,36 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <div className="divide-y divide-[#123D2C]/10 bg-white">
                         {appointments.length === 0 && <p className="px-3 py-2 text-xs font-semibold text-slate-500">Nenhum agendamento neste filtro.</p>}
                         {[...appointments].sort((a, b) => compareTriageAppointments(a, b, payload.settings.triageDisplayOrder)).map((appointment) => (
-                          <div key={`caderno-row-${appointment.id}`} className={`grid grid-cols-[minmax(0,1fr)_minmax(7rem,46%)] sm:grid-cols-[minmax(0,1fr)_9.5rem] items-center gap-2 px-3 py-2 ${appointment.status === "cancelado" ? "bg-red-50/50" : ""}`}>
-                            <div className="min-w-0">
-                              <p className={`break-words text-sm font-black ${appointment.status === "cancelado" ? "text-slate-500 line-through" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)}</p>
-                              {appointment.status !== "cancelado" && (
-                                <div className="mt-1 flex flex-wrap gap-1">
-                                  <button type="button" disabled={saving} onClick={() => openIndividualEntityChange(appointment)} className="rounded-md bg-[#E9F2E7] px-1.5 py-1 text-[9px] font-black text-[#123D2C] disabled:opacity-50">Trocar Entidade</button>
-                                  <div className={`grid min-w-0 gap-1 w-full ${appointment.arrivalStatus === "arrived" ? "grid-cols-1" : "grid-cols-1 min-[440px]:grid-cols-2"}`}>
-                                    <button type="button" disabled={saving || triageFinalized} onClick={() => openCancelAppointment(appointment)} className="rounded-md bg-red-50 px-1.5 py-1 text-[9px] font-black text-red-700 disabled:opacity-50">Cancelar</button>
-                                    {appointment.arrivalStatus !== "arrived" && <button type="button" disabled={saving || rescheduleLoading || triageFinalized} onClick={() => void openReschedule(appointment)} className="rounded-md bg-blue-50 px-1.5 py-1 text-[9px] font-black text-blue-800 disabled:opacity-50">Reagendar</button>}
-                                  </div>
-                                </div>
-                              )}
-                              {(appointment.status === "cancelado" || appointment.arrivalStatus === "arrived" || appointment.arrivalStatus === "absent") && (
+                          <div key={`caderno-row-${appointment.id}`} data-triage-row={appointment.id} className={`grid min-w-0 gap-1.5 px-3 py-2 ${appointment.status === "cancelado" ? "bg-red-50/50" : ""}`}>
+                            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-start gap-2 [overflow-wrap:anywhere]">
+                              <p className={`min-w-0 text-[13px] font-black ${appointment.status === "cancelado" ? "text-slate-500 line-through" : "text-[#123D2C]"}`}>{firstTwoPersonNames(appointment.consulenteName)}{dualLabel(appointment)}</p>
+                              <div className="text-right"><MovementNote item={appointment} /></div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1 empty:hidden">
+                              {appointment.status !== "cancelado" && (appointment.arrivalStatus === "arrived" || appointment.arrivalStatus === "absent") && (
                                 <TriageStatus item={appointment} />
                               )}
                               <FirstTimeBadge visible={appointment.firstTimeIndicatorActive} />{appointment.excessAuthorizationLabel && <span className="ml-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-900">{appointment.excessAuthorizationLabel}</span>}
-                        {(appointment.servicePriority ?? 0) > 0 && <span className="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-900">PRIORIDADE {appointment.servicePriority}</span>}
-
+                              {(appointment.servicePriority ?? 0) > 0 && <span className="rounded-md bg-amber-100 px-2 py-1 text-[10px] font-black text-amber-900">PRIORIDADE {appointment.servicePriority}</span>}
                             </div>
-                            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_4.125rem] items-center gap-1">
-                              <div className="col-span-2 text-center empty:hidden"><MovementNote item={appointment} /></div>
-                            <input disabled={serviceBookingMode || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} aria-label={`Ordem de ${serviceBookingMode ? "agendamento" : "chegada"} de ${firstTwoPersonNames(appointment.consulenteName)}`} inputMode="numeric" value={serviceBookingMode ? String(appointment.order ?? "") : (cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : ""))} onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))} className="min-w-0 w-full rounded-lg border border-[#123D2C]/20 p-2 text-center text-sm font-black disabled:bg-slate-100 disabled:opacity-50" placeholder="Ordem ou vazio" />
-                            {serviceBookingMode ? <div className="grid gap-1">
-                              <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || appointment.arrivalStatus === "arrived"} onClick={() => void markArrival(appointment.id, "arrived")} className="rounded-md bg-emerald-700 px-1 py-1 text-[10px] font-bold text-white disabled:opacity-50">Chegou</button>
-                              </div> : <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} onClick={() => void saveCadernoArrival(appointment.id)} className="rounded-lg bg-[#123D2C] px-2 py-2 text-[10px] font-black text-white disabled:opacity-50">Salvar</button>}
+                            {appointment.status !== "cancelado" && (
+                              <div data-triage-actions className={`grid min-w-0 gap-1.5 text-[13px] font-bold ${appointment.arrivalStatus === "arrived" ? "grid-cols-1" : "grid-cols-2"}`}>
+                                <button type="button" disabled={saving} onClick={() => openIndividualEntityChange(appointment)} className="min-h-8 min-w-0 rounded-md bg-[#E9F2E7] px-1 py-1 font-black text-[#123D2C] disabled:opacity-50">Trocar Entidade</button>
+                                {appointment.arrivalStatus !== "arrived" && <button type="button" disabled={saving || rescheduleLoading || triageFinalized} onClick={() => void openReschedule(appointment)} className="min-h-8 min-w-0 rounded-md bg-blue-50 px-1 py-1 font-black text-blue-800 disabled:opacity-50">Reagendar</button>}
+                              </div>
+                            )}
+                            <div data-triage-order className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(3.25rem,22%)_minmax(4.5rem,26%)] items-center gap-1.5 text-[13px] font-bold">
+                              {appointment.status === "cancelado" ? (
+                                <div className="min-w-0"><TriageStatus item={appointment} /></div>
+                              ) : (
+                                <button type="button" disabled={saving || triageFinalized} onClick={() => openCancelAppointment(appointment)} className="min-h-8 min-w-0 rounded-md bg-red-50 px-1 py-1 font-black text-red-700 disabled:opacity-50">Cancelar</button>
+                              )}
+                              <input disabled={serviceBookingMode || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} aria-label={`Ordem de ${serviceBookingMode ? "agendamento" : "chegada"} de ${firstTwoPersonNames(appointment.consulenteName)}`} inputMode="numeric" value={serviceBookingMode ? String(appointment.order ?? "") : (cadernoOrders[appointment.id] ?? (appointment.arrivalOrder ? String(appointment.arrivalOrder) : ""))} onChange={(event) => setCadernoOrders((current) => ({ ...current, [appointment.id]: event.target.value.replace(/\D/g, "") }))} className="h-8 min-w-0 w-full rounded-md border border-[#123D2C]/20 px-1 py-0 text-center text-sm font-black disabled:bg-slate-100 disabled:opacity-50" placeholder="Ordem" />
+                              {serviceBookingMode ? (
+                                <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || appointment.arrivalStatus === "arrived"} onClick={() => void markArrival(appointment.id, "arrived")} className="min-h-8 min-w-0 rounded-md bg-emerald-700 px-1 py-1 font-bold text-white disabled:opacity-50">Chegou</button>
+                              ) : (
+                                <button type="button" disabled={saving || triageFinalized || appointment.status === "cancelado" || (appointment.servicePriority ?? 0) > 0} onClick={() => void saveCadernoArrival(appointment.id)} className="min-h-8 min-w-0 rounded-md bg-[#123D2C] px-1 py-1 font-black text-white disabled:opacity-50">Salvar</button>
+                              )}
                             </div>
                           </div>
                         ))}

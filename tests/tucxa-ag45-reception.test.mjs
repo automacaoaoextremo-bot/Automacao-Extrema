@@ -13,7 +13,10 @@ test("AG45 hides absence actions in booking mode without deleting historical sta
   assert.ok(buttons.every(line => line.includes("!serviceBookingMode")));
   assert.ok(s.includes('if (item.arrivalStatus === "absent") return "Não Chegou"'));
   const paired = s.match(/<div className=\{`grid min-w-0 gap-1[^\n]+\n[^\n]*>Cancelar<\/button>[^\n]*\n[^\n]*>Reagendar<\/button>/g);
-  assert.equal(paired?.length, 4);
+  // AG47 moves only the compact notebook's reschedule action to the entity row.
+  assert.equal(paired?.length, 3);
+  assert.equal(s.match(/>Reagendar<\/button>/g)?.length, 4);
+  assert.ok(s.includes('data-triage-order'));
 });
 test("AG45 confirmation uses mode, accessible contact and wrapped order label", () => {
   const s = read(confirmation);
