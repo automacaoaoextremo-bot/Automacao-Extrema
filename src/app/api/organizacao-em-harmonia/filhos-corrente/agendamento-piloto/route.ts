@@ -912,6 +912,7 @@ async function buildPayload(organizationId: string, receptionPersonId: string, s
     archived: false, isFirstTimeAppointment: false, firstTimeIndicatorActive: false, excessAuthorizationLabel: "",
     priorityFirstService: false, servicePriority: null, firstTimeOriginalEntityId: "", firstTimeOriginalEntityName: "",
     historicalMovement: asText(row.movement),
+    targetEntityName: catalogNames.get(asText(row.target_entity_id)) || "Entidade de destino",
   }));
   const summary = summarizeAppointments(
     appointments.filter((item) => !item.archived),
