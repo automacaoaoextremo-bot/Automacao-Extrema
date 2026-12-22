@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useState } from "react";
 import type { TucxaConfirmationAppointment } from "@/lib/organizacao-em-harmonia/tucxa-confirmation";
-import { TUCXA_ADDRESS, TUCXA_ADDRESS_SHORT, TUCXA_MAPS_URL, TUCXA_RECEPTION_WHATSAPP } from "@/lib/organizacao-em-harmonia/tucxa-location";
+import { TUCXA_ADDRESS, TUCXA_MAPS_URL, TUCXA_RECEPTION_WHATSAPP } from "@/lib/organizacao-em-harmonia/tucxa-location";
 
 const API_PATH = "/api/organizacao-em-harmonia/site-tucxa/agendamento-piloto/confirmar";
 
@@ -96,7 +96,7 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
 
               <div className="mt-3 rounded-xl border border-[#DDE7D8] p-3">
                 <p className="text-xs font-extrabold uppercase tracking-wide text-[#2F6B43]">📍 Local do atendimento</p>
-                <p className="mt-1 text-xs leading-4 text-[#123D2C] sm:text-sm">{TUCXA_ADDRESS_SHORT}</p>
+                <p className="mt-1 text-xs leading-4 text-[#123D2C] sm:text-sm">{TUCXA_ADDRESS}</p>
                 <a className="mt-1 inline-block text-xs font-bold text-[#176748] underline underline-offset-2" href={TUCXA_MAPS_URL} target="_blank" rel="noopener noreferrer" aria-label="Abrir endereço do TUCXA no Google Maps">Abrir no Google Maps</a>
               </div>
 
@@ -110,7 +110,6 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
                       : "Os atendimentos seguem a ordem dos agendamentos. Chegue com antecedência, dentro do horário indicado acima, para estar organizado e preparado para o início dos trabalhos.")
                     : "Mesmo com agendamento, o atendimento é por ordem de chegada."}</p>
                   <p>O agendamento é individual. Cada acompanhante que precise de atendimento deve ter seu próprio agendamento.</p>
-                  <p><strong>Endereço completo:</strong> {TUCXA_ADDRESS}</p>
                   <p>Em caso de dúvida, fale com a Recepção do TUCXA: <a href={`https://wa.me/${TUCXA_RECEPTION_WHATSAPP}`} target="_blank" rel="noopener noreferrer" className="font-bold text-[#176748] underline underline-offset-2">WhatsApp (19) 98904-5150</a>.</p>
                 </div>
               </details>
