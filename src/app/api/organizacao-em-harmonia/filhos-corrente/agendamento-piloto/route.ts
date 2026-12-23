@@ -1,3 +1,4 @@
+import {resolveRecipients,recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import {conflict,validSize} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { transferEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 import { AG41_MOVEMENT_SELECT, movementDescription } from "@/lib/organizacao-em-harmonia/tucxa-ag41-history";
@@ -178,7 +179,7 @@ async function loadReceptionConsulentes(organizationId: string) {
 }
 
 
-async function loadRelatedConsulentes(organizationId: string, ownerPersonId: string) {
+async function loadRelatedConsulentes(organizationId: string, ownerPersonId: string, directory = false) {
   const [{ data: relationships, error: relationshipError }, { data: appointments, error: appointmentError }] = await Promise.all([
     supabaseAdmin
       .from("oh_tucxa_consulente_relationships")
@@ -315,7 +316,7 @@ async function loadRelatedConsulentes(organizationId: string, ownerPersonId: str
     const currentPerson = relatedPersonId ? peopleMap.get(relatedPersonId) : null;
     if (relatedPersonId && currentPerson?.active === false) continue;
     if (
-      relatedPersonId
+      !directory && relatedPersonId
       && pilotConsulenteEligibilityReason(eligibilityIndex, relatedPersonId, currentPerson?.whatsapp)
     ) continue;
 
@@ -453,6 +454,7 @@ async function loadManualDispatchAppointments(organizationId: string, appointmen
   if (appointmentError) throw appointmentError;
 
   const rows = appointments ?? [];
+  await resolveRecipients(organizationId,rows);
   const appointmentIds = rows.map((item) => asText(item.id)).filter(Boolean);
   const entityIds = Array.from(new Set(rows.map((item) => asText(item.entity_id)).filter(Boolean)));
 
@@ -897,7 +899,7 @@ async function buildPayload(organizationId: string, receptionPersonId: string, s
   }));
 
   const { data: history, error: historyError } = await supabaseAdmin
-    .from("oh_tucxa_ag41_moved_positions").select(AG41_MOVEMENT_SELECT)
+    .from("oh_tucxa_ag50_positions").select(AG41_MOVEMENT_SELECT)
     .eq("organization_id", organizationId).eq("appointment_date", selected).order("id");
   if (historyError) throw historyError;
   const catalogNames = new Map(entityCatalog.map(e => [e.id, e.name]));
@@ -1476,7 +1478,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ok:true,people});
     }
     if (action === "ag48-links") {
-      const people = await loadRelatedConsulentes(context.organizationId,asText(body.ownerPersonId));
+      const people = await loadRelatedConsulentes(context.organizationId,asText(body.ownerPersonId),true);
       return NextResponse.json({ok:true,links:people.filter(p=>p.active && p.relationshipId && p.relatedPersonId)
         .map(p=>({id:p.relatedPersonId,fullName:p.fullName,whatsapp:p.whatsapp,relationship:p.relationship}))});
     }
@@ -1616,22 +1618,6 @@ export async function POST(request: Request) {
       if (persistError || !persisted?.id) {
         if (createdId) await supabaseAdmin.from("oh_people").delete().eq("organization_id", context.organizationId).eq("id", createdId);
         return NextResponse.json({ error: "Não foi possível salvar o vínculo. Confirme se já existe um vínculo com esse nome." }, { status: 409 });
-      }
-      // Recíproco apenas quando a pessoa possui WhatsApp próprio (não concede login ao responsável).
-      if (normalizeBrazilPhone(person.whatsapp).length === 11) {
-        const { data: reverse, error: reverseError } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
-          .select("id").eq("organization_id", context.organizationId).eq("owner_person_id", targetId)
-          .eq("related_person_id", ownerId).maybeSingle();
-        if (reverseError) throw reverseError;
-        const { error: reciprocalError } = reverse?.id
-          ? await supabaseAdmin.from("oh_tucxa_consulente_relationships").update({ active: true, approval_status: "booking_only", updated_at: new Date().toISOString() })
-              .eq("organization_id", context.organizationId).eq("id", reverse.id)
-          : await supabaseAdmin.from("oh_tucxa_consulente_relationships").insert({ organization_id: context.organizationId,
-              owner_person_id: targetId, related_person_id: ownerId, related_name: asText((await supabaseAdmin.from("oh_people")
-                .select("full_name").eq("id", ownerId).single()).data?.full_name) || "Consulente",
-              relationship: "Pessoa vinculada", approval_status: "booking_only", active: true,
-              created_by_person_id: context.personId });
-        if (reciprocalError) console.error("[TUCXA AG28 reciproco]", reciprocalError);
       }
       return NextResponse.json({ ok: true, relatedConsulentes: await loadRelatedConsulentes(context.organizationId, ownerId) });
     }
@@ -1910,16 +1896,17 @@ export async function POST(request: Request) {
         }
       }
 
-      if (ownPhone.length < 10) {
+      if (contactMode==="alternate" && ownPhone.length !== 11) {
         return NextResponse.json({ error: "O Consulente já cadastrado precisa possuir um WhatsApp válido para receber as informações do agendamento.", requestId: code }, { status: 400 });
       }
 
       const appointmentPersonName = contactMode === "alternate"
         ? (asText(relatedPerson?.full_name) || alternateContactName)
         : (asText(person.full_name) || "Consulente");
-      const notificationPhone = contactMode === "alternate" ? (relatedPerson?.whatsapp || ownPhone) : ownPhone;
-      const notificationName = contactMode === "alternate" && relatedPerson?.whatsapp
-        ? (relatedPerson.full_name || "Consulente") : (asText(person.full_name) || "Consulente");
+      const recipient=attendedPersonId ? await recipientFor(context.organizationId,attendedPersonId) : null;
+      const notificationPhone=recipient?.phone || ownPhone;
+      const notificationName=recipient?.recipient_name || asText(person.full_name) || "Consulente";
+      const notificationType=recipient?.origin==="proprio"?"consulente":"alternate";
       // Esta RPC e a unica fonte de verdade transacional para a regra AG31.
       bookingStep = "rpc-reserva";
       const args = {
@@ -1955,7 +1942,7 @@ export async function POST(request: Request) {
         .from("oh_consulente_appointments")
         .update({
           source_contact_person_id: person.id,
-          notification_contact_type: contactMode === "alternate" && relatedPerson?.whatsapp ? "consulente" : contactMode,
+          notification_contact_type: notificationType,
           notification_contact_name: notificationName,
           notification_contact_relationship: contactMode === "alternate" ? (alternateContactRelationship || null) : null,
           notification_contact_whatsapp: notificationPhone || null,
@@ -2147,10 +2134,10 @@ export async function POST(request: Request) {
           status: reservation.confirmed_status || "solicitado",
           confirmationDeadline: deadline,
         },
-        confirmation: { url: link, whatsapp: whatsappDispatch },
+        confirmation: { url: link, whatsapp: whatsappDispatch }, notificationPhone, notificationName,
       });
       };
-      return {args,finish,contact_type: contactMode==="alternate" && relatedPerson?.whatsapp ? "consulente" : contactMode,
+      return {args,finish,contact_type: notificationType,
         contact_name:notificationName,contact_relation:contactMode==="alternate" ? alternateContactRelationship : null};
       };
       if(!batch) {
@@ -2221,6 +2208,7 @@ export async function POST(request: Request) {
       if (entityError) throw entityError;
 
       const token = createConfirmationToken();
+      await resolveRecipients(context.organizationId,[appointment]);
       const tokenHash = confirmationTokenHash(token);
       const deadline = confirmationDeadlineIso(asText(appointment.appointment_date), settings.confirmationCutoff);
       const { error: tokenError } = await supabaseAdmin.from("oh_consulente_appointments").update({
@@ -2619,6 +2607,7 @@ export async function POST(request: Request) {
         sent: false, status: "disabled", error: "Envio automatico ainda desabilitado."
       };
       if (process.env.VERCEL_ENV === "production" && process.env.TUCXA_AG30_RESCHEDULE_WHATSAPP_ENABLED === "true") {
+        await resolveRecipients(context.organizationId,[current]).catch(()=>{current.whatsapp="";current.notification_contact_whatsapp="";});
         const recipient = normalizeBrazilPhone(current.notification_contact_whatsapp || current.whatsapp);
         if (recipient.length === 11) {
           const { data: targetEntity, error: targetEntityError } = await supabaseAdmin.from("oh_spiritual_entities")
@@ -3132,6 +3121,9 @@ export async function POST(request: Request) {
       let sent = 0;
       const failures: string[] = [];
       if (notify && !reorderedAppointmentsError) {
+        await resolveRecipients(context.organizationId,appointments).catch(()=>{
+          for(const r of appointments){r.whatsapp="";r.notification_contact_whatsapp="";}
+        });
         for (const appointment of appointments) {
           const phone = normalizeBrazilPhone(appointment.notification_contact_whatsapp || appointment.whatsapp);
           if (!phone) {
@@ -3292,11 +3284,14 @@ export async function POST(request: Request) {
         defaultEntityName = asText(defaultEntity?.name);
       }
 
-      const relatedConsulentes = await loadRelatedConsulentes(context.organizationId, person.id);
-
+      const relatedConsulentes = await loadRelatedConsulentes(context.organizationId, person.id, body.purpose==="cadastro");
+      const recipient=await recipientFor(context.organizationId,person.id);
+      const {data:pref,error:prefError}=await supabaseAdmin.from("oh_tucxa_ag50_contacts").select("contact_id").eq("organization_id",context.organizationId).eq("person_id",person.id).maybeSingle();
+      if(prefError)throw prefError;
       return NextResponse.json({
         ok: true,
         person: {
+          recipient, contact:pref?(pref.contact_id||"recepcao"):"auto",
           id: person.id,
           fullName: asText(person.full_name),
           whatsapp: asText(person.whatsapp),
@@ -3496,6 +3491,25 @@ export async function POST(request: Request) {
       });
     }
 
+    if(action==="ag50-retire"){
+      const id=asText(body.personId);
+      if(!id || body.confirm!=="EXCLUIR" || !(await loadReceptionConsulentes(context.organizationId)).some(p=>p.id===id))
+        return NextResponse.json({error:"Selecione um consulente ativo."},{status:409});
+      const {error}=await supabaseAdmin.rpc("oh_ag50_edit",{p_org:context.organizationId,p_actor:context.personId,p_id:id,p_op:"retire",p_values:{}});
+      if(error)return NextResponse.json({error:"Exclusão não realizada. Confira agendamentos, vínculos, conta de acesso e demais dependências."},{status:409});
+      return NextResponse.json({ok:true});
+    }
+    if(action==="ag50-new"){
+      const email=asText(body.email).toLowerCase();
+      if(email && !/^\S+@\S+\.\S+$/.test(email))return NextResponse.json({error:"E-mail inválido."},{status:400});
+      const name=asText(body.fullName);
+      if(!/^\S+\s+\S+/.test(name)||name.length>160||body.privacyAccepted!==true)
+        return NextResponse.json({error:"Confira nome completo e autorização."},{status:400});
+      const {data,error}=await supabaseAdmin.from("oh_people").insert({organization_id:context.organizationId,full_name:name,active:true,whatsapp:null,notification_email:email||null,
+        notes:"Cadastro sem WhatsApp pela Recepção. Avisos para Recepção até definir responsável."}).select("id").single();
+      if(error)throw error;
+      return NextResponse.json({ok:true,person:{id:data.id,fullName:name,whatsapp:"",email,contact:"auto"}});
+    }
     if (action === "update-consulente") {
       const personId = asText(body.personId);
       const fullName = asText(body.fullName);
@@ -3504,12 +3518,8 @@ export async function POST(request: Request) {
       const defaultEntityId = asText(body.defaultEntityId);
       const allowDifferentEntity = asBoolean(body.allowDifferentEntity, true);
       const allowFilhoCorrenteBooking = body.allowFilhoCorrenteBooking === true;
-      if (!personId || !fullName || whatsapp.length < 10) return NextResponse.json({ error: "Informe pessoa, nome e telefone válidos.", requestId: code }, { status: 400 });
+      if (!personId || !fullName || (asText(body.whatsapp) && whatsapp.length !== 11)) return NextResponse.json({ error: "Informe pessoa, nome e telefone válidos.", requestId: code }, { status: 400 });
       if (email && !email.includes("@")) return NextResponse.json({ error: "E-mail inválido." }, { status: 400 });
-      if (!defaultEntityId) {
-        return NextResponse.json({ error: "Selecione a Entidade padrão do Consulente.", requestId: code }, { status: 400 });
-      }
-
       // A Recepcao pode editar o cadastro de Filho da Corrente, mas somente
       // o parametro individual aprovado permite agendar (default false).
       const eligibilityIndex = await loadPilotConsulenteEligibilityIndex(context.organizationId);
@@ -3522,6 +3532,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Esta excecao nao se aplica a Cavalinhos/Entidades.", requestId: code }, { status: 409 });
       }
 
+      if(defaultEntityId){
       const { data: defaultEntity, error: defaultEntityError } = await supabaseAdmin
         .from("oh_spiritual_entities")
         .select("id,active,appointment_enabled")
@@ -3533,15 +3544,15 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "A Entidade padrão escolhida não está ativa para agendamentos.", requestId: code }, { status: 409 });
       }
 
-      const { data: person, error: personError } = await supabaseAdmin
-        .from("oh_people")
-        .update({ full_name: fullName, whatsapp, notification_email: email || null, updated_at: new Date().toISOString() })
-        .eq("organization_id", context.organizationId)
-        .eq("id", personId)
-        .select("id")
-        .maybeSingle();
-      if (personError) throw personError;
-      if (!person?.id) return NextResponse.json({ error: "Consulente não localizado." }, { status: 404 });
+      }
+      const {error:saveError}=await supabaseAdmin.rpc("oh_ag50_edit",{p_org:context.organizationId,p_actor:context.personId,p_id:personId,p_op:"edit",
+        p_values:{name:fullName,whatsapp,email,contact:asText(body.contact)||"auto"}});
+      if(saveError){
+        const msg=saveError.message;
+        return NextResponse.json({error:msg.includes("AG50_DUPLICATE")?"Este número já pertence a outro cadastro. Use um vínculo para receber avisos.":
+          msg.includes("AG50_LOGIN")?"Este número está ligado a uma conta de acesso. Confira a conta antes de remover.":
+          "Não foi possível salvar. Confira o WhatsApp e o vínculo ativo do responsável."},{status:409});
+      }
       await savePilotPersonPreferences(context.organizationId, personId, { defaultEntityId, allowDifferentEntity, allowFilhoCorrenteBooking });
       return NextResponse.json({ ok: true, message: "Cadastro do Consulente atualizado." });
     }

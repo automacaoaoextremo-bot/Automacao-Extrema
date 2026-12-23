@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { currentPilotReception, todayInSaoPaulo } from "@/lib/organizacao-em-harmonia/tucxa-appointment-pilot";
+import { currentPilotReception, loadPilotDates, loadPilotSettings, todayInSaoPaulo } from "@/lib/organizacao-em-harmonia/tucxa-appointment-pilot";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { POST as pilotPost } from "../route";
@@ -39,7 +39,19 @@ export async function GET(request: Request) {
       if ((data ?? []).length < batch) break;
       if (start + batch >= maxRows) return json({ error: "Limite de entidades atingido." }, 413);
     }
-    if (p.get("catalog") === "1") return json({ entities: entities.sort((a,b) => a.name.localeCompare(b.name, "pt-BR")) });
+    if (p.get("catalog") === "1"){
+      const org=context.organizationId;
+      const plan=await loadPilotDates(org,(await loadPilotSettings(org)).daysAhead);
+      const dates=new Set(plan.map(d=>d.date));
+      for(let offset=0;;offset+=batch){
+        const r=await supabaseAdmin.from("oh_consulente_appointments").select("appointment_date")
+          .eq("organization_id",org).order("appointment_date").order("id").range(offset,offset+batch-1);
+        if(r.error)throw r.error;
+        for(const row of r.data)if(validDate(text(row.appointment_date)))dates.add(text(row.appointment_date));
+        if(r.data.length<batch)break;
+      }
+      return json({dates:[...dates].sort(),entities:entities.sort((a,b)=>a.name.localeCompare(b.name,"pt-BR"))});
+    }
     for (let start = 0; ; start += batch) {
       let query = supabaseAdmin.from("oh_consulente_appointments")
         .select("id,person_id,entity_id,consulente_name,appointment_date,created_at,status,arrival_status,priority_order,forwarded_at,metadata")

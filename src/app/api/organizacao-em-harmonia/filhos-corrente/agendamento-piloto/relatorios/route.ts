@@ -227,7 +227,7 @@ export async function GET(request: Request) {
       const source = (allRows as DbRow[]).filter(item => kind !== "caderno" || !isArchived(item.metadata));
       const bookingMode = (await loadPilotSettings(context.organizationId)).serviceOrderMode === "booking";
       if (kind !== "sem_whatsapp_terceiros") {
-        let historyQuery = supabaseAdmin.from("oh_tucxa_ag41_moved_positions").select(AG41_MOVEMENT_SELECT)
+        let historyQuery = supabaseAdmin.from("oh_tucxa_ag50_positions").select(AG41_MOVEMENT_SELECT)
           .eq("organization_id", context.organizationId).order("appointment_date").order("id");
         if (dateMode === "specific" && dateFrom) historyQuery = historyQuery.eq("appointment_date", dateFrom);
         else if (dateMode === "period" && dateFrom && dateTo) historyQuery = historyQuery.gte("appointment_date", dateFrom).lte("appointment_date", dateTo);

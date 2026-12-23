@@ -1,3 +1,4 @@
+import {resolveRecipients} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import { bookingOrder, communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -144,6 +145,7 @@ async function processDayOfReminders(
   if (appointmentsError) throw appointmentsError;
 
   const rows = (appointments ?? []) as AppointmentRow[];
+    await resolveRecipients(organizationId,rows);
   if (!rows.length) return { sent: 0, skipped: 0, failed: 0, checked: 0 };
 
   const settings = await loadPilotSettings(organizationId);

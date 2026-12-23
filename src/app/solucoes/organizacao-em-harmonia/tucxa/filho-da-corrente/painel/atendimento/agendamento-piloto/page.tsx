@@ -1,5 +1,6 @@
 "use client";
 
+import {firstTimeLabel} from "@/lib/organizacao-em-harmonia/tucxa-ag50";
 import {conflict,totalCapacity,validSize,type Existing} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { LinkDirectory } from "@/components/organizacao-em-harmonia/tucxa-ag48-links";
 import { triageMovement, triageNeighbors } from "@/lib/organizacao-em-harmonia/tucxa-ag46-triage";
@@ -178,9 +179,9 @@ type Payload = {
   receptionPreferences: ReceptionPreferences;
   summary: SummaryCounts;
 };
-type FoundPerson = { id: string; fullName: string; whatsapp: string; email: string; defaultEntityId?: string; defaultEntityName?: string; allowDifferentEntity?: boolean; allowFilhoCorrenteBooking?: boolean; relatedConsulentes?: RelatedConsulente[] };
+type FoundPerson = { contact?:string; recipient?:{recipient_name:string;phone:string;origin:string}; id: string; fullName: string; whatsapp: string; email: string; defaultEntityId?: string; defaultEntityName?: string; allowDifferentEntity?: boolean; allowFilhoCorrenteBooking?: boolean; relatedConsulentes?: RelatedConsulente[] };
 type AccessInfo = { login?: string; temporaryPassword?: string; loginUrl?: string; whatsappUrl?: string; emailSent?: boolean };
-type BookingResult = {
+type BookingResult = { notificationName?:string; notificationPhone?:string;
   appointment?: { id: string; personName: string; appointmentDate: string; appointmentTime: string; entityName: string; order: number | null; confirmationDeadline: string };
   confirmation?: { url: string; whatsapp: { sent: boolean; provider: string; error?: string } };
 };
@@ -482,6 +483,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [pendingLinksOpen, setPendingLinksOpen] = useState(false);
   const [pendingLinks, setPendingLinks] = useState<PendingLinkRequest[]>([]);
   const [pendingLinksLoading, setPendingLinksLoading] = useState(false);
+  const directoryBack=useRef<()=>boolean>(null);
+  const [contactChoice,setContactChoice]=useState("auto");
+  const [contactPopup,setContactPopup]=useState(false);
   const [directory,setDirectory]=useState<Array<{id:string;fullName:string;whatsapp:string}>|null>(null);
   const [review,setReview]=useState(false);
   const [includeOwner,setIncludeOwner]=useState(true);
@@ -1219,13 +1223,18 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
   function renderOperationalBooking(entity: Entity | undefined, origin: "consultar" | "encaminhamento") {
     const stageClosed = triageFinalized || (origin === "encaminhamento" && (forwardingFinalized || forwardingStage !== "pending"));
-    if (!entity || !operationalBookingAllowed(entity, canAuthorizeExcess, stageClosed)) return null;
-    return <button type="button" disabled={saving || loading}
+    if(!entity)return null;
+    const meta=payload?.entityCatalog.find(e=>e.id===entity.id);
+    const label=meta && firstTimeLabel(meta.name,meta.acceptsFirstTimeTransfers);
+    const badge=origin==="consultar" && meta && label ?
+      <span className={"rounded-lg px-2 py-1 text-[11px] font-bold "+(meta.acceptsFirstTimeTransfers?"bg-emerald-100 text-emerald-950":"bg-white text-slate-700")}>{label}</span>:null;
+    if (!operationalBookingAllowed(entity, canAuthorizeExcess, stageClosed)) return badge;
+    return <span className="flex flex-wrap items-center gap-1"><button type="button" disabled={saving || loading}
       onClick={() => openBookingFromTriage(entity, origin)}
       aria-label={`Agendar para ${entity.name} em ${operationalServiceDateLabel(payload?.selectedDate || "")}`}
       className="shrink-0 rounded-lg bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">
       {entity.available > 0 ? `Agendar · ${entity.available} vaga(s)` : "Agendar excedente"}
-    </button>;
+    </button>{badge}</span>;
   }
 
   async function selectPerson(person: FoundPerson) {
@@ -1245,11 +1254,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
         || "a Entidade padrão cadastrada";
       const allowDifferentEntity = detailedPerson.allowDifferentEntity !== false;
 
-      if (modal === "agendar" && (detailedPerson.whatsapp || person.whatsapp || "").replace(/\D/g,"").length < 10) {
-        setFoundPerson(null);
-        setErrorNotice({title:"Use o contato responsável",message:"Busque a pessoa vinculada que possui WhatsApp. Selecione quem receberá o atendimento e desmarque o responsável se ele não for atendido."});
-        return;
-      }
+      setContactChoice(detailedPerson.contact||"auto");
+      setContactPopup(false);
       const hasLinks = detailedPerson.relatedConsulentes?.some(p=>p.active!==false && p.relationshipId && p.relatedPersonId);
       if (modal === "agendar" && defaultEntityId && !allowDifferentEntity && !hasLinks) {
         const defaultEntityAvailable = usableEntities.some((entity) => entity.id === defaultEntityId);
@@ -1276,8 +1282,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
       clearGroup();
       setFoundPerson(detailedPerson);
-        const selectedWhatsapp = detailedPerson.whatsapp || person.whatsapp || "";
-      setContactMode(selectedWhatsapp.replace(/\D/g, "").length >= 10 ? "consulente" : "alternate");
+      setContactMode("consulente");
       setAlternateContact({ name: "", relationship: "", whatsapp: "", relatedPersonId: "", relationshipId: "", historyAppointmentId: "" });
       setEditPerson({
         fullName: detailedPerson.fullName || person.fullName,
@@ -1318,7 +1323,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
     try {
       const result = await postPilot({ action: "get-consulente", personId });
       if (!result.person) throw new Error("Responsável não localizado.");
-      setFoundPerson(result.person as FoundPerson);
+      const owner=result.person as FoundPerson;
+      setFoundPerson(owner);
+      setDirectory(null);
+      setContactChoice(owner.contact||"auto");
+      setEditPerson({fullName:owner.fullName,whatsapp:owner.whatsapp,email:owner.email,defaultEntityId:owner.defaultEntityId||"",allowDifferentEntity:owner.allowDifferentEntity!==false,allowFilhoCorrenteBooking:owner.allowFilhoCorrenteBooking===true});
       setPendingLinksOpen(false);
       setModal("cadastros");
       setCadastroMode("consulentes");
@@ -1370,7 +1379,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
   const dayChoice=dayOptions.find(e=>e.id===linkedEntity);
   const dayConflict=editingLinked && dayChoice ? conflict(editingLinked.fullName,linkedDate,dayPrior,linkedEntity,dayChoice.allows):"";
-  const suggestions=(foundPerson?.relatedConsulentes??[]).filter((p,i,all)=>p.active!==false && p.relationshipId && p.relatedPersonId && p.relatedPersonId!==foundPerson?.id &&
+  const suggestions=(foundPerson?.whatsapp ? foundPerson.relatedConsulentes??[] : []).filter((p,i,all)=>p.active!==false && p.relationshipId && p.relatedPersonId && p.relatedPersonId!==foundPerson?.id &&
     all.findIndex(q=>q.active!==false && q.relationshipId && q.relatedPersonId===p.relatedPersonId)===i);
   const selection=[
     ...(includeOwner && foundPerson?[{personId:foundPerson.id,name:foundPerson.fullName,entityId,date:payload?.selectedDate||""}]:[]),
@@ -1717,7 +1726,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setSaving(true);
     setError("");
     try {
-      const result = await postLegacy({
+      const result = !newPersonWhatsapp.trim() && !searchHasPhone
+        ? await postPilot({action:"ag50-new",fullName:newPerson.fullName||phone,privacyAccepted:newPerson.privacyAccepted,email:newPerson.email})
+        : await postLegacy({
         action: "create-consulente",
         fullName: newPerson.fullName || (!searchHasPhone ? phone : ""),
         whatsapp: searchHasPhone ? (newPersonWhatsapp || phone) : newPersonWhatsapp,
@@ -1729,6 +1740,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       if (!result.person || typeof result.person !== "object") throw new Error("Cadastro criado sem identificação da pessoa.");
       const person = result.person as FoundPerson;
       setFoundPerson(person);
+      setContactChoice("auto");setContactMode("consulente");clearGroup();
       setEditPerson({ fullName: person.fullName, whatsapp: person.whatsapp, email: person.email, defaultEntityId: "", allowDifferentEntity: true, allowFilhoCorrenteBooking: false });
       setAccessInfo(result.access && typeof result.access === "object" ? result.access as AccessInfo : null);
       setPersonNotFound(false);
@@ -1771,7 +1783,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       const selectedDate = day;
       await load(selectedDate);
       await refreshSummary(summaryMode, summaryMode === "date" ? effectiveSummaryDate : selectedDate);
-      setBookingResult({ ...result, whatsapp: linked?.whatsapp || bookingWhatsapp, contactName: linked?.whatsapp ? linked.fullName : foundPerson.fullName, alternateContact: !!linked || contactMode === "alternate" });
+      setBookingResult({ ...result, whatsapp: result.notificationPhone || linked?.whatsapp || bookingWhatsapp, contactName: result.notificationName || (linked?.whatsapp ? linked.fullName : foundPerson.fullName), alternateContact: !!linked || contactMode === "alternate" });
       resetBookingForm();
       const returnToTriagem = bookingReturnToTriagem;
       setBookingReturnToTriagem(false);
@@ -2305,20 +2317,25 @@ export default function AgendamentoPilotoRecepcaoPage() {
     }
   }
 
+  async function retirePerson(){
+    if(!foundPerson||saving||!window.confirm("Excluir "+foundPerson.fullName+" da lista de consulentes? O cadastro ficará inativo. A operação será recusada se houver agendamentos ou dependências."))return;
+    setSaving(true);
+    try{
+      await postPilot({action:"ag50-retire",personId:foundPerson.id,confirm:"EXCLUIR"});
+      clearPersonSearch();setPhone("");setAlphabetPicker(null);setAlphabetReturnLetter("");
+      await loadConsulenteAlphabet();
+      setSuccessNotice({title:"Cadastro inativado",message:"Consulente retirado da lista."});
+    }catch(e){setErrorNotice({title:"Cadastro preservado",message:e instanceof Error?e.message:"Verifique as dependências."});}
+    finally{setSaving(false);}
+  }
+
   async function updateConsulente(event: FormEvent) {
     event.preventDefault();
     if (!foundPerson) return;
-    if (!editPerson.defaultEntityId) {
-      setErrorNotice({
-        title: "Entidade padrão obrigatória",
-        message: "Selecione a Entidade padrão do Consulente antes de salvar.",
-      });
-      return;
-    }
     setSaving(true);
     setError("");
     try {
-      const result = await postPilot({ action: "update-consulente", personId: foundPerson.id, ...editPerson });
+      const result = await postPilot({ action: "update-consulente", personId: foundPerson.id, ...editPerson,contact:contactChoice });
       const successMessage = typeof result.message === "string" ? result.message : "Cadastro de Consulente atualizado com sucesso.";
       setMessage("");
       setFoundPerson({
@@ -2894,7 +2911,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs text-[#123D2C]">
                     <strong className="break-words">{firstTwoPersonNames(foundPerson.fullName)}</strong>
                     {foundPerson.whatsapp ? <><span>{displayWhatsapp(foundPerson.whatsapp)}</span>
-                    <a href={whatsappHref(foundPerson.whatsapp, "Olá! Estou falando pela Recepção do Tucxa sobre seu agendamento.")} target="_blank" rel="noreferrer" className="font-black text-[#176A3A] underline">Falar no WhatsApp</a></> : <span>Sem WhatsApp</span>}
+                    <a href={whatsappHref(foundPerson.whatsapp, "Olá! Estou falando pela Recepção do Tucxa sobre seu agendamento.")} target="_blank" rel="noreferrer" className="font-black text-[#176A3A] underline">Falar no WhatsApp</a></> : <span>Avisos para {foundPerson.recipient?.recipient_name||"Recepção TUCXA"} · {displayWhatsapp(foundPerson.recipient?.phone||"19989045150")}</span>}
                   </div>
                   {foundPerson.email && <small className="break-all">{foundPerson.email}</small>}
                   {bookingMode === "date" ? (
@@ -3644,10 +3661,6 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
               {cadastroMode === "consulentes" && (
                 <section className="grid gap-2">
-                  <button type="button" onClick={() => void loadPendingLinkRequests()} className="rounded-xl bg-[#E9F2E7] p-3 text-left text-sm font-black text-[#123D2C]">
-                    Solicitações de vínculo pendentes
-                    <span className="block text-[10px] uppercase">TOQUE PARA ABRIR</span>
-                  </button>
                   {!showCreateConsulente && !foundPerson && (<>
                   <form onSubmit={searchPerson} className="grid grid-cols-[1fr_auto] gap-2">
                     <input value={phone} onChange={(event) => { setPhone(event.target.value); setNeedsDdd(false); setPhoneDdd(""); setError(""); }} placeholder="Nome ou WhatsApp" className="min-w-0 rounded-xl border border-[#123D2C]/15 p-2" required />
@@ -3740,15 +3753,16 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         <input value={newPerson.fullName} onChange={(event) => setNewPerson((current) => ({ ...current, fullName: event.target.value }))} className="rounded-xl border border-amber-200 p-3" required />
                       </label>
                       <label className="grid gap-1 text-xs font-black text-amber-950">WhatsApp com DDD
-                        <input value={newPersonWhatsapp} onChange={(event) => setNewPersonWhatsapp(event.target.value)} className="rounded-xl border border-amber-200 p-3" required />
+                        <input value={newPersonWhatsapp} onChange={(event) => setNewPersonWhatsapp(event.target.value)} className="rounded-xl border border-amber-200 p-3" required={searchHasPhone} />
+                        <small>Sem celular próprio, deixe em branco. A Recepção receberá os avisos até definir um responsável.</small>
                       </label>
                       <label className="grid gap-1 text-xs font-black text-amber-950">E-mail opcional
                         <input value={newPerson.email} onChange={(event) => setNewPerson((current) => ({ ...current, email: event.target.value }))} type="email" className="rounded-xl border border-amber-200 p-3" />
                       </label>
-                      <label className="grid gap-1 text-xs font-black text-amber-950">Senha inicial
+                      {(!!newPersonWhatsapp||searchHasPhone) && <label className="grid gap-1 text-xs font-black text-amber-950">Senha inicial
                         <span className="flex gap-2"><input value={newPerson.password} onChange={(event) => setNewPerson((current) => ({ ...current, password: event.target.value }))} type={showNewPersonPassword ? "text" : "password"} minLength={8} required className="min-w-0 flex-1 rounded-xl border border-amber-200 p-3" /><button type="button" onClick={() => setShowNewPersonPassword((current) => !current)} className="rounded-xl border border-amber-300 bg-white px-3">{showNewPersonPassword ? "Ocultar" : "Mostrar"}</button></span>
                         <span className="text-[11px] font-semibold">Senha inicial padrão: 12345678. Solicitar troca no primeiro acesso.</span>
-                      </label>
+                      </label>}
                       <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={(event) => setNewPerson((current) => ({ ...current, privacyAccepted: event.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
                       <div className="grid grid-cols-2 gap-2">
                         <button type="button" disabled={saving} onClick={clearPersonSearch} className="rounded-xl bg-white px-4 py-3 font-black text-amber-950 ring-1 ring-amber-200 disabled:opacity-60">Voltar à lista</button>
@@ -3763,14 +3777,14 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <label className="grid gap-1 text-xs font-black text-[#123D2C]">Nome
                         <input value={editPerson.fullName} onChange={(event) => setEditPerson((current) => ({ ...current, fullName: event.target.value }))} className="rounded-lg border border-[#123D2C]/15 p-2" required />
                       </label>
-                      <label className="grid gap-1 text-xs font-black text-[#123D2C]">WhatsApp
-                        <input value={editPerson.whatsapp} onChange={(event) => setEditPerson((current) => ({ ...current, whatsapp: event.target.value }))} className="rounded-lg border border-[#123D2C]/15 p-2" required />
-                      </label>
-                      <label className="grid gap-1 text-xs font-black text-[#123D2C]">E-mail opcional
-                        <input value={editPerson.email} onChange={(event) => setEditPerson((current) => ({ ...current, email: event.target.value }))} className="rounded-lg border border-[#123D2C]/15 p-2" type="email" />
-                      </label>
+                      <button type="button" className="grid gap-1 rounded-lg bg-white p-2 text-left text-xs text-[#123D2C] ring-1 ring-black/10" onClick={()=>setContactPopup(true)}>
+                        <strong>WhatsApp, responsável e e-mail · Editar</strong>
+                        <span>{editPerson.whatsapp?displayWhatsapp(editPerson.whatsapp):contactChoice==="recepcao"?"Recepção TUCXA · (19) 98904-5150":
+                          contactChoice==="auto"?"Automático · "+(foundPerson.recipient && foundPerson.recipient.origin!=="proprio" ?foundPerson.recipient.recipient_name+" "+displayWhatsapp(foundPerson.recipient.phone):"Recepção ou vínculo ativo"):
+                          foundPerson.relatedConsulentes?.find(r=>r.relatedPersonId===contactChoice)?.fullName||"Revisar responsável"}</span>
+                      </button>
                       <label className="grid gap-1 text-xs font-black text-[#123D2C]">Entidade padrão
-                        <select value={editPerson.defaultEntityId} onChange={(event) => setEditPerson((current) => ({ ...current, defaultEntityId: event.target.value }))} className="rounded-lg border border-[#123D2C]/15 p-2" required>
+                        <select value={editPerson.defaultEntityId} onChange={(event) => setEditPerson((current) => ({ ...current, defaultEntityId: event.target.value }))} className="rounded-lg border border-[#123D2C]/15 p-2">
                           <option value="">Selecione a Entidade padrão</option>
                           {payload.entityCatalog.filter((entity) => entity.active && entity.appointmentEnabled).map((entity) => <option key={entity.id} value={entity.id}>{entityWithLine(entity.name)}</option>)}
                         </select>
@@ -3786,6 +3800,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       </button>
 
                       <button disabled={saving} className="rounded-xl bg-[#123D2C] px-4 py-2.5 font-black text-white">Salvar Consulente</button>
+                      <button type="button" disabled={saving} onClick={()=>void retirePerson()} className="rounded-lg border border-red-200 p-2 text-xs font-bold text-red-800">Excluir cadastro sem agendamentos</button>
                     </form>
                   )}
                 </section>
@@ -4106,6 +4121,25 @@ export default function AgendamentoPilotoRecepcaoPage() {
         </Modal>
       )}
 
+      {contactPopup && foundPerson && modal==="cadastros" && <Modal title="Contato para avisos" onClose={()=>setContactPopup(false)}>
+        <div className="grid gap-3 text-sm">
+          <strong>{foundPerson.fullName}</strong>
+          <label>WhatsApp próprio com DDD<input value={editPerson.whatsapp} inputMode="tel" placeholder="Em branco se não possuir" onChange={e=>setEditPerson({...editPerson,whatsapp:e.target.value})} className="block w-full rounded-lg border p-2"/></label>
+          {!editPerson.whatsapp.trim() && <>
+            <label>Receber avisos por<select value={contactChoice} className="block w-full rounded-lg border p-2" onChange={e=>setContactChoice(e.target.value)}>
+              <option value="auto">Automático pelo histórico ou vínculo</option>
+              <option value="recepcao">Recepção TUCXA · (19) 98904-5150</option>
+              {foundPerson.relatedConsulentes?.filter(r=>r.active&&r.relationshipId&&r.whatsapp).map(r=><option key={r.relatedPersonId} value={r.relatedPersonId}>{r.fullName} · {displayWhatsapp(r.whatsapp)}</option>)}
+            </select></label>
+            <small>Se não houver um único contato autorizado, a Recepção receberá os avisos. Para adicionar um responsável, use Vincular Consulentes.</small>
+          </>}
+          <label>E-mail opcional<input value={editPerson.email} type="email" className="block w-full rounded-lg border p-2" onChange={e=>setEditPerson({...editPerson,email:e.target.value})}/></label>
+          <button className="rounded-xl bg-[#123D2C] p-3 font-bold text-white" onClick={()=>setContactPopup(false)}>Voltar para salvar o cadastro</button>
+        </div>
+      </Modal>}
+      {directory && payload && <Modal title="Vincular Consulentes" onClose={()=>{if(!directoryBack.current?.())setDirectory(null);}}>
+        <LinkDirectory back={directoryBack} onRequests={()=>void loadPendingLinkRequests()} size={payload.receptionPreferences.linkPageSize??10} initial={directory} paginate={payload.receptionPreferences.paginateLinks!==false} entities={payload.entityCatalog} post={postPilot}/>
+      </Modal>}
       {pendingLinksOpen && (
         <Modal title="Solicitações de vínculo à Recepção" onClose={() => setPendingLinksOpen(false)}>
           <div className="grid gap-2">
@@ -4127,9 +4161,6 @@ export default function AgendamentoPilotoRecepcaoPage() {
         </Modal>
       )}
 
-      {directory && payload && <Modal title="Vincular Consulentes" onClose={()=>setDirectory(null)}>
-        <LinkDirectory size={payload.receptionPreferences.linkPageSize??10} initial={directory} paginate={payload.receptionPreferences.paginateLinks!==false} entities={payload.entityCatalog} post={postPilot}/>
-      </Modal>}
       {editingLinked && payload && <Modal title="Agendamento da pessoa vinculada" onClose={()=>setEditingLinked(null)}>
         <div className="grid gap-3 text-sm">
           <strong>{editingLinked.fullName} · {editingLinked.relationship}</strong>

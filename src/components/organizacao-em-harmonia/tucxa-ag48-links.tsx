@@ -1,10 +1,10 @@
 "use client";
 import {initial as firstLetter} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
-import {useState} from "react";
+import {useImperativeHandle,useState,type Ref} from "react";
 import {ag48Search, relations} from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 
 type Person={id:string;fullName:string;whatsapp:string;relationship?:string};
-type Props={size:number;initial:Person[];paginate:boolean;entities:{id:string;name:string}[];
+type Props={onRequests:()=>void;back:Ref<()=>boolean>;size:number;initial:Person[];paginate:boolean;entities:{id:string;name:string}[];
   post:(body:Record<string,unknown>)=>Promise<Record<string,unknown>>};
 const btn="rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-bold text-white disabled:opacity-40";
 const field="block w-full min-w-0 rounded-xl border border-emerald-900/20 bg-white p-2";
@@ -13,8 +13,9 @@ function contact(p:Person) {
   return <span className="block min-w-0 [overflow-wrap:anywhere]"><strong>{p.fullName}</strong>
     <small className="block">{p.whatsapp || "Sem WhatsApp · "+p.id.slice(0,8)}{p.relationship && " · "+p.relationship}</small></span>;
 }
-export function LinkDirectory({size,initial,paginate,entities,post}:Props){
+export function LinkDirectory({onRequests,back,size,initial,paginate,entities,post}:Props){
   const [people,setPeople]=useState(initial);
+  const [saved,setSaved]=useState({page:0,letter:"",query:""});
   const [owner,setOwner]=useState<Person|null>(null);
   const [query,setQuery]=useState("");
   const [find,setFind]=useState("");
@@ -38,11 +39,18 @@ export function LinkDirectory({size,initial,paginate,entities,post}:Props){
     setSelected([]);setMutual(false);setLetter("");setPage(0);
     setChoice(null); setPeers([]); setOther(""); setRelation(""); setUsual("");setRemove(false);setFind("");
   }
+  useImperativeHandle(back,()=>()=>{
+    if(busy)return true;
+    if(choice){reset();setNotice("");return true;}
+    if(!owner)return false;
+    if(selected.length && !window.confirm("Descartar a seleção ainda não salva?"))return true;
+    reset();setOwner(null);setNotice("");setPage(saved.page);setLetter(saved.letter);setQuery(saved.query);return true;
+  });
   async function open(p:Person){
     setBusy(true);setNotice("");
     try{
       const response=await post({action:"ag48-links",ownerPersonId:p.id});
-      reset(); setLinks(response.links as Person[]);setOwner(p);setPage(0);
+      setSaved({page,letter,query});reset(); setLinks(response.links as Person[]);setOwner(p);setPage(0);
     }catch(e){setNotice(e instanceof Error?e.message:"Falha ao consultar vínculos.");}
     finally{setBusy(false);}
   }
@@ -102,7 +110,8 @@ export function LinkDirectory({size,initial,paginate,entities,post}:Props){
         <input type="checkbox" checked={peers.includes(p.id)} onChange={e=>setPeers(e.target.checked?[...peers,p.id]:peers.filter(id=>id!==p.id))}/>{contact(p)}</label>)}
       <button type="button" className={btn} disabled={!remove&&(!label||!choice.fullName.trim()||(!choice.id&&!!choice.whatsapp&&!usual))} onClick={()=>void persist()}>{remove?"Confirmar desvinculação":"Confirmar vínculo"}</button>
     </>:<>
-      {owner && <><strong>Vínculos ativos ({links.length})</strong>{links.map(p=><div key={p.id} className="flex items-center justify-between gap-2">
+      {!owner && <button type="button" className={light} onClick={onRequests}>Solicitações de vínculo pendentes</button>}
+    {owner && <><strong>Vínculos ativos ({links.length})</strong>{links.map(p=><div key={p.id} className="flex items-center justify-between gap-2">
         {contact(p)}<button type="button" disabled={!!selected.length} className="rounded-lg bg-red-50 p-2 text-xs text-red-800" onClick={()=>choose(p,true)}>Desvincular</button></div>)}<strong>Adicionar pessoa</strong></>}
       <input className={field} aria-label="Nome ou celular" placeholder="Buscar por nome ou celular" value={owner?find:query}
         onChange={e=>{setLetter("");(owner?setFind:setQuery)(e.target.value);setPage(0);}}/>
