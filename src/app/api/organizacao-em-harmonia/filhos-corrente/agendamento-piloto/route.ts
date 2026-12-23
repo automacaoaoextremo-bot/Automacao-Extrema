@@ -1,3 +1,4 @@
+import {conflict,validSize} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { transferEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 import { AG41_MOVEMENT_SELECT, movementDescription } from "@/lib/organizacao-em-harmonia/tucxa-ag41-history";
 import { bookingOrder, communicationOrder, serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
@@ -1424,9 +1425,46 @@ export async function POST(request: Request) {
         declaredFirstTime: preferences.declaredFirstTime,
       } });
     }
+    async function checkDay(org:string,id:string,date:string,entityIds:string[]){
+      const rows=await supabaseAdmin.from("oh_consulente_appointments").select("entity_id")
+        .eq("organization_id",org).eq("person_id",id).eq("appointment_date",date)
+        .in("status",["solicitado","confirmado","aprovado","presente","concluido"]);
+      if(rows.error)throw rows.error;
+      const ids=[...new Set([...entityIds,...rows.data.map(r=>asText(r.entity_id))].filter(Boolean))];
+      const all=await supabaseAdmin.from("oh_spiritual_entities").select("id,name,pilot_allows_same_day_booking")
+        .eq("organization_id",org).in("id",ids);
+      if(all.error)throw all.error;
+      const rule=(key:string)=>{
+        const e=all.data.find(item=>item.id===key);
+        return {id:key,name:asText(e?.name)||"entidade anterior",allows:e?.pilot_allows_same_day_booking===true};
+      };
+      return {prior:rows.data.map(r=>rule(asText(r.entity_id))),rule};
+    }
+    if(action==="ag49-options"){
+      const owner=asText(body.owner), id=asText(body.personId), date=asText(body.date);
+      const link=(await loadRelatedConsulentes(context.organizationId,owner)).find(p=>p.active && p.relationshipId && p.relatedPersonId===id);
+      if(!link || !(await loadPilotDates(context.organizationId,settings.daysAhead)).some(d=>d.date===date))
+        return NextResponse.json({error:"Confira o vínculo e a data selecionada."},{status:409});
+      const day=(await loadPilotDay(context.organizationId,date)).filter(e=>e.isAvailable);
+      if(!day.length)return NextResponse.json({entities:[],prior:[]});
+      const {prior,rule}=await checkDay(context.organizationId,id,date,day.map(e=>e.id));
+      return NextResponse.json({prior,entities:day.map(e=>({...rule(e.id),available:e.available}))});
+    }
+    if(action==="ag49-links"){
+      const owner=asText(body.owner), targets=Array.isArray(body.targets)?body.targets.map(asRecord):[];
+      const peers=Array.isArray(body.peers)?[...new Set(body.peers.map(asText))]:[];
+      const eligible=new Set((await loadReceptionConsulentes(context.organizationId)).map(p=>asText(p.id)));
+      if(!eligible.has(owner)||!targets.length||targets.some(t=>!eligible.has(asText(t.id))||!asText(t.label)||asText(t.label).length>80))
+        return NextResponse.json({error:"Confira as pessoas e indique o vínculo de cada uma."},{status:400});
+      const {error}=await supabaseAdmin.rpc("oh_tucxa_ag49_links",{p_org:context.organizationId,p_actor:context.personId,p_owner:owner,p_targets:targets,p_peers:peers,p_mutual:body.mutual===true});
+      if(error)return NextResponse.json({error:"Vínculos não gravados. Atualize os cadastros e confira as autorizações."},{status:409});
+      return NextResponse.json({ok:true});
+    }
     if (action === "ag48-views") {
+      const size=body.linkPageSize??10;
+      if(!validSize(size))return NextResponse.json({error:"Informe de 1 a 100 pessoas por página."},{status:400});
       await savePilotPersonPreferences(context.organizationId,context.personId,{
-        showViews: body.showViews !== false, showLetters: body.showLetters !== false, paginateLinks: body.paginateLinks !== false,
+        linkPageSize:size, showViews: body.showViews === true, showLetters: body.showLetters === true, paginateLinks: body.paginateLinks !== false,
       });
       return NextResponse.json({ok:true});
     }
@@ -1746,6 +1784,11 @@ export async function POST(request: Request) {
       const attendedPersonName = contactMode === "alternate"
         ? (asText(relatedPerson?.full_name) || selectedRelatedOption?.fullName || asText(body.contactName) || "Esta pessoa")
         : (asText(person.full_name) || "Este Consulente");
+      if(attendedPersonId){
+        const {prior,rule}=await checkDay(context.organizationId,attendedPersonId,appointmentDate,[entityId]);
+        const reason=conflict(attendedPersonName,appointmentDate,prior,entityId,rule(entityId).allows);
+        if(reason)return NextResponse.json({error:reason},{status:409});
+      }
       const personBookingRule = attendedPersonId
         ? await resolvePilotConsulenteBookingRule(context.organizationId, attendedPersonId)
         : null;
@@ -2126,16 +2169,26 @@ export async function POST(request: Request) {
       if(!owner || items.length<2 || new Set(items.map(i=>asText(i.personId))).size!==items.length ||
          !items.every(i=>asText(i.personId)) || !(await loadPilotDates(context.organizationId,settings.daysAhead)).some(d=>d.date===day))
         return NextResponse.json({error:"Confira data e pessoas do resumo."},{status:400});
+      const allowedDays=new Set((await loadPilotDates(context.organizationId,settings.daysAhead)).map(d=>d.date));
       const prepared=[];
       for(const item of items) {
         const id=asText(item.personId);
-        const result=await prepare({targetPersonId:owner,appointmentDate:day,entityId:item.entityId,notes:body.notes,
+        const itemDay=asText(item.date)||day;
+        if(!allowedDays.has(itemDay))return NextResponse.json({error:"Data de atendimento indisponível."},{status:409});
+        const result=await prepare({targetPersonId:owner,appointmentDate:itemDay,entityId:item.entityId,notes:body.notes,
           contactMode:id===owner?"consulente":"alternate",relatedPersonId:id===owner?"":id});
         if(result instanceof Response) return result;
         prepared.push(result);
       }
-      const {data,error}=await supabaseAdmin.rpc("oh_tucxa_ag48_batch",{p_org:context.organizationId,p_actor:context.personId,
+      const {data,error}=await supabaseAdmin.rpc("oh_tucxa_ag49_batch",{p_org:context.organizationId,p_actor:context.personId,
         p_owner:owner,p_day:day,p_items:prepared.map(p=>({...p.args,contact_type:p.contact_type,contact_name:p.contact_name,contact_relation:p.contact_relation}))});
+      if(error && /PILOT_(DUPLICATE|MAX_TWO)/.test(error.message)){
+        for(const {args} of prepared){
+          const {prior,rule}=await checkDay(context.organizationId,args.p_person_id,args.p_appointment_date,[args.p_entity_id]);
+          const reason=conflict(args.p_consulente_name,args.p_appointment_date,prior,args.p_entity_id,rule(args.p_entity_id).allows);
+          if(reason)return NextResponse.json({error:reason},{status:409});
+        }
+      }
       if(error) return NextResponse.json({error:"Confira a Triagem antes de repetir. Verifique vínculos, duplicidades e vagas. Excedentes exigem agendamento individual."},{status:409});
       const results=[];
       for(const [index,plan] of prepared.entries()) {

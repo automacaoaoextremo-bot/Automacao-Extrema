@@ -1,5 +1,6 @@
 "use client";
 
+import {conflict,totalCapacity,validSize,type Existing} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { LinkDirectory } from "@/components/organizacao-em-harmonia/tucxa-ag48-links";
 import { triageMovement, triageNeighbors } from "@/lib/organizacao-em-harmonia/tucxa-ag46-triage";
 import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
@@ -163,7 +164,7 @@ type Settings = {
   automaticDispatchWeekdays: number[];
   cavalinhoNoticeEntityIds: string[];
 };
-type ReceptionPreferences = { showViews?:boolean; showLetters?:boolean; paginateLinks?:boolean; receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionCancellationChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
+type ReceptionPreferences = { linkPageSize?:number; showViews?:boolean; showLetters?:boolean; paginateLinks?:boolean; receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionCancellationChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
 type Payload = {
   profile: { fullName: string; canManage: boolean; excessRole?: "recepcao" | "coordenacao" | null };
   settings: Settings;
@@ -249,7 +250,7 @@ type SettingsDraft = {
   summaryViewMode: ViewMode;
   entityOrderMode: "alphabetical" | "custom";
   openAcolhimentoOnLogin: boolean;
-  showViews:boolean; showLetters:boolean; paginateLinks:boolean;
+  linkPageSize:number; showViews:boolean; showLetters:boolean; paginateLinks:boolean;
   cavalinhoDailyWhatsappEnabled: boolean;
   cavalinhoDailyWhatsappTime: string;
   receptionDailyWhatsappEnabled: boolean;
@@ -484,7 +485,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [directory,setDirectory]=useState<Array<{id:string;fullName:string;whatsapp:string}>|null>(null);
   const [review,setReview]=useState(false);
   const [includeOwner,setIncludeOwner]=useState(true);
-  const [linkedChoices,setLinkedChoices]=useState<Record<string,string>>({});
+  const [linkedChoices,setLinkedChoices]=useState<Record<string,{entityId:string;date:string}>>({});
+  const [linkedDate,setLinkedDate]=useState("");
+  const [dayOptions,setDayOptions]=useState<(Existing & {available:number})[]>([]);
+  const [dayPrior,setDayPrior]=useState<Existing[]>([]);
+  const [dayNotice,setDayNotice]=useState("");
+  const daySequence=useRef(0);
   const [editingLinked,setEditingLinked]=useState<RelatedConsulente|null>(null);
   const [linkedEntity,setLinkedEntity]=useState("");
   const confirming=useRef(false);
@@ -1339,7 +1345,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
     finally{setSaving(false);}
   }
   function clearGroup(){
-    setLinkedChoices({});setIncludeOwner(true);setReview(false);setEditingLinked(null);
+    daySequence.current++;setLinkedChoices({});setIncludeOwner(true);setReview(false);setEditingLinked(null);
   }
   function bookingLabel(id:string){
     const item=payload?.entityCatalog.find(e=>e.id===id);
@@ -1348,11 +1354,27 @@ export default function AgendamentoPilotoRecepcaoPage() {
     const medium=(item?.mediums?.[0]?.name || day?.mediums?.[0]?.name || "").trim().split(/\s+/)[0];
     return medium && !name.endsWith("("+medium+")") ? name+" ("+medium+")" : name;
   }
+  async function editLinkedDate(person:RelatedConsulente,date:string,preferred:string) {
+    if(!foundPerson)return;
+    const seq=++daySequence.current;
+    setEditingLinked(person);setLinkedDate(date);setLinkedEntity("");
+    setDayOptions([]);setDayPrior([]);setDayNotice("Conferindo agendamentos e vagas…");
+    try{
+      const result=await postPilot({action:"ag49-options",owner:foundPerson.id,personId:person.relatedPersonId,date});
+      if(seq!==daySequence.current)return;
+      const options=result.entities as typeof dayOptions;
+      setDayOptions(options);setDayPrior(result.prior as Existing[]);
+      setLinkedEntity(options.some(e=>e.id===preferred)?preferred:"");
+      setDayNotice(options.length?"":"Não há entidades disponíveis. Escolha outra data.");
+    }catch(e){if(seq===daySequence.current)setDayNotice(e instanceof Error?e.message:"Falha ao conferir data.");}
+  }
+  const dayChoice=dayOptions.find(e=>e.id===linkedEntity);
+  const dayConflict=editingLinked && dayChoice ? conflict(editingLinked.fullName,linkedDate,dayPrior,linkedEntity,dayChoice.allows):"";
   const suggestions=(foundPerson?.relatedConsulentes??[]).filter((p,i,all)=>p.active!==false && p.relationshipId && p.relatedPersonId && p.relatedPersonId!==foundPerson?.id &&
     all.findIndex(q=>q.active!==false && q.relationshipId && q.relatedPersonId===p.relatedPersonId)===i);
   const selection=[
-    ...(includeOwner && foundPerson?[{personId:foundPerson.id,name:foundPerson.fullName,entityId}]:[]),
-    ...suggestions.filter(p=>linkedChoices[p.relatedPersonId]).map(p=>({personId:p.relatedPersonId,name:p.fullName,entityId:linkedChoices[p.relatedPersonId]}))
+    ...(includeOwner && foundPerson?[{personId:foundPerson.id,name:foundPerson.fullName,entityId,date:payload?.selectedDate||""}]:[]),
+    ...suggestions.filter(p=>linkedChoices[p.relatedPersonId]).map(p=>({personId:p.relatedPersonId,name:p.fullName,...linkedChoices[p.relatedPersonId]}))
   ];
   async function confirmSelection(){
     if(!payload||!foundPerson||!selection.length||saving||confirming.current)return;
@@ -1361,16 +1383,16 @@ export default function AgendamentoPilotoRecepcaoPage() {
     try{
       if(selection.length===1){
         const only=selection[0];
-        await book(only.entityId,suggestions.find(p=>p.relatedPersonId===only.personId));
+        await book(only.entityId,only.date,suggestions.find(p=>p.relatedPersonId===only.personId));
         return;
       }
       setSaving(true);
       const response=await postPilot({action:"ag48-batch",appointmentDate:payload.selectedDate,targetPersonId:foundPerson.id,
-        items:selection.map(({personId,entityId})=>({personId,entityId})),notes});
+        items:selection.map(({personId,entityId,date})=>({personId,entityId,date})),notes});
       const results=response.results as Array<{name:string;order:number;notified:boolean;warning?:boolean}>;
       const destination=bookingReturnToTriagem?"consultar":bookingReturnModal;
       resetBookingForm();setBookingReturnToTriagem(false);setBookingReturnModal(null);setModal(destination);
-      setSuccessNotice({title:"Agendamentos registrados",message:results.map(r=>r.name+" · ordem "+r.order+(r.warning?" (verifique preferências e avisos)":!r.notified?" (confira o envio)":"")).join(" | ")});
+      setSuccessNotice({title:"Agendamentos registrados",message:results.map((r,index)=>r.name+" · "+shortDate(selection[index].date)+" · ordem "+r.order+(r.warning?" (verifique preferências e avisos)":!r.notified?" (confira o envio)":"")).join(" | ")});
       await load(payload.selectedDate);
     }catch(e){
       setErrorNotice({title:"Confira a Triagem antes de repetir",message:e instanceof Error?e.message:"Verifique as reservas."});
@@ -1718,7 +1740,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
     }
   }
 
-  async function book(chosen:string, linked?:RelatedConsulente) {
+  async function book(chosen:string, day:string, linked?:RelatedConsulente) {
     if (!payload || !foundPerson || !chosen) {
       setError("");
       setErrorNotice({
@@ -1736,7 +1758,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
         action: "book",
         targetPersonId: foundPerson.id,
         entityId:chosen,
-        appointmentDate: payload.selectedDate,
+        appointmentDate: day,
         notes,
         contactMode:linked?"alternate":contactMode,
         contactName: contactMode === "alternate" ? alternateContact.name : "",
@@ -1746,7 +1768,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
         relatedHistoryAppointmentId: contactMode === "alternate" ? alternateContact.historyAppointmentId : "",
         contactWhatsapp: "",
       }) as BookingResult;
-      const selectedDate = payload.selectedDate;
+      const selectedDate = day;
       await load(selectedDate);
       await refreshSummary(summaryMode, summaryMode === "date" ? effectiveSummaryDate : selectedDate);
       setBookingResult({ ...result, whatsapp: linked?.whatsapp || bookingWhatsapp, contactName: linked?.whatsapp ? linked.fullName : foundPerson.fullName, alternateContact: !!linked || contactMode === "alternate" });
@@ -2196,6 +2218,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       summaryViewMode: payload.receptionPreferences.receptionSummaryViewMode,
       entityOrderMode: payload.receptionPreferences.receptionEntityOrderMode,
       openAcolhimentoOnLogin: payload.receptionPreferences.receptionOpenAcolhimentoOnLogin,
+      linkPageSize:payload.receptionPreferences.linkPageSize??10,
       showViews:payload.receptionPreferences.showViews!==false,
       showLetters:payload.receptionPreferences.showLetters!==false,
       paginateLinks:payload.receptionPreferences.paginateLinks!==false,
@@ -2216,9 +2239,10 @@ export default function AgendamentoPilotoRecepcaoPage() {
     if(settingsSection==="minha-triagem"){
       setSaving(true);
       try {
-        const {showViews,showLetters,paginateLinks}=settingsDraft;
-        await postPilot({action:"ag48-views",showViews,showLetters,paginateLinks});
-        setPayload(current=>current?{...current,receptionPreferences:{...current.receptionPreferences,showViews,showLetters,paginateLinks}}:current);
+        const {showViews,showLetters,paginateLinks,linkPageSize}=settingsDraft;
+        if(!validSize(linkPageSize))throw new Error("Use um número inteiro de 1 a 100.");
+        await postPilot({action:"ag48-views",showViews,showLetters,paginateLinks,linkPageSize});
+        setPayload(current=>current?{...current,receptionPreferences:{...current.receptionPreferences,showViews,showLetters,paginateLinks,linkPageSize}}:current);
         if(!showLetters){setConsultLetter("");setConsultEntityLetter("");}
         if(!showViews)setConsultDisplayMode("caderno");
         setConsultPage(1);setSettingsSection(null);
@@ -2569,6 +2593,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
       {modal && payload && (
         <Modal
+          subtitle={modal==="consultar" && payload ? "Total de vagas para agendamento: "+totalCapacity(payload.entities):undefined}
           title={modal === "cadastros" && cadastroMode === "entidades" ? "Cadastros · Entidades" : modal === "cadastros" && cadastroMode === "consulentes" ? "Cadastros · Consulentes" : modalTitle(modal)}
           wide={(modal === "consultar" && consultDisplayMode === "caderno_amplo") || (modal === "encaminhamento" && forwardingWide)}
           headerAction={modal === "agendar" ? (
@@ -2909,11 +2934,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     <label><input type="checkbox" checked={includeOwner} onChange={e=>setIncludeOwner(e.target.checked)}/> {foundPerson.fullName}</label>
                     {suggestions.map(person=><div key={person.relatedPersonId} className="flex items-center justify-between gap-1 rounded-lg bg-[#E9F2E7] p-2">
                       <button type="button" className="min-w-0 flex-1 break-words text-left" onClick={()=>{
-                        setLinkedEntity(linkedChoices[person.relatedPersonId] || (usableEntities.some(e=>e.id===person.defaultEntityId)?person.defaultEntityId:entityId));
-                        setEditingLinked(person);
+                        const prev=linkedChoices[person.relatedPersonId];
+                        void editLinkedDate(person,prev?.date||payload.selectedDate,prev?.entityId||person.defaultEntityId||entityId);
                       }}>
                         <strong>{person.fullName}</strong> · {person.relationship}
-                        <small className="block">{linkedChoices[person.relatedPersonId] ? "✓ "+bookingLabel(linkedChoices[person.relatedPersonId])+" • Editar" : "Selecionar • Toque para abrir"}</small>
+                        <small className="block">{linkedChoices[person.relatedPersonId] ? "✓ "+shortDate(linkedChoices[person.relatedPersonId].date)+" · "+bookingLabel(linkedChoices[person.relatedPersonId].entityId)+" • Editar" : "Selecionar • Toque para abrir"}</small>
                       </button>
                       {linkedChoices[person.relatedPersonId] && <button type="button" className="p-1 text-xs text-red-800" onClick={()=>setLinkedChoices(current=>{const next={...current};delete next[person.relatedPersonId];return next;})}>Retirar</button>}
                     </div>)}
@@ -3597,7 +3622,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           {modal === "cadastros" && (
             <div className="grid gap-4">
               {cadastroMode === "menu" && (
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-3 [overflow-wrap:anywhere]">
                   <button type="button" disabled={saving} onClick={()=>void openDirectory()} className="rounded-xl bg-[#E9F2E7] p-3 text-left text-[#123D2C]">
                     <span className="block text-lg font-black">Vincular Consulentes</span>
                     <span className="mt-1 block text-sm font-semibold">Vincular ou desvincular pessoas para agendamento.</span>
@@ -3610,7 +3635,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     <span className="block text-lg font-black text-[#123D2C]">Entidades</span>
                     <span className="mt-1 block text-sm font-semibold text-slate-600">Cadastrar, atualizar calendário, vagas e Cavalinho.</span>
                   </button>
-                  <a href={`${PERSONAL_REGISTRATION_HREF}?returnTo=${encodeURIComponent(`${pageHref}?modal=cadastros`)}`} className="col-span-2 rounded-2xl bg-white p-5 text-left ring-1 ring-[#123D2C]/10 transition hover:-translate-y-0.5 hover:shadow">
+                  <a href={`${PERSONAL_REGISTRATION_HREF}?returnTo=${encodeURIComponent(`${pageHref}?modal=cadastros`)}`} className="min-w-0 rounded-2xl bg-white p-4 text-left ring-1 ring-[#123D2C]/10 transition hover:-translate-y-0.5 hover:shadow">
                     <span className="block text-lg font-black text-[#123D2C]">Cadastro pessoal</span>
                     <span className="mt-1 block text-sm font-semibold text-slate-600">Revisar meus dados, familiares, funções, Entidades e agenda e enviar alterações para validação do Tucxa.</span>
                   </a>
@@ -4033,7 +4058,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     <Toggle checked={settingsDraft.showViews} onChange={checked=>setSettingsDraft({...settingsDraft,showViews:checked})} label="Exibir Entidade, Consulente e Caderno"/>
                     <small>Com os botões ocultos, a Triagem abre no Caderno.</small>
                     <Toggle checked={settingsDraft.showLetters} onChange={checked=>setSettingsDraft({...settingsDraft,showLetters:checked})} label="Exibir Todos e filtros por iniciais"/>
-                    <Toggle checked={settingsDraft.paginateLinks} onChange={checked=>setSettingsDraft({...settingsDraft,paginateLinks:checked})} label="Paginar Vincular Consulentes (15 por página)"/>
+                    <Toggle checked={settingsDraft.paginateLinks} onChange={checked=>setSettingsDraft({...settingsDraft,paginateLinks:checked})} label="Paginar Vincular Consulentes"/>
+                    {settingsDraft.paginateLinks && <label className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">Pessoas por página (1 a 100)
+                      <input className="w-20 rounded-lg border bg-white p-2" type="number" min={1} max={100} step={1} required value={settingsDraft.linkPageSize||""}
+                        onChange={e=>setSettingsDraft({...settingsDraft,linkPageSize:Number(e.target.value)})}/>
+                    </label>}
                   </section>}
                   {settingsSection === "visualizacao" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Visualização</p><div className="mt-2 grid gap-2"><Toggle checked={settingsDraft.triageEntityPaginationEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, triageEntityPaginationEnabled: checked } : current)} label="Paginar a visão Entidade da Triagem" /><Toggle checked={settingsDraft.triageConsulentePaginationEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, triageConsulentePaginationEnabled: checked } : current)} label="Paginar a visão Consulente da Triagem" /><Toggle checked={settingsDraft.triageCadernoPaginationEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, triageCadernoPaginationEnabled: checked } : current)} label="Paginar a visão Caderno da Triagem" /><Toggle checked={settingsDraft.forwardingPaginationEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, forwardingPaginationEnabled: checked } : current)} label="Paginar a tela Encaminhamento" /></div><p className="mt-2 text-xs font-semibold leading-5 text-slate-500">Quando a paginação estiver desativada, todos os atendimentos do filtro atual aparecem em uma única rolagem.</p></section>}
 
@@ -4099,26 +4128,34 @@ export default function AgendamentoPilotoRecepcaoPage() {
       )}
 
       {directory && payload && <Modal title="Vincular Consulentes" onClose={()=>setDirectory(null)}>
-        <LinkDirectory initial={directory} paginate={payload.receptionPreferences.paginateLinks!==false} entities={payload.entityCatalog} post={postPilot}/>
+        <LinkDirectory size={payload.receptionPreferences.linkPageSize??10} initial={directory} paginate={payload.receptionPreferences.paginateLinks!==false} entities={payload.entityCatalog} post={postPilot}/>
       </Modal>}
       {editingLinked && payload && <Modal title="Agendamento da pessoa vinculada" onClose={()=>setEditingLinked(null)}>
         <div className="grid gap-3 text-sm">
           <strong>{editingLinked.fullName} · {editingLinked.relationship}</strong>
-          <p>{shortDate(payload.selectedDate)} · {editingLinked.whatsapp?displayWhatsapp(editingLinked.whatsapp):"Contato pelo responsável"}</p>
+          <p>{editingLinked.whatsapp?displayWhatsapp(editingLinked.whatsapp):"Contato pelo responsável"}</p>
+          <label>Data do atendimento<select value={linkedDate} className="block w-full rounded-lg border p-2"
+            onChange={e=>void editLinkedDate(editingLinked,e.target.value,linkedEntity||editingLinked.defaultEntityId||entityId)}>
+            {groupedDateOptions(payload.dates.map(d=>({date:d.date,label:operationalServiceDateLabel(d.date)})))}
+          </select></label>
+          {dayNotice && <p role="status">{dayNotice}</p>}
+          {!!dayPrior.length && !dayConflict && <p className="rounded-xl bg-amber-50 p-2">Já agendado com {dayPrior.map(e=>e.name).join(" e ")}. {dayPrior.length>=2?"Limite de dois atendimentos atingido. Escolha outra data.":dayPrior[0].allows?"Escolha outra entidade.":"Somente outra entidade que permita combinar atendimentos."}</p>}
           <label>Entidade<select className="block w-full min-w-0 rounded-lg border p-2" value={linkedEntity} onChange={e=>setLinkedEntity(e.target.value)}>
             <option value="">Escolha a entidade</option>
-            {usableEntities.map(e=><option value={e.id} key={e.id}>{bookingLabel(e.id)} · {e.available} vaga(s)</option>)}
+            {dayOptions.map(e=><option value={e.id} key={e.id}>{bookingLabel(e.id)} · {e.available} vaga(s){e.allows?" · permite combinar":""}</option>)}
           </select></label>
+          {dayConflict && <p role="alert" className="rounded-lg bg-red-50 p-3 text-red-900">{dayConflict}</p>}
+          {dayChoice && dayChoice.available<1 && !dayConflict && <p>Sem vaga regular. Excedente somente em agendamento individual autorizado.</p>}
           {editingLinked.defaultEntityName && <p>Entidade habitual: {editingLinked.defaultEntityName}</p>}
-          <button type="button" disabled={!usableEntities.some(e=>e.id===linkedEntity)} className="rounded-xl bg-[#123D2C] p-3 font-bold text-white disabled:opacity-40" onClick={()=>{
-            setLinkedChoices(current=>({...current,[editingLinked.relatedPersonId]:linkedEntity}));setEditingLinked(null);
+          <button type="button" disabled={!dayChoice||!!dayConflict||!!dayNotice||(dayChoice.available<1&&!canAuthorizeExcess)} className="rounded-xl bg-[#123D2C] p-3 font-bold text-white disabled:opacity-40" onClick={()=>{
+            setLinkedChoices(current=>({...current,[editingLinked.relatedPersonId]:{entityId:linkedEntity,date:linkedDate}}));setEditingLinked(null);
           }}>Incluir no resumo</button>
         </div>
       </Modal>}
       {review && payload && foundPerson && <Modal title="Resumo dos agendamentos" onClose={()=>setReview(false)}>
         <div className="grid gap-3 text-sm">
-          <strong>{shortDate(payload.selectedDate)} · {selection.length} agendamento(s)</strong>
-          {selection.map(item=><div className="rounded-lg bg-[#F7FAF2] p-3" key={item.personId}><strong>{item.name}</strong><p>{bookingLabel(item.entityId)}</p></div>)}
+          <strong>{selection.length} agendamento(s)</strong>
+          {selection.map(item=><div className="rounded-lg bg-[#F7FAF2] p-3" key={item.personId}><strong>{item.name}</strong><p>{shortDate(item.date)} · {bookingLabel(item.entityId)}</p></div>)}
           {notes && <p className="break-words">Observação para as reservas: {notes}</p>}
           {selection.length>1 && <small>Vagas regulares. Para autorizar excedente, agende individualmente.</small>}
           <button type="button" className="rounded-xl bg-[#123D2C] p-3 font-bold text-white" disabled={saving||loading||!selection.length} onClick={()=>void confirmSelection()}>Confirmar agendamento</button>
@@ -4760,8 +4797,8 @@ function MovementNote({ item }: { item: Appointment }) {
   </p>;
 }
 
-function Modal({ title, onClose, children, headerAction, wide = false }: { title: string; onClose: () => void; children: React.ReactNode; headerAction?: React.ReactNode; wide?: boolean }) {
-  return <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#10251C]/75 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`flex max-h-[calc(100dvh-1.5rem)] w-full min-w-0 flex-col overflow-hidden rounded-[2rem] bg-white shadow-2xl ${wide ? "max-w-[95vw]" : "max-w-2xl"}`}><header className={`flex min-w-0 shrink-0 items-start justify-between gap-1.5 border-b border-[#123D2C]/10 px-3 sm:px-5 ${(title === "Triagem" || title === "Agendar Consulente") ? "py-1.5" : "py-4"}`}><h2 className="min-w-0 flex-1 break-words text-[13px] font-black leading-tight text-[#123D2C] sm:text-xl">{title}</h2><div className="flex shrink-0 items-center gap-1.5">{headerAction}<button type="button" onClick={onClose} className="shrink-0 rounded-xl bg-[#123D2C] px-2.5 py-2 text-xs font-black text-white sm:px-4 sm:text-sm">Fechar</button></div></header><div className={`min-h-0 min-w-0 overflow-x-hidden overflow-y-auto ${(title === "Triagem" || title === "Agendar Consulente") ? "px-3 pt-1 pb-3 sm:px-5" : "p-3 sm:p-5"}`}>{children}</div></section></div>;
+function Modal({ title, subtitle, onClose, children, headerAction, wide = false }: { title: string; subtitle?:string; onClose: () => void; children: React.ReactNode; headerAction?: React.ReactNode; wide?: boolean }) {
+  return <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#10251C]/75 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`flex max-h-[calc(100dvh-1.5rem)] w-full min-w-0 flex-col overflow-hidden rounded-[2rem] bg-white shadow-2xl ${wide ? "max-w-[95vw]" : "max-w-2xl"}`}><header className={`flex min-w-0 shrink-0 items-start justify-between gap-1.5 border-b border-[#123D2C]/10 px-3 sm:px-5 ${(title === "Triagem" || title === "Agendar Consulente") ? "py-1.5" : "py-4"}`}><h2 className="min-w-0 flex-1 break-words text-[13px] font-black leading-tight text-[#123D2C] sm:text-xl">{title}{subtitle && <small className="mt-1 block text-[11px] leading-tight sm:text-sm">{subtitle}</small>}</h2><div className="flex shrink-0 items-center gap-1.5">{headerAction}<button type="button" onClick={onClose} className="shrink-0 rounded-xl bg-[#123D2C] px-2.5 py-2 text-xs font-black text-white sm:px-4 sm:text-sm">Fechar</button></div></header><div className={`min-h-0 min-w-0 overflow-x-hidden overflow-y-auto ${(title === "Triagem" || title === "Agendar Consulente") ? "px-3 pt-1 pb-3 sm:px-5" : "p-3 sm:p-5"}`}>{children}</div></section></div>;
 }
 
 function Info({ title, children }: { title: string; children: React.ReactNode }) {
