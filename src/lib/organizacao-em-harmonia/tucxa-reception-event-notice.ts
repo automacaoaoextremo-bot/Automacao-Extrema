@@ -1,3 +1,4 @@
+import { emailOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 /** AG28 — avisos à Recepção, sempre opt-in, auditados e desligados no Preview. */
 import nodemailer from "nodemailer";
 import { bookingOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
@@ -32,13 +33,13 @@ export async function sendTucxaAppointmentEventEmail(to: string, kind: Kind, det
       secure: (process.env.SMTP_SECURE || "").toLowerCase() === "true", auth: { user, pass } }).sendMail({
       from: process.env.EMAIL_FROM || user, to,
       subject: `[TUCXA] ${kind === "link_request" ? "Solicitação de vínculo" : kind === "entity_change" ? "Troca de Entidade" : kind === "cancellation" ? "Cancelamento" : "Reagendamento"}`,
-      text: details,
+      text: emailOrder(details),
     });
     return true;
   } catch (error) { console.error("[AG28 email aviso]", error); return false; }
 }
 export async function sendTucxaReceptionEventNotice(input: {
-  organizationId: string; eventId: string; kind: Kind; details: string;
+  organizationId: string; eventId: string; kind: Kind; details: string; emailDetails?: string;
 }) {
   // Sem automatismo no Preview; um único controle administrativo para todos os canais.
   if (process.env.VERCEL_ENV !== "production" || !enabled("TUCXA_AG28_NOTICES_ENABLED")) {
@@ -100,7 +101,7 @@ export async function sendTucxaReceptionEventNotice(input: {
         if (claimError) { if (channel === "whatsapp") stats.failedClaim += 1; console.error("[AG28 claim]", claimError.code); continue; }
         claimed += 1;
         const result = channel === "email"
-          ? { sent: await sendTucxaAppointmentEventEmail(address, input.kind, input.details), error: undefined }
+          ? { sent: await sendTucxaAppointmentEventEmail(address, input.kind, input.emailDetails ?? input.details), error: undefined }
           : await sendTucxaReceptionEventWhatsapp({
               kind: input.kind, whatsapp: address, recipientName: asText(row.person.full_name), details: input.details,
             });

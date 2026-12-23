@@ -73,6 +73,9 @@ export type PilotPersonPreferences = {
   receptionCancellationChannels: string[];
   receptionSummaryViewMode: "entity_day" | "day_entity" | "both";
   receptionEntityOrderMode: "alphabetical" | "custom";
+  showViews?: boolean;
+  showLetters?: boolean;
+  paginateLinks?: boolean;
   receptionOpenAcolhimentoOnLogin: boolean;
   consulenteOpenUpcomingOnLogin: boolean;
 };
@@ -594,7 +597,7 @@ export async function loadPilotSettings(organizationId: string): Promise<PilotSe
 export async function loadPilotPersonPreferences(organizationId: string, personId: string): Promise<PilotPersonPreferences> {
   const { data, error } = await supabaseAdmin
     .from("oh_tucxa_pilot_person_preferences")
-    .select("default_entity_id, default_entity_changed_at, allow_different_entity, allow_filho_corrente_booking, pilot_declared_first_time, reminder_whatsapp_enabled, reminder_offsets_hours, reception_summary_channels, reception_new_booking_channels, reception_link_request_channels, reception_entity_change_channels, reception_reschedule_channels, reception_cancellation_channels, reception_summary_view_mode, reception_entity_order_mode, reception_open_acolhimento_on_login, consulente_open_upcoming_on_login")
+    .select("default_entity_id, default_entity_changed_at, allow_different_entity, allow_filho_corrente_booking, pilot_declared_first_time, reminder_whatsapp_enabled, reminder_offsets_hours, reception_summary_channels, reception_new_booking_channels, reception_link_request_channels, reception_entity_change_channels, reception_reschedule_channels, reception_cancellation_channels, reception_summary_view_mode, reception_entity_order_mode, reception_show_views, reception_show_letters, reception_paginate_links, reception_open_acolhimento_on_login, consulente_open_upcoming_on_login")
     .eq("organization_id", organizationId)
     .eq("person_id", personId)
     .maybeSingle();
@@ -622,6 +625,9 @@ export async function loadPilotPersonPreferences(organizationId: string, personI
       ? data.reception_cancellation_channels.map(asText).filter((item) => item === "email" || item === "whatsapp") : [],
     receptionSummaryViewMode: data ? viewMode(data.reception_summary_view_mode) : "entity_day",
     receptionEntityOrderMode: data?.reception_entity_order_mode === "alphabetical" ? "alphabetical" : "custom",
+    showViews: data?.reception_show_views !== false,
+    showLetters: data?.reception_show_letters !== false,
+    paginateLinks: data?.reception_paginate_links !== false,
     receptionOpenAcolhimentoOnLogin: data?.reception_open_acolhimento_on_login !== false,
     consulenteOpenUpcomingOnLogin: data?.consulente_open_upcoming_on_login !== false,
   };
@@ -660,6 +666,9 @@ export async function savePilotPersonPreferences(
       ? current.receptionCancellationChannels : Array.from(new Set(input.receptionCancellationChannels.filter((item) => item === "email" || item === "whatsapp"))),
     reception_summary_view_mode: input.receptionSummaryViewMode ?? current.receptionSummaryViewMode,
     reception_entity_order_mode: input.receptionEntityOrderMode ?? current.receptionEntityOrderMode,
+    reception_show_views: input.showViews ?? current.showViews ?? true,
+    reception_show_letters: input.showLetters ?? current.showLetters ?? true,
+    reception_paginate_links: input.paginateLinks ?? current.paginateLinks ?? true,
     reception_open_acolhimento_on_login: input.receptionOpenAcolhimentoOnLogin ?? current.receptionOpenAcolhimentoOnLogin,
     consulente_open_upcoming_on_login: input.consulenteOpenUpcomingOnLogin ?? current.consulenteOpenUpcomingOnLogin,
     updated_at: new Date().toISOString(),

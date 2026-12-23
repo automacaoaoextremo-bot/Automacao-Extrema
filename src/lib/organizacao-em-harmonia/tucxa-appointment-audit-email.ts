@@ -1,3 +1,4 @@
+import { emailOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 import nodemailer from "nodemailer";
 import { arrivalWindowForDate } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 
@@ -7,7 +8,7 @@ function smtpConfig() {
   const host = process.env.SMTP_HOST;
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
-  if (!host || !user || !pass) return null;
+  if (process.env.VERCEL_ENV !== "production" || !host || !user || !pass) return null;
   return {
     host,
     port: Number(process.env.SMTP_PORT || 587),
@@ -50,7 +51,7 @@ export async function sendTucxaAppointmentAuditEmail(input: {
       from: config.from,
       to: TUCXA_AUDIT_EMAIL,
       subject: `[TUCXA] ${input.event}`,
-      text,
+      text: emailOrder(text),
     });
     return true;
   } catch (error) {
@@ -81,7 +82,7 @@ export async function sendTucxaOperationalSummaryEmail(input: {
       to: input.to.trim(),
       bcc: input.to.trim().toLowerCase() === TUCXA_AUDIT_EMAIL ? undefined : TUCXA_AUDIT_EMAIL,
       subject: `[TUCXA] ${input.phase === "morning" ? "Prévia 8h-9h" : "Atualização 16h-17h"} - ${input.appointmentDate}`,
-      text: input.summary,
+      text: emailOrder(input.summary),
     });
     return true;
   } catch (error) {
@@ -104,7 +105,7 @@ export async function sendTucxaReceptionBookingNoticeEmail(input: {
     `Olá, consulente ${input.consulenteName} acabou de ter um agendamento registrado`,
     "",
     `📅 Data: ${formattedDate}`,
-    `📋 Ordem de agendamento: ${input.appointmentOrder}`,
+    `📋 Ordem de agendamento/atendimento: ${input.appointmentOrder}`,
     `🙏 Entidade: ${input.entity}`,
     `🕒 Chegada: ${arrivalWindowForDate(input.date)}`,
     `✅ Link enviado para confirmar presença: ${input.confirmationUrl}`,

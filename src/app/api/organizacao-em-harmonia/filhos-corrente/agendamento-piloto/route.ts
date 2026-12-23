@@ -1,3 +1,4 @@
+import { transferEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 import { AG41_MOVEMENT_SELECT, movementDescription } from "@/lib/organizacao-em-harmonia/tucxa-ag41-history";
 import { bookingOrder, communicationOrder, serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
@@ -120,25 +121,26 @@ function receptionConsulentePerson(person: Record<string, unknown>) {
 }
 
 async function loadReceptionConsulentes(organizationId: string) {
-  const { data: people, error: peopleError } = await supabaseAdmin
-    .from("oh_people")
+  const pageOfPeople = (offset:number) => supabaseAdmin.from("oh_people")
     .select("id,full_name,whatsapp,email,notification_email,active,normalized_whatsapp,registration_source")
-    .eq("organization_id", organizationId)
-    .eq("active", true)
-    .limit(1500);
-  if (peopleError) throw peopleError;
-
-  const personIds = (people ?? []).map((person) => asText(person.id)).filter(Boolean);
-  const { data: memberships, error: membershipError } = personIds.length
-    ? await supabaseAdmin
-        .from("oh_memberships")
-        .select("person_id,active,status,agenda_viva_profile")
-        .eq("organization_id", organizationId)
-        .eq("active", true)
-        .in("person_id", personIds)
-    : { data: [], error: null };
-  if (membershipError) throw membershipError;
-
+    .eq("organization_id",organizationId).eq("active",true).order("id").range(offset,offset+199);
+  const people: NonNullable<Awaited<ReturnType<typeof pageOfPeople>>["data"]> = [];
+  const memberships: Array<{person_id:string;agenda_viva_profile:unknown}> = [];
+  for (;;) {
+    const {data,error}=await pageOfPeople(people.length);
+    if(error) throw error;
+    if(!data?.length) break;
+    people.push(...data);
+    for(let offset=0;;offset+=200) {
+      const batch=await supabaseAdmin.from("oh_memberships").select("id,person_id,active,status,agenda_viva_profile")
+        .eq("organization_id",organizationId).eq("active",true).in("person_id",data.map(p=>p.id))
+        .order("id").range(offset,offset+199);
+      if(batch.error) throw batch.error;
+      memberships.push(...(batch.data||[]));
+      if((batch.data?.length||0)<200) break;
+    }
+    if(data.length<200) break;
+  }
   const membershipMap = new Map<string, Array<Record<string, unknown>>>();
   for (const membership of memberships ?? []) {
     const personId = asText(membership.person_id);
@@ -179,7 +181,7 @@ async function loadRelatedConsulentes(organizationId: string, ownerPersonId: str
   const [{ data: relationships, error: relationshipError }, { data: appointments, error: appointmentError }] = await Promise.all([
     supabaseAdmin
       .from("oh_tucxa_consulente_relationships")
-      .select("id,related_person_id,related_name,relationship,default_entity_id,allow_different_entity,active,updated_at")
+      .select("id,related_person_id,related_name,relationship,default_entity_id,allow_different_entity,active,approval_status,updated_at")
       .eq("organization_id", organizationId)
       .eq("owner_person_id", ownerPersonId)
       .order("updated_at", { ascending: false }),
@@ -323,7 +325,7 @@ async function loadRelatedConsulentes(organizationId: string, ownerPersonId: str
       : item.allow_different_entity !== false;
 
     addOption({
-      active: item.active !== false, whatsapp: currentPerson?.whatsapp || "",
+      active: item.active !== false && ["approved","booking_only"].includes(asText(item.approval_status)), whatsapp: currentPerson?.whatsapp || "",
       relationshipId: asText(item.id),
       historyAppointmentId: "",
       relatedPersonId,
@@ -1422,6 +1424,24 @@ export async function POST(request: Request) {
         declaredFirstTime: preferences.declaredFirstTime,
       } });
     }
+    if (action === "ag48-views") {
+      await savePilotPersonPreferences(context.organizationId,context.personId,{
+        showViews: body.showViews !== false, showLetters: body.showLetters !== false, paginateLinks: body.paginateLinks !== false,
+      });
+      return NextResponse.json({ok:true});
+    }
+    if (action === "ag48-directory") {
+      const people = (await loadReceptionConsulentes(context.organizationId)).map(person=>{
+        const {id,fullName,whatsapp}=receptionConsulentePerson(person);
+        return {id,fullName,whatsapp};
+      });
+      return NextResponse.json({ok:true,people});
+    }
+    if (action === "ag48-links") {
+      const people = await loadRelatedConsulentes(context.organizationId,asText(body.ownerPersonId));
+      return NextResponse.json({ok:true,links:people.filter(p=>p.active && p.relationshipId && p.relatedPersonId)
+        .map(p=>({id:p.relatedPersonId,fullName:p.fullName,whatsapp:p.whatsapp,relationship:p.relationship}))});
+    }
     if (action === "manage-linked-person") {
       const ownerId = asText(body.ownerPersonId);
       const relationshipId = asText(body.relationshipId);
@@ -1495,6 +1515,9 @@ export async function POST(request: Request) {
       if (targetId === ownerId) return NextResponse.json({ error: "Não é possível vincular o próprio cadastro." }, { status: 409 });
       if (!targetId && (requestedName.length < 3 || requestedName.length > 160))
         return NextResponse.json({ error: "Informe o nome completo da pessoa." }, { status: 400 });
+      if(operation==="ag48-unlink" && !targetId) return NextResponse.json({error:"Pessoa obrigatória."},{status:400});
+      if(operation==="ag48-link" && !personIdInput && targetId) return NextResponse.json({error:"Celular já cadastrado. Localize e selecione a pessoa."},{status:409});
+      if(operation==="ag48-link" && !targetId && !/^\S+\s+\S+/.test(requestedName)) return NextResponse.json({error:"Informe nome e sobrenome."},{status:400});
       const newlyIdentified = !targetId;
       const declaredFirstTime = body.firstTime === true;
       const defaultEntityId = asText(body.defaultEntityId);
@@ -1535,6 +1558,15 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "WhatsApp informado nao corresponde a pessoa selecionada." }, { status: 409 });
       }
       targetName = asText(person.full_name);
+      if (operation === "ag48-link" || operation === "ag48-unlink") {
+        const peers = Array.isArray(body.peers) ? [...new Set(body.peers.map(asText))] : [];
+        const {error: linkError}=await supabaseAdmin.rpc("oh_tucxa_ag48_link",{
+          p_org:context.organizationId,p_actor:context.personId,p_owner:ownerId,p_target:targetId,
+          p_relation:relationship,p_peers:peers,p_active:operation==="ag48-link",
+        });
+        if(linkError) return NextResponse.json({error:"Não foi possível atualizar os vínculos. Atualize a lista antes de repetir. Se cadastrou uma pessoa, procure-a pelo nome."},{status:409});
+        return NextResponse.json({ok:true});
+      }
       const updatePayload = { related_person_id: targetId, related_name: targetName, relationship,
         active: true, approval_status: "booking_only", updated_at: new Date().toISOString() };
       const { data: persisted, error: persistError } = relationshipId
@@ -1617,7 +1649,10 @@ export async function POST(request: Request) {
         message: "Cadastro individual criado e vinculado ao contato responsavel. Agora confirme o agendamento." });
     }
 
-    if (action === "book") {
+    if (action === "book" || action === "ag48-batch") {
+      const batch = action === "ag48-batch";
+      type Result = {appointment_id?:string;confirmed_order?:number;confirmed_capacity?:number;confirmed_status?:string};
+      const prepare = async (body:Record<string,unknown>) => {
       bookingStep = "validacao-pre-reserva";
       const targetPersonId = asText(body.targetPersonId);
       const entityId = asText(body.entityId);
@@ -1673,7 +1708,7 @@ export async function POST(request: Request) {
             && item.relatedPersonId === requestedRelatedPersonId
           )
         ));
-        if (!allowedRelated) {
+        if (!allowedRelated?.active || (requestedRelatedPersonId && allowedRelated.relatedPersonId !== requestedRelatedPersonId)) {
           return NextResponse.json({ error: "A pessoa escolhida não está vinculada a este contato responsável.", requestId: code }, { status: 409 });
         }
 
@@ -1844,7 +1879,7 @@ export async function POST(request: Request) {
         ? (relatedPerson.full_name || "Consulente") : (asText(person.full_name) || "Consulente");
       // Esta RPC e a unica fonte de verdade transacional para a regra AG31.
       bookingStep = "rpc-reserva";
-      const { data: reservationData, error: reservationError } = await supabaseAdmin.rpc(canAuthorizeExcess ? "oh_tucxa_ag36b_reserve_appointment" : "oh_tucxa_pilot_reserve_appointment", {
+      const args = {
         ...excessArgs,
         p_organization_id: context.organizationId,
         // Quando a pessoa atendida já possui cadastro próprio e está vinculada
@@ -1862,23 +1897,17 @@ export async function POST(request: Request) {
         p_confirmation_token_hash: tokenHash,
         p_confirmation_expires_at: deadline,
         p_appointment_time: settings.appointmentTime,
-      });
-      if (reservationError) {
-        const confirmation = ag36bConfirmationResponse(reservationError, code, context, body);
-        if (confirmation) return confirmation;
-        throw reservationError;
+      };
+      if(batch && (!attendedPersonId || (contactMode==="alternate" && !selectedRelatedOption?.relationshipId))) {
+        return NextResponse.json({error:"Confirme o vínculo ativo antes de reservar em grupo."},{status:409});
       }
-      const reservation = (Array.isArray(reservationData) ? reservationData[0] : reservationData) as {
-        appointment_id?: string;
-        confirmed_order?: number;
-        confirmed_capacity?: number;
-        confirmed_status?: string;
-      } | null;
+      const finish = async (reservation:Result) => {
       if (!reservation?.appointment_id) throw new Error("Reserva criada sem identificador.");
       // A partir daqui, a reserva ja pode existir mesmo que outro processamento falhe.
       bookedAppointmentId = reservation.appointment_id;
       bookingStep = "apos-reserva-atualizar-contato";
 
+      if (!batch) {
       const { error: contactUpdateError } = await supabaseAdmin
         .from("oh_consulente_appointments")
         .update({
@@ -1892,6 +1921,7 @@ export async function POST(request: Request) {
         .eq("organization_id", context.organizationId)
         .eq("id", reservation.appointment_id);
       if (contactUpdateError) throw contactUpdateError;
+      }
       bookingStep = "apos-reserva-preferencias-e-vinculos";
 
       if (contactMode !== "alternate" && !firstTimeBooking) {
@@ -1960,6 +1990,7 @@ export async function POST(request: Request) {
           }
         }
 
+        if(!batch) {
         const relationshipPayload = {
           related_person_id: effectiveRelatedPersonId || null,
           related_name: appointmentPersonName,
@@ -1972,7 +2003,7 @@ export async function POST(request: Request) {
         const relationshipResult = selectedRelatedOption?.relationshipId
           ? await supabaseAdmin
               .from("oh_tucxa_consulente_relationships")
-              .update(relationshipPayload)
+              .update({default_entity_id:relationshipPayload.default_entity_id,allow_different_entity:relationshipPayload.allow_different_entity,updated_at:relationshipPayload.updated_at})
               .eq("organization_id", context.organizationId)
               .eq("owner_person_id", person.id)
               .eq("id", selectedRelatedOption.relationshipId)
@@ -1988,6 +2019,7 @@ export async function POST(request: Request) {
         if (relationshipResult.error) console.error("[TUCXA vínculo de terceiro]", relationshipResult.error);
       }
 
+      }
       const link = buildTucxaConfirmationUrl(token);
       bookingStep = "apos-reserva-avisos";
       // AG32: falha em aviso nao desfaz a reserva ja confirmada pelo banco.
@@ -2074,6 +2106,47 @@ export async function POST(request: Request) {
         },
         confirmation: { url: link, whatsapp: whatsappDispatch },
       });
+      };
+      return {args,finish,contact_type: contactMode==="alternate" && relatedPerson?.whatsapp ? "consulente" : contactMode,
+        contact_name:notificationName,contact_relation:contactMode==="alternate" ? alternateContactRelationship : null};
+      };
+      if(!batch) {
+        const result=await prepare(body);
+        if(result instanceof Response) return result;
+        const {data,error}=await supabaseAdmin.rpc(canAuthorizeExcess ? "oh_tucxa_ag36b_reserve_appointment" : "oh_tucxa_pilot_reserve_appointment",result.args);
+        if(error) {
+          const confirmation=ag36bConfirmationResponse(error,code,context,body);
+          if(confirmation) return confirmation;
+          throw error;
+        }
+        return await result.finish(Array.isArray(data)?data[0]:data);
+      }
+      const owner=asText(body.targetPersonId), day=asText(body.appointmentDate);
+      const items=Array.isArray(body.items)?body.items.map(asRecord):[];
+      if(!owner || items.length<2 || new Set(items.map(i=>asText(i.personId))).size!==items.length ||
+         !items.every(i=>asText(i.personId)) || !(await loadPilotDates(context.organizationId,settings.daysAhead)).some(d=>d.date===day))
+        return NextResponse.json({error:"Confira data e pessoas do resumo."},{status:400});
+      const prepared=[];
+      for(const item of items) {
+        const id=asText(item.personId);
+        const result=await prepare({targetPersonId:owner,appointmentDate:day,entityId:item.entityId,notes:body.notes,
+          contactMode:id===owner?"consulente":"alternate",relatedPersonId:id===owner?"":id});
+        if(result instanceof Response) return result;
+        prepared.push(result);
+      }
+      const {data,error}=await supabaseAdmin.rpc("oh_tucxa_ag48_batch",{p_org:context.organizationId,p_actor:context.personId,
+        p_owner:owner,p_day:day,p_items:prepared.map(p=>({...p.args,contact_type:p.contact_type,contact_name:p.contact_name,contact_relation:p.contact_relation}))});
+      if(error) return NextResponse.json({error:"Confira a Triagem antes de repetir. Verifique vínculos, duplicidades e vagas. Excedentes exigem agendamento individual."},{status:409});
+      const results=[];
+      for(const [index,plan] of prepared.entries()) {
+        try {
+          const result=await (await plan.finish(data[index])).json();
+          results.push({name:plan.args.p_consulente_name,order:result.appointment.order,notified:result.confirmation.whatsapp.sent});
+        } catch {
+          results.push({name:plan.args.p_consulente_name,order:data?.[index]?.confirmed_order,notified:false,warning:true});
+        }
+      }
+      return NextResponse.json({ok:true,results});
     }
 
     if (action === "send-confirmation-reminder") {
@@ -3038,9 +3111,13 @@ export async function POST(request: Request) {
       const firstTimeMessage = firstTimePreserved > 0
         ? ` ${firstTimePreserved === 1 ? "A sinalização de Primeira vez foi preservada." : `${firstTimePreserved} atendimentos mantiveram a sinalização de Primeira vez.`}`
         : "";
-      void sendTucxaAppointmentAuditEmail({ event: "Troca de Entidade", appointmentDate: asText(appointments[0]?.appointment_date), entityName: newEntityName, details: `${totalChanged} agendamento(s). Motivo: ${reason}.${firstTimeMessage}` });
+      const emailDetails = transferEmail(asText(appointments[0]?.appointment_date), appointments.map(a => ({
+        name: asText(a.consulente_name), from: entityNames.get(asText(a.entity_id)) || "Anterior", to: newEntityName,
+        before: bookingOrder(a.metadata), after: changedOrderByAppointmentId.get(asText(a.id)) ?? null,
+      })),reason+firstTimeMessage);
+      await sendTucxaAppointmentAuditEmail({ event: "Troca de Entidade", message:emailDetails, appointmentDate: asText(appointments[0]?.appointment_date), entityName: newEntityName, details: `${totalChanged} agendamento(s). Motivo: ${reason}.${firstTimeMessage}` });
       await sendTucxaReceptionEventNotice({ organizationId: context.organizationId, eventId: crypto.randomUUID(),
-        kind: "entity_change", details: ["TUCXA — TROCA DE ENTIDADE",
+        kind: "entity_change", emailDetails, details: ["TUCXA — TROCA DE ENTIDADE",
           `Data: ${asText(appointments[0]?.appointment_date)}`, `Agendamentos alterados: ${totalChanged}`,
           ...appointments.map(a => `${asText(a.consulente_name)}: ${entityNames.get(asText(a.entity_id)) || "Anterior"} (ordem ${bookingOrder(a.metadata) ?? "não informada"}) → ${newEntityName} (ordem ${changedOrderByAppointmentId.get(asText(a.id)) ?? "não informada"})`), `Motivo: ${reason}`].join("\n") });
       return NextResponse.json({

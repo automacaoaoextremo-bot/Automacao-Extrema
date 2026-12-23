@@ -106,6 +106,10 @@ async function incomingLinkRequests(organizationId: string, relatedPersonId: str
 
 async function resolveTarget(context: { organizationId: string; personId: string; fullName: string; whatsapp: string; email: string }, requestedId: string) {
   const id = requestedId || context.personId;
+  if (!/^\d{11}$/.test(normalizeBrazilPhone(context.whatsapp))) {
+    if (id !== context.personId) return null;
+    return {target: {personId:id,fullName:context.fullName,whatsapp:"",email:context.email},related:[] as RelatedPerson[]};
+  }
   if (id === context.personId) return {
     target: { personId: id, fullName: context.fullName, whatsapp: context.whatsapp, email: context.email } satisfies Target,
     related: await linkedPeople(context.organizationId, context.personId),

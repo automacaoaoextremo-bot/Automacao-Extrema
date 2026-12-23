@@ -799,7 +799,7 @@ async function sendConfirmationEmail(input: {
       `Data: ${formattedDate}`,
       `Horário/período: ${appointment.appointmentTime}`,
       `Entidade: ${appointment.entityName}`,
-      `Ordem de agendamento: ${appointment.order}`,
+      `Ordem de agendamento/atendimento: ${appointment.order}`,
       "",
     ];
   });

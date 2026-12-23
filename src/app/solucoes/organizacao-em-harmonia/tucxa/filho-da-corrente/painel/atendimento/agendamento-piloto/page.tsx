@@ -1,5 +1,6 @@
 "use client";
 
+import { LinkDirectory } from "@/components/organizacao-em-harmonia/tucxa-ag48-links";
 import { triageMovement, triageNeighbors } from "@/lib/organizacao-em-harmonia/tucxa-ag46-triage";
 import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
 import { serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
@@ -162,7 +163,7 @@ type Settings = {
   automaticDispatchWeekdays: number[];
   cavalinhoNoticeEntityIds: string[];
 };
-type ReceptionPreferences = { receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionCancellationChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
+type ReceptionPreferences = { showViews?:boolean; showLetters?:boolean; paginateLinks?:boolean; receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionCancellationChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
 type Payload = {
   profile: { fullName: string; canManage: boolean; excessRole?: "recepcao" | "coordenacao" | null };
   settings: Settings;
@@ -248,6 +249,7 @@ type SettingsDraft = {
   summaryViewMode: ViewMode;
   entityOrderMode: "alphabetical" | "custom";
   openAcolhimentoOnLogin: boolean;
+  showViews:boolean; showLetters:boolean; paginateLinks:boolean;
   cavalinhoDailyWhatsappEnabled: boolean;
   cavalinhoDailyWhatsappTime: string;
   receptionDailyWhatsappEnabled: boolean;
@@ -479,10 +481,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [pendingLinksOpen, setPendingLinksOpen] = useState(false);
   const [pendingLinks, setPendingLinks] = useState<PendingLinkRequest[]>([]);
   const [pendingLinksLoading, setPendingLinksLoading] = useState(false);
-  const [linkedBookingOpen, setLinkedBookingOpen] = useState(false);
-  const [linkedBookingPersonIds, setLinkedBookingPersonIds] = useState<string[]>([]);
-  const [linkedBookingEntities, setLinkedBookingEntities] = useState<Record<string, string>>({});
-  const [linkedBookingResults, setLinkedBookingResults] = useState<Array<{ name: string; ok: boolean; detail: string }>>([]);
+  const [directory,setDirectory]=useState<Array<{id:string;fullName:string;whatsapp:string}>|null>(null);
+  const [review,setReview]=useState(false);
+  const [includeOwner,setIncludeOwner]=useState(true);
+  const [linkedChoices,setLinkedChoices]=useState<Record<string,string>>({});
+  const [editingLinked,setEditingLinked]=useState<RelatedConsulente|null>(null);
+  const [linkedEntity,setLinkedEntity]=useState("");
+  const confirming=useRef(false);
   const [linkedEditorOpen, setLinkedEditorOpen] = useState(false);
   const [linkedFormPopupOpen, setLinkedFormPopupOpen] = useState(false);
   const [linkedWhatsappListOpen, setLinkedWhatsappListOpen] = useState(false);
@@ -1050,6 +1055,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   function clearPersonSearch() {
+    clearGroup();
     setNeedsDdd(false);
     setPhoneDdd("");
     setFoundPerson(null);
@@ -1233,7 +1239,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
         || "a Entidade padrão cadastrada";
       const allowDifferentEntity = detailedPerson.allowDifferentEntity !== false;
 
-      if (modal === "agendar" && defaultEntityId && !allowDifferentEntity) {
+      if (modal === "agendar" && (detailedPerson.whatsapp || person.whatsapp || "").replace(/\D/g,"").length < 10) {
+        setFoundPerson(null);
+        setErrorNotice({title:"Use o contato responsável",message:"Busque a pessoa vinculada que possui WhatsApp. Selecione quem receberá o atendimento e desmarque o responsável se ele não for atendido."});
+        return;
+      }
+      const hasLinks = detailedPerson.relatedConsulentes?.some(p=>p.active!==false && p.relationshipId && p.relatedPersonId);
+      if (modal === "agendar" && defaultEntityId && !allowDifferentEntity && !hasLinks) {
         const defaultEntityAvailable = usableEntities.some((entity) => entity.id === defaultEntityId);
 
         if (!defaultEntityAvailable) {
@@ -1256,6 +1268,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
         }
       }
 
+      clearGroup();
       setFoundPerson(detailedPerson);
         const selectedWhatsapp = detailedPerson.whatsapp || person.whatsapp || "";
       setContactMode(selectedWhatsapp.replace(/\D/g, "").length >= 10 ? "consulente" : "alternate");
@@ -1317,32 +1330,51 @@ export default function AgendamentoPilotoRecepcaoPage() {
     finally { setSaving(false); }
   }
 
-  async function bookLinkedGroup() {
-    if (!foundPerson || !payload || !linkedBookingPersonIds.length) return;
-    setSaving(true); setLinkedBookingResults([]);
-    const results: Array<{ name: string; ok: boolean; detail: string }> = [];
-    for (const id of linkedBookingPersonIds) {
-      const related = foundPerson.relatedConsulentes?.find((p) => p.relatedPersonId === id && p.active !== false);
-      const entity = linkedBookingEntities[id];
-      const name = id === foundPerson.id ? foundPerson.fullName : related?.fullName || "Consulente";
-      if (!entity) { results.push({ name, ok: false, detail: "Selecione uma Entidade." }); continue; }
-      try {
-        const body = id === foundPerson.id
-          ? { action: "book", targetPersonId: id, entityId: entity, appointmentDate: payload.selectedDate,
-              contactMode: "consulente", notes: "" }
-          : { action: "book", targetPersonId: foundPerson.id, entityId: entity, appointmentDate: payload.selectedDate,
-              contactMode: "alternate", relatedPersonId: id, relatedRelationshipId: related?.relationshipId || "",
-              contactName: related?.fullName || "", contactRelationship: related?.relationship || "" };
-        if (id !== foundPerson.id && !related) throw new Error("Vínculo inativo ou indisponível.");
-        await postPilot(body);
-        results.push({ name, ok: true, detail: "Reserva individual criada." });
-      } catch (error) {
-        results.push({ name, ok: false, detail: error instanceof Error ? error.message : "Reserva não concluída." });
+  async function openDirectory(){
+    setSaving(true);
+    try{
+      const data=await postPilot({action:"ag48-directory"});
+      setDirectory(data.people as NonNullable<typeof directory>);
+    }catch(e){setErrorNotice({title:"Lista indisponível",message:e instanceof Error?e.message:"Tente novamente."});}
+    finally{setSaving(false);}
+  }
+  function clearGroup(){
+    setLinkedChoices({});setIncludeOwner(true);setReview(false);setEditingLinked(null);
+  }
+  function bookingLabel(id:string){
+    const item=payload?.entityCatalog.find(e=>e.id===id);
+    const day=payload?.entities.find(e=>e.id===id);
+    const name=item?.name || day?.name || "Escolha uma Entidade";
+    const medium=(item?.mediums?.[0]?.name || day?.mediums?.[0]?.name || "").trim().split(/\s+/)[0];
+    return medium && !name.endsWith("("+medium+")") ? name+" ("+medium+")" : name;
+  }
+  const suggestions=(foundPerson?.relatedConsulentes??[]).filter((p,i,all)=>p.active!==false && p.relationshipId && p.relatedPersonId && p.relatedPersonId!==foundPerson?.id &&
+    all.findIndex(q=>q.active!==false && q.relationshipId && q.relatedPersonId===p.relatedPersonId)===i);
+  const selection=[
+    ...(includeOwner && foundPerson?[{personId:foundPerson.id,name:foundPerson.fullName,entityId}]:[]),
+    ...suggestions.filter(p=>linkedChoices[p.relatedPersonId]).map(p=>({personId:p.relatedPersonId,name:p.fullName,entityId:linkedChoices[p.relatedPersonId]}))
+  ];
+  async function confirmSelection(){
+    if(!payload||!foundPerson||!selection.length||saving||confirming.current)return;
+    confirming.current=true;
+    setReview(false);
+    try{
+      if(selection.length===1){
+        const only=selection[0];
+        await book(only.entityId,suggestions.find(p=>p.relatedPersonId===only.personId));
+        return;
       }
-    }
-    setLinkedBookingResults(results);
-    setSaving(false);
-    await load(payload.selectedDate);
+      setSaving(true);
+      const response=await postPilot({action:"ag48-batch",appointmentDate:payload.selectedDate,targetPersonId:foundPerson.id,
+        items:selection.map(({personId,entityId})=>({personId,entityId})),notes});
+      const results=response.results as Array<{name:string;order:number;notified:boolean;warning?:boolean}>;
+      const destination=bookingReturnToTriagem?"consultar":bookingReturnModal;
+      resetBookingForm();setBookingReturnToTriagem(false);setBookingReturnModal(null);setModal(destination);
+      setSuccessNotice({title:"Agendamentos registrados",message:results.map(r=>r.name+" · ordem "+r.order+(r.warning?" (verifique preferências e avisos)":!r.notified?" (confira o envio)":"")).join(" | ")});
+      await load(payload.selectedDate);
+    }catch(e){
+      setErrorNotice({title:"Confira a Triagem antes de repetir",message:e instanceof Error?e.message:"Verifique as reservas."});
+    }finally{confirming.current=false;setSaving(false);}
   }
 
   function startLinkedEditor(related?: RelatedConsulente) {
@@ -1686,8 +1718,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
     }
   }
 
-  async function book() {
-    if (!payload || !foundPerson || !entityId) {
+  async function book(chosen:string, linked?:RelatedConsulente) {
+    if (!payload || !foundPerson || !chosen) {
       setError("");
       setErrorNotice({
         title: "Não foi possível criar o agendamento",
@@ -1703,21 +1735,21 @@ export default function AgendamentoPilotoRecepcaoPage() {
       const result = await postPilot({
         action: "book",
         targetPersonId: foundPerson.id,
-        entityId,
+        entityId:chosen,
         appointmentDate: payload.selectedDate,
         notes,
-        contactMode,
+        contactMode:linked?"alternate":contactMode,
         contactName: contactMode === "alternate" ? alternateContact.name : "",
         contactRelationship: contactMode === "alternate" ? alternateContact.relationship : "",
-        relatedPersonId: contactMode === "alternate" ? alternateContact.relatedPersonId : "",
-        relatedRelationshipId: contactMode === "alternate" ? alternateContact.relationshipId : "",
+        relatedPersonId: linked?.relatedPersonId || (contactMode === "alternate" ? alternateContact.relatedPersonId : ""),
+        relatedRelationshipId: linked?.relationshipId || (contactMode === "alternate" ? alternateContact.relationshipId : ""),
         relatedHistoryAppointmentId: contactMode === "alternate" ? alternateContact.historyAppointmentId : "",
         contactWhatsapp: "",
       }) as BookingResult;
       const selectedDate = payload.selectedDate;
       await load(selectedDate);
       await refreshSummary(summaryMode, summaryMode === "date" ? effectiveSummaryDate : selectedDate);
-      setBookingResult({ ...result, whatsapp: bookingWhatsapp, contactName: foundPerson.fullName, alternateContact: contactMode === "alternate" });
+      setBookingResult({ ...result, whatsapp: linked?.whatsapp || bookingWhatsapp, contactName: linked?.whatsapp ? linked.fullName : foundPerson.fullName, alternateContact: !!linked || contactMode === "alternate" });
       resetBookingForm();
       const returnToTriagem = bookingReturnToTriagem;
       setBookingReturnToTriagem(false);
@@ -2164,6 +2196,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
       summaryViewMode: payload.receptionPreferences.receptionSummaryViewMode,
       entityOrderMode: payload.receptionPreferences.receptionEntityOrderMode,
       openAcolhimentoOnLogin: payload.receptionPreferences.receptionOpenAcolhimentoOnLogin,
+      showViews:payload.receptionPreferences.showViews!==false,
+      showLetters:payload.receptionPreferences.showLetters!==false,
+      paginateLinks:payload.receptionPreferences.paginateLinks!==false,
       cavalinhoDailyWhatsappEnabled: payload.settings.cavalinhoDailyWhatsappEnabled,
       cavalinhoDailyWhatsappTime: payload.settings.cavalinhoDailyWhatsappTime,
       receptionDailyWhatsappEnabled: payload.settings.receptionDailyWhatsappEnabled,
@@ -2178,6 +2213,20 @@ export default function AgendamentoPilotoRecepcaoPage() {
   async function saveSettings(event: FormEvent) {
     event.preventDefault();
     if (!settingsDraft) return;
+    if(settingsSection==="minha-triagem"){
+      setSaving(true);
+      try {
+        const {showViews,showLetters,paginateLinks}=settingsDraft;
+        await postPilot({action:"ag48-views",showViews,showLetters,paginateLinks});
+        setPayload(current=>current?{...current,receptionPreferences:{...current.receptionPreferences,showViews,showLetters,paginateLinks}}:current);
+        if(!showLetters){setConsultLetter("");setConsultEntityLetter("");}
+        if(!showViews)setConsultDisplayMode("caderno");
+        setConsultPage(1);setSettingsSection(null);
+        setSuccessNotice({title:"Preferências salvas",message:"Exibição atualizada para o seu acesso."});
+      }catch(e){setErrorNotice({title:"Erro ao salvar",message:e instanceof Error?e.message:"Tente novamente."});}
+      finally{setSaving(false);}
+      return;
+    }
     const personalNoticeSection = settingsSection === "resumo" || settingsSection?.startsWith("aviso-");
     if (!personalNoticeSection && settingsDraft.cavalinhoDailyWhatsappEnabled && settingsDraft.cavalinhoNoticeEntityIds.length === 0) {
       setErrorNotice({ title: "Selecione uma Entidade/Cavalinho", message: "Para ativar o envio aos Cavalinhos, selecione pelo menos uma Entidade/Cavalinho." });
@@ -2682,7 +2731,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           )}
 
           {modal === "agendar" && (
-            <div className="grid gap-3">
+            <div className="grid gap-1.5">
               {!bookingContextLocked && (
                 <div className="grid grid-cols-2 gap-2 rounded-2xl bg-[#F7FAF2] p-1.5 ring-1 ring-[#123D2C]/10">
                   <button type="button" onClick={() => { setBookingMode("date"); setBookingEntityLookupId(""); setBookingEntityDateLabel(""); setBookingEntityDates([]); setBookingEntityAvailable(null); setEntityId(""); }} className={`rounded-xl px-3 py-2 text-sm font-black ${bookingMode === "date" ? "bg-[#123D2C] text-white" : "bg-white text-[#123D2C]"}`}>Por data</button>
@@ -2691,9 +2740,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
               )}
 
               {bookingContextLocked ? (
-                <section className="grid gap-1 rounded-2xl bg-[#E9F2E7] p-3 text-sm text-[#123D2C] ring-1 ring-[#123D2C]/10">
-                  <p><span className="font-black">Entidade:</span> {payload.entityCatalog.find((entity) => entity.id === entityId)?.name || "Entidade selecionada"}</p>
-                  <p><span className="font-black">Data:</span> {bookingEntityDateLabel || shortDate(payload.selectedDate)}</p>
+                <section className="rounded-xl bg-[#E9F2E7] px-3 py-2 text-sm text-[#123D2C]">
+                  <strong>Entidade:</strong> {bookingLabel(entityId)}
                 </section>
               ) : bookingMode === "date" ? (
                 <label className="grid gap-1 text-sm font-black text-[#123D2C]">Data
@@ -2818,9 +2866,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
               {foundPerson && (
                 <div className="grid gap-2 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
-                  <p className="font-black text-[#123D2C]">{firstTwoPersonNames(foundPerson.fullName)}</p>
-                  <p className="text-sm font-semibold text-slate-600">{displayWhatsapp(foundPerson.whatsapp)}{foundPerson.email ? ` · ${foundPerson.email}` : ""}</p>
-                  <a href={whatsappHref(foundPerson.whatsapp, "Olá! Estou falando pela Recepção do Tucxa sobre seu agendamento.")} target="_blank" rel="noreferrer" className="text-sm font-black text-[#176A3A] underline">Falar no WhatsApp</a>
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs text-[#123D2C]">
+                    <strong className="break-words">{firstTwoPersonNames(foundPerson.fullName)}</strong>
+                    {foundPerson.whatsapp ? <><span>{displayWhatsapp(foundPerson.whatsapp)}</span>
+                    <a href={whatsappHref(foundPerson.whatsapp, "Olá! Estou falando pela Recepção do Tucxa sobre seu agendamento.")} target="_blank" rel="noreferrer" className="font-black text-[#176A3A] underline">Falar no WhatsApp</a></> : <span>Sem WhatsApp</span>}
+                  </div>
+                  {foundPerson.email && <small className="break-all">{foundPerson.email}</small>}
                   {bookingMode === "date" ? (
                     <label className="grid gap-1 text-sm font-black text-[#123D2C]">Entidade
                       <select
@@ -2838,7 +2889,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         className="rounded-xl border border-[#123D2C]/15 bg-white p-3 font-semibold disabled:bg-slate-100 disabled:text-slate-500"
                       >
                         <option value="">Escolha uma Entidade</option>
-                        {usableEntities.map((entity) => <option key={entity.id} value={entity.id}>{entity.name} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
+                        {usableEntities.map((entity) => <option key={entity.id} value={entity.id}>{bookingLabel(entity.id)} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
                       </select>
                       {contactMode !== "alternate" && foundPerson.defaultEntityId && foundPerson.allowDifferentEntity === false && (
                         <span className="text-xs font-semibold text-slate-500">Entidade definida pelo cadastro deste Consulente.</span>
@@ -2851,15 +2902,24 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       )}
                     </label>
                   ) : (
-                    <p className="rounded-xl bg-white px-3 py-2 text-sm font-bold text-[#123D2C] ring-1 ring-[#123D2C]/10">{payload.entityCatalog.find((entity) => entity.id === entityId)?.name || "Escolha uma Entidade acima"}{bookingEntityDateLabel ? ` · ${bookingEntityDateLabel}` : ""}</p>
+                    <p className="rounded-xl bg-white px-3 py-2 text-sm font-bold text-[#123D2C] ring-1 ring-[#123D2C]/10">{bookingLabel(entityId)}{bookingEntityDateLabel ? ` · ${bookingEntityDateLabel}` : ""}</p>
                   )}
-                  <button type="button" onClick={() => { setLinkedBookingOpen(true); setLinkedBookingResults([]); setLinkedBookingPersonIds([]); setLinkedBookingEntities({}); }}
-                    className="rounded-xl bg-[#E9F2E7] p-3 text-left text-sm font-black text-[#123D2C] ring-1 ring-[#123D2C]/10">
-                    Incluir agendamentos para pessoas vinculadas
-                    <span className="block text-[10px] uppercase">TOQUE PARA ABRIR</span>
-                  </button>
+                  {!!suggestions.length && <section className="grid gap-2 rounded-xl bg-white p-2 text-sm">
+                    <strong>Para quem deseja agendar?</strong>
+                    <label><input type="checkbox" checked={includeOwner} onChange={e=>setIncludeOwner(e.target.checked)}/> {foundPerson.fullName}</label>
+                    {suggestions.map(person=><div key={person.relatedPersonId} className="flex items-center justify-between gap-1 rounded-lg bg-[#E9F2E7] p-2">
+                      <button type="button" className="min-w-0 flex-1 break-words text-left" onClick={()=>{
+                        setLinkedEntity(linkedChoices[person.relatedPersonId] || (usableEntities.some(e=>e.id===person.defaultEntityId)?person.defaultEntityId:entityId));
+                        setEditingLinked(person);
+                      }}>
+                        <strong>{person.fullName}</strong> · {person.relationship}
+                        <small className="block">{linkedChoices[person.relatedPersonId] ? "✓ "+bookingLabel(linkedChoices[person.relatedPersonId])+" • Editar" : "Selecionar • Toque para abrir"}</small>
+                      </button>
+                      {linkedChoices[person.relatedPersonId] && <button type="button" className="p-1 text-xs text-red-800" onClick={()=>setLinkedChoices(current=>{const next={...current};delete next[person.relatedPersonId];return next;})}>Retirar</button>}
+                    </div>)}
+                  </section>}
                   <textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} placeholder="Observação opcional" className="rounded-xl border border-[#123D2C]/15 p-2.5" />
-                  <button type="button" onClick={() => void book()} disabled={saving || !entityId} className="rounded-xl bg-[#123D2C] px-4 py-3 font-black text-white disabled:opacity-50">{saving ? "Salvando..." : "Criar agendamento"}</button>
+                  <button type="button" onClick={() => setReview(true)} disabled={saving || loading || !selection.length || selection.some(item=>!item.entityId)} className="rounded-xl bg-[#123D2C] px-4 py-3 font-black text-white disabled:opacity-50">{saving ? "Salvando..." : "Criar agendamento"}</button>
                 </div>
               )}
 
@@ -2893,7 +2953,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   <span className="text-sm font-black text-[#123D2C]">{filteredAppointments.length}</span>
                 </div>
 
-                {consultDisplayMode !== "caderno_amplo" && <div className="grid grid-cols-3 gap-2">
+                {payload.receptionPreferences.showViews !== false && consultDisplayMode !== "caderno_amplo" && <div className="grid grid-cols-3 gap-2">
                   <button type="button" onClick={() => { setConsultDisplayMode("lista"); setConsultPage(1); setOpenAppointmentActions({}); }} className={`min-w-0 rounded-xl px-0.5 py-2 text-[11px] sm:px-2 font-black ring-1 ${consultDisplayMode === "lista" ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>
                     <span className="block">Entidade</span>
                     <span className={`mt-0.5 block text-[8px] font-black uppercase tracking-[0.08em] ${consultDisplayMode === "lista" ? "text-white/80" : "text-[#2F6B43]"}`}>{consultDisplayMode === "lista" ? "SELECIONADA" : "TOQUE PARA VER"}</span>
@@ -2908,7 +2968,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   </button>
                 </div>}
 
-                {consultDisplayMode !== "caderno_amplo" && <button
+                {payload.receptionPreferences.showViews !== false && consultDisplayMode !== "caderno_amplo" && <button
                   type="button"
                   onClick={() => { setConsultDisplayMode("caderno_amplo"); setConsultEntityLetter(""); setConsultPage(1); setOpenAppointmentActions({}); setCadernoOrders(Object.fromEntries((payload.appointments ?? []).map((item) => [item.id, item.arrivalOrder ? String(item.arrivalOrder) : ""]))); }}
                   className="hidden rounded-xl bg-[#E9F2E7] px-3 py-2 text-left text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15 md:block"
@@ -2919,23 +2979,23 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   <div className={`grid gap-2 ${serviceBookingMode ? "md:grid-cols-2" : "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"}`} aria-label="Filtros independentes da Triagem em Caderno">
                     <div className="grid min-w-0 content-start gap-1.5">
                       <input aria-label="Buscar Consulente ou Entidade" value={consultSearch} onChange={(event) => { setConsultSearch(event.target.value); setConsultPage(1); }} placeholder="Busca por nome: Consulente ou Entidade" className="min-w-0 w-full rounded-xl border border-[#123D2C]/15 p-2.5 text-sm font-semibold" />
-                      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrar Consulentes por inicial">
+                      {payload.receptionPreferences.showLetters !== false && <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrar Consulentes por inicial">
                         <span className="mr-1 text-[10px] font-bold text-[#123D2C]">Consulentes:</span>
                         <button type="button" aria-pressed={!consultLetter} onClick={() => { setConsultLetter(""); setConsultPage(1); }} className={`flex min-h-7 min-w-7 items-center justify-center rounded-lg px-1.5 text-[10px] font-black ring-1 ${!consultLetter ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>Todos</button>
                         {consultLetters.map((letter) => (
                           <button key={`consulente-amplo-${letter}`} type="button" aria-pressed={consultLetter === letter} onClick={() => { setConsultLetter(letter); setConsultPage(1); }} className={`flex min-h-7 min-w-7 items-center justify-center rounded-lg px-1.5 text-[10px] font-black ring-1 ${consultLetter === letter ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>{letter}</button>
                         ))}
-                      </div>
+                      </div>}
                     </div>
                     <div className="grid min-w-0 content-start gap-1.5">
                       <input aria-label="Buscar entidade" value={consultEntitySearch} onChange={(event) => { setConsultEntitySearch(event.target.value); setConsultPage(1); }} placeholder="Buscar pelo nome da Entidade" className="min-w-0 w-full rounded-xl border border-[#123D2C]/15 p-2.5 text-sm font-semibold" />
-                      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrar Entidades com atendimentos por inicial">
+                      {payload.receptionPreferences.showLetters !== false && <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrar Entidades com atendimentos por inicial">
                         <span className="mr-1 text-[10px] font-bold text-[#123D2C]">Entidades:</span>
                         <button type="button" aria-pressed={!consultEntityLetter} onClick={() => { setConsultEntityLetter(""); setConsultPage(1); }} className={`flex min-h-7 min-w-7 items-center justify-center rounded-lg px-1.5 text-[10px] font-black ring-1 ${!consultEntityLetter ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>Todos</button>
                         {consultEntityLetters.map((letter) => (
                           <button key={`entidade-ampla-${letter}`} type="button" aria-pressed={consultEntityLetter === letter} onClick={() => { setConsultEntityLetter(letter); setConsultPage(1); }} className={`flex min-h-7 min-w-7 items-center justify-center rounded-lg px-1.5 text-[10px] font-black ring-1 ${consultEntityLetter === letter ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>{letter}</button>
                         ))}
-                      </div>
+                      </div>}
                     </div>
                     {!serviceBookingMode && <button type="button" onClick={() => setShowConsultStatusFilter(true)} className="h-10 rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">Status</button>}
                   </div>
@@ -2945,12 +3005,12 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <input aria-label={consultDisplayMode === "caderno" ? "Buscar Consulente ou Entidade" : "Buscar consulente"} value={consultSearch} onChange={(event) => { setConsultSearch(event.target.value); setConsultPage(1); }} placeholder={consultDisplayMode === "caderno" ? "Busca por nome: Consulente ou Entidade" : "Buscar por nome ou WhatsApp"} className="min-w-0 rounded-xl border border-[#123D2C]/15 p-2.5 text-sm font-semibold" />
                       {!serviceBookingMode && <button type="button" onClick={() => setShowConsultStatusFilter(true)} className="rounded-xl bg-white px-3 py-2 text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15">Status</button>}
                     </div>
-                    <div className="flex flex-wrap gap-1" role="group" aria-label="Filtrar Consulentes pela letra inicial">
+                    {payload.receptionPreferences.showLetters !== false && <div className="flex flex-wrap gap-1" role="group" aria-label="Filtrar Consulentes pela letra inicial">
                       <button type="button" onClick={() => { setConsultLetter(""); setConsultPage(1); }} className={`flex h-8 min-w-8 items-center justify-center rounded-lg px-2 text-xs font-black ring-1 ${!consultLetter ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>Todos</button>
                       {consultLetters.map((letter) => (
                         <button key={letter} type="button" onClick={() => { setConsultLetter(letter); setConsultPage(1); }} className={`flex h-8 min-w-8 items-center justify-center rounded-lg px-2 text-xs font-black ring-1 ${consultLetter === letter ? "bg-[#123D2C] text-white ring-[#123D2C]" : "bg-white text-[#123D2C] ring-[#123D2C]/15"}`}>{letter}</button>
                       ))}
-                    </div>
+                    </div>}
                   </>
                 )}
               </div>
@@ -3538,6 +3598,10 @@ export default function AgendamentoPilotoRecepcaoPage() {
             <div className="grid gap-4">
               {cadastroMode === "menu" && (
                 <div className="grid grid-cols-2 gap-3">
+                  <button type="button" disabled={saving} onClick={()=>void openDirectory()} className="rounded-xl bg-[#E9F2E7] p-3 text-left text-[#123D2C]">
+                    <span className="block text-lg font-black">Vincular Consulentes</span>
+                    <span className="mt-1 block text-sm font-semibold">Vincular ou desvincular pessoas para agendamento.</span>
+                  </button>
                   <button type="button" onClick={() => { clearPersonSearch(); setPhone(""); setAlphabetReturnLetter(""); setCadastroMode("consulentes"); void loadConsulenteAlphabet(); }} className="rounded-2xl bg-[#E9F2E7] p-5 text-left ring-1 ring-[#123D2C]/10">
                     <span className="block text-lg font-black text-[#123D2C]">Consulentes</span>
                     <span className="mt-1 block text-sm font-semibold text-slate-600">Buscar, atualizar ou cadastrar Filho de Fora/Consulente.</span>
@@ -3891,6 +3955,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
               {!settingsSection ? (
                 <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
                   {[
+                    ["minha-triagem", "Minha Triagem e vínculos", "Exibição e paginação pessoais"],
                     ["ordem", "Ordem dos agendamentos e exibição", "Agendamento, chegada, Entidade e Caderno"],
                     ["confirmacao", "Prazo de confirmação", `Limite atual: ${settingsDraft.confirmationCutoff}`],
                     ["chegada", "Registro de chegada", "Regra do botão Chegou"],
@@ -3963,6 +4028,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
                   {settingsSection === "chegada" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Registro de chegada</p><div className="mt-2"><Toggle checked={settingsDraft.enforceArrivalWindow} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, enforceArrivalWindow: checked } : current)} label="Restringir o botão ‘Chegou’ ao dia e horário previstos" /></div></section>}
 
+                  {settingsSection==="minha-triagem" && <section className="grid gap-3 rounded-xl bg-[#F7FAF2] p-3">
+                    <strong>Preferências do meu acesso</strong>
+                    <Toggle checked={settingsDraft.showViews} onChange={checked=>setSettingsDraft({...settingsDraft,showViews:checked})} label="Exibir Entidade, Consulente e Caderno"/>
+                    <small>Com os botões ocultos, a Triagem abre no Caderno.</small>
+                    <Toggle checked={settingsDraft.showLetters} onChange={checked=>setSettingsDraft({...settingsDraft,showLetters:checked})} label="Exibir Todos e filtros por iniciais"/>
+                    <Toggle checked={settingsDraft.paginateLinks} onChange={checked=>setSettingsDraft({...settingsDraft,paginateLinks:checked})} label="Paginar Vincular Consulentes (15 por página)"/>
+                  </section>}
                   {settingsSection === "visualizacao" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Visualização</p><div className="mt-2 grid gap-2"><Toggle checked={settingsDraft.triageEntityPaginationEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, triageEntityPaginationEnabled: checked } : current)} label="Paginar a visão Entidade da Triagem" /><Toggle checked={settingsDraft.triageConsulentePaginationEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, triageConsulentePaginationEnabled: checked } : current)} label="Paginar a visão Consulente da Triagem" /><Toggle checked={settingsDraft.triageCadernoPaginationEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, triageCadernoPaginationEnabled: checked } : current)} label="Paginar a visão Caderno da Triagem" /><Toggle checked={settingsDraft.forwardingPaginationEnabled} onChange={(checked) => setSettingsDraft((current) => current ? { ...current, forwardingPaginationEnabled: checked } : current)} label="Paginar a tela Encaminhamento" /></div><p className="mt-2 text-xs font-semibold leading-5 text-slate-500">Quando a paginação estiver desativada, todos os atendimentos do filtro atual aparecem em uma única rolagem.</p></section>}
 
                   {settingsSection === "lembretes" && <section className="rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10"><p className="font-black text-[#123D2C]">Lembretes e confirmações</p><label className="mt-2 grid gap-1 text-sm font-black text-[#123D2C]">Antecedência em horas<input value={settingsDraft.reminderOffsets} onChange={(event) => setSettingsDraft((current) => current ? { ...current, reminderOffsets: event.target.value } : current)} className="rounded-xl border border-[#123D2C]/15 p-3" placeholder="Ex.: 68, 24, 4" /></label><p className="mt-2 text-xs font-semibold leading-5 text-slate-500">A antecedência é calculada a partir do início do atendimento ({payload.settings.appointmentTime}). Como o scheduler gratuito executa uma vez ao dia, cada limiar pendente é enviado na primeira execução diária em que entrar na janela, sem duplicidade.</p></section>}
@@ -3986,7 +4058,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 </div>
               )}
               {settingsSection && (
-                <button disabled={saving || (!(settingsSection === "resumo" || settingsSection?.startsWith("aviso-")) && settingsDraft.automaticDispatchWeekdays.length === 0)} className="rounded-xl bg-[#123D2C] px-4 py-3 font-black text-white disabled:opacity-50">
+                <button disabled={saving || (!(settingsSection === "minha-triagem" || settingsSection === "resumo" || settingsSection?.startsWith("aviso-")) && settingsDraft.automaticDispatchWeekdays.length === 0)} className="rounded-xl bg-[#123D2C] px-4 py-3 font-black text-white disabled:opacity-50">
                   {saving ? "Salvando..." : "Salvar configurações"}
                 </button>
               )}
@@ -4026,43 +4098,33 @@ export default function AgendamentoPilotoRecepcaoPage() {
         </Modal>
       )}
 
-      {linkedBookingOpen && foundPerson && payload && (
-        <Modal title="Agendar grupo / família" onClose={() => setLinkedBookingOpen(false)}>
-          <div className="grid w-full min-w-0 max-w-full gap-3 overflow-x-hidden">
-            <p className="text-xs text-slate-600">Data: {shortDate(payload.selectedDate)}. Cada pessoa terá sua própria Entidade e confirmação.</p>
-            <section className="rounded-xl bg-[#F7FAF2] p-3">
-              <p className="font-black text-[#123D2C]">Pessoas vinculadas</p>
-              {(foundPerson.relatedConsulentes || []).filter((p) => p.relatedPersonId && p.relatedPersonId !== foundPerson.id && p.active !== false)
-                .filter((p, i, all) => all.findIndex((q) => q.relatedPersonId === p.relatedPersonId) === i).map((p) => (
-                  <label key={p.relatedPersonId} className="mt-2 flex items-center gap-2 text-sm font-semibold">
-                    <input type="checkbox" checked={linkedBookingPersonIds.includes(p.relatedPersonId || "")}
-                      onChange={(e) => setLinkedBookingPersonIds((ids) => e.target.checked ? [...ids, p.relatedPersonId || ""] : ids.filter((id) => id !== p.relatedPersonId))} />
-                    {p.fullName}
-                  </label>
-              ))}
-              {!(foundPerson.relatedConsulentes || []).some((p) => p.relatedPersonId && p.relatedPersonId !== foundPerson.id && p.active !== false) && <p className="mt-2 text-xs">Nenhuma pessoa vinculada ativa. Use o cadastro da Recepção para incluir.</p>}
-            </section>
-            {linkedBookingPersonIds.map((id) => {
-              const person = id === foundPerson.id ? foundPerson : foundPerson.relatedConsulentes?.find((p) => p.relatedPersonId === id);
-              return <label key={id} className="grid min-w-0 max-w-full gap-1 overflow-hidden text-xs font-black text-[#123D2C]">
-                <span className="break-words">{person?.fullName} — Entidade</span>
-                <select value={linkedBookingEntities[id] || ""} onChange={(e) => setLinkedBookingEntities((v) => ({ ...v, [id]: e.target.value }))} className="block w-full min-w-0 max-w-full truncate rounded-xl border p-3">
-                  <option value="">Escolha uma Entidade</option>
-                  {usableEntities.map((entity) => <option key={entity.id} value={entity.id}>{entity.name} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
-                </select>
-              </label>;
-            })}
-            {linkedBookingResults.map((r, i) => <div key={i} className={`rounded-xl p-3 text-sm ${r.ok ? "bg-emerald-50" : "bg-amber-50"}`}>
-              <strong>{r.name} — {r.ok ? "Registrado" : "Não registrado"}</strong><p>{r.detail}</p>
-            </div>)}
-            <button type="button" disabled={saving || !linkedBookingPersonIds.length || linkedBookingResults.length > 0 || linkedBookingPersonIds.some((id) => !linkedBookingEntities[id])}
-              onClick={() => void bookLinkedGroup()} className="rounded-xl bg-[#123D2C] p-3 font-black text-white disabled:opacity-50">
-              {saving ? "Salvando..." : "Registrar agendamentos individuais"}
-            </button>
-            <p className="text-xs text-slate-600">Em caso de falha parcial, confira as reservas existentes antes de tentar novamente.</p>
-          </div>
-        </Modal>
-      )}
+      {directory && payload && <Modal title="Vincular Consulentes" onClose={()=>setDirectory(null)}>
+        <LinkDirectory initial={directory} paginate={payload.receptionPreferences.paginateLinks!==false} entities={payload.entityCatalog} post={postPilot}/>
+      </Modal>}
+      {editingLinked && payload && <Modal title="Agendamento da pessoa vinculada" onClose={()=>setEditingLinked(null)}>
+        <div className="grid gap-3 text-sm">
+          <strong>{editingLinked.fullName} · {editingLinked.relationship}</strong>
+          <p>{shortDate(payload.selectedDate)} · {editingLinked.whatsapp?displayWhatsapp(editingLinked.whatsapp):"Contato pelo responsável"}</p>
+          <label>Entidade<select className="block w-full min-w-0 rounded-lg border p-2" value={linkedEntity} onChange={e=>setLinkedEntity(e.target.value)}>
+            <option value="">Escolha a entidade</option>
+            {usableEntities.map(e=><option value={e.id} key={e.id}>{bookingLabel(e.id)} · {e.available} vaga(s)</option>)}
+          </select></label>
+          {editingLinked.defaultEntityName && <p>Entidade habitual: {editingLinked.defaultEntityName}</p>}
+          <button type="button" disabled={!usableEntities.some(e=>e.id===linkedEntity)} className="rounded-xl bg-[#123D2C] p-3 font-bold text-white disabled:opacity-40" onClick={()=>{
+            setLinkedChoices(current=>({...current,[editingLinked.relatedPersonId]:linkedEntity}));setEditingLinked(null);
+          }}>Incluir no resumo</button>
+        </div>
+      </Modal>}
+      {review && payload && foundPerson && <Modal title="Resumo dos agendamentos" onClose={()=>setReview(false)}>
+        <div className="grid gap-3 text-sm">
+          <strong>{shortDate(payload.selectedDate)} · {selection.length} agendamento(s)</strong>
+          {selection.map(item=><div className="rounded-lg bg-[#F7FAF2] p-3" key={item.personId}><strong>{item.name}</strong><p>{bookingLabel(item.entityId)}</p></div>)}
+          {notes && <p className="break-words">Observação para as reservas: {notes}</p>}
+          {selection.length>1 && <small>Vagas regulares. Para autorizar excedente, agende individualmente.</small>}
+          <button type="button" className="rounded-xl bg-[#123D2C] p-3 font-bold text-white" disabled={saving||loading||!selection.length} onClick={()=>void confirmSelection()}>Confirmar agendamento</button>
+          <button type="button" onClick={()=>setReview(false)}>Revisar seleção</button>
+        </div>
+      </Modal>}
 
       {linkedEditorOpen && !linkedFormPopupOpen && !linkedWhatsappListOpen && foundPerson && (
         <Modal title="Pessoas vinculadas a este cadastro" onClose={() => { setLinkedEditorOpen(false); setLinkedWhatsappListOpen(false); }}>
@@ -4699,7 +4761,7 @@ function MovementNote({ item }: { item: Appointment }) {
 }
 
 function Modal({ title, onClose, children, headerAction, wide = false }: { title: string; onClose: () => void; children: React.ReactNode; headerAction?: React.ReactNode; wide?: boolean }) {
-  return <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#10251C]/75 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`flex max-h-[calc(100dvh-1.5rem)] w-full min-w-0 flex-col overflow-hidden rounded-[2rem] bg-white shadow-2xl ${wide ? "max-w-[95vw]" : "max-w-2xl"}`}><header className={`flex min-w-0 shrink-0 items-start justify-between gap-1.5 border-b border-[#123D2C]/10 px-3 sm:px-5 ${title === "Triagem" ? "py-1.5" : "py-4"}`}><h2 className="min-w-0 flex-1 break-words text-[13px] font-black leading-tight text-[#123D2C] sm:text-xl">{title}</h2><div className="flex shrink-0 items-center gap-1.5">{headerAction}<button type="button" onClick={onClose} className="shrink-0 rounded-xl bg-[#123D2C] px-2.5 py-2 text-xs font-black text-white sm:px-4 sm:text-sm">Fechar</button></div></header><div className={`min-h-0 min-w-0 overflow-x-hidden overflow-y-auto ${title === "Triagem" ? "px-3 pt-1 pb-3 sm:px-5" : "p-3 sm:p-5"}`}>{children}</div></section></div>;
+  return <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#10251C]/75 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label={title} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className={`flex max-h-[calc(100dvh-1.5rem)] w-full min-w-0 flex-col overflow-hidden rounded-[2rem] bg-white shadow-2xl ${wide ? "max-w-[95vw]" : "max-w-2xl"}`}><header className={`flex min-w-0 shrink-0 items-start justify-between gap-1.5 border-b border-[#123D2C]/10 px-3 sm:px-5 ${(title === "Triagem" || title === "Agendar Consulente") ? "py-1.5" : "py-4"}`}><h2 className="min-w-0 flex-1 break-words text-[13px] font-black leading-tight text-[#123D2C] sm:text-xl">{title}</h2><div className="flex shrink-0 items-center gap-1.5">{headerAction}<button type="button" onClick={onClose} className="shrink-0 rounded-xl bg-[#123D2C] px-2.5 py-2 text-xs font-black text-white sm:px-4 sm:text-sm">Fechar</button></div></header><div className={`min-h-0 min-w-0 overflow-x-hidden overflow-y-auto ${(title === "Triagem" || title === "Agendar Consulente") ? "px-3 pt-1 pb-3 sm:px-5" : "p-3 sm:p-5"}`}>{children}</div></section></div>;
 }
 
 function Info({ title, children }: { title: string; children: React.ReactNode }) {
