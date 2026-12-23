@@ -47,6 +47,7 @@ function monthBounds(month: string) {
 
 export function TucxaAg38History({ manage = false, onChanged }: { manage?: boolean; onChanged?: () => void }) {
   const [mode,setMode] = useState<DateMode>("all");
+  const [dates,setDates]=useState<string[]>([]);
   const [from,setFrom] = useState("");
   const [to,setTo] = useState("");
   const [month,setMonth] = useState("");
@@ -78,7 +79,7 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
       try {
         const response = await fetch(API + "?catalog=1" + (manage ? "&manage=1" : ""), { headers: await authHeaders(), cache: "no-store" });
         const data = await response.json();
-        if (active && response.ok) setEntities(data.entities);
+        if (active && response.ok){setEntities(data.entities);setDates(data.dates||[]);}
       } catch { /* The query button retries catalog loading. */ }
     })();
     return () => { active = false; };
@@ -189,8 +190,8 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
     <h2 className="text-lg font-black">{manage ? "Agendamentos" : "Histórico de Agendamentos"}</h2>
     <div className="grid gap-2 sm:grid-cols-2">
       <label className="grid gap-1 text-sm font-bold">Período<select className={field} value={mode} disabled={busy} onChange={e=>setMode(e.target.value as DateMode)}><option value="all">Todo o histórico (inclui futuros)</option><option value="day">Data específica</option><option value="period">Intervalo</option><option value="month">Mês / ano</option></select></label>
-      {(mode==="day"||mode==="period") && <label className="grid gap-1 text-sm font-bold">{mode==="day"?"Data":"Data inicial"}<input className={field} type="date" value={from} disabled={busy} onChange={e=>setFrom(e.target.value)}/></label>}
-      {mode==="period" && <label className="grid gap-1 text-sm font-bold">Data final<input className={field} type="date" value={to} disabled={busy} onChange={e=>setTo(e.target.value)}/></label>}
+      {(mode==="day"||mode==="period") && <label className="grid gap-1 text-sm font-bold">{mode==="day"?"Data":"Data inicial"}<select className={field} value={from} disabled={busy} onChange={e=>setFrom(e.target.value)}><option value="">Selecione uma data de atendimento</option>{dates.map(d=><option key={d} value={d}>{dateLabel(d)} · {new Date(d+"T12:00:00Z").toLocaleDateString("pt-BR",{weekday:"long",timeZone:"UTC"})}</option>)}</select></label>}
+      {mode==="period" && <label className="grid gap-1 text-sm font-bold">Data final<select className={field} value={to} disabled={busy} onChange={e=>setTo(e.target.value)}><option value="">Selecione uma data de atendimento</option>{dates.filter(d=>d>=from).map(d=><option key={d} value={d}>{dateLabel(d)} · {new Date(d+"T12:00:00Z").toLocaleDateString("pt-BR",{weekday:"long",timeZone:"UTC"})}</option>)}</select></label>}
       {mode==="month" && <label className="grid gap-1 text-sm font-bold">Mês / ano<input className={field} type="month" value={month} disabled={busy} onChange={e=>setMonth(e.target.value)}/></label>}
       <label className="grid gap-1 text-sm font-bold">Consulente<input className={field} value={person} disabled={busy} onChange={e=>setPerson(e.target.value)} placeholder="Nome completo ou parte"/></label>
       {loaded && people.length > 0 && <label className="grid gap-1 text-sm font-bold">Cadastro específico<select className={field} value={personKey} disabled={busy} onChange={e=>{setPersonKey(e.target.value);setPage(1);}}><option value="">Todos os cadastros encontrados</option>{people.map(([id,name])=><option key={id} value={id}>{name} · {id.slice(0,8)}</option>)}</select></label>}

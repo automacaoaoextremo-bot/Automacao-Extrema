@@ -63,9 +63,9 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
   const expired = appointment?.confirmationStatus === "expired";
 
   return (
-    <main className="min-h-[100dvh] bg-[#F7FAF2] px-2 py-2 text-[#10251C] sm:px-3 sm:py-8">
+    <main className="min-h-[100dvh] bg-[#F7FAF2] px-1 py-1 text-[#10251C] sm:px-3 sm:py-8">
       <section className="mx-auto max-w-xl overflow-hidden rounded-2xl bg-white shadow-md ring-1 ring-[#123D2C]/10 sm:rounded-[2rem]">
-        <header className="bg-[#123D2C] px-4 py-3 text-white sm:px-6 sm:py-5">
+        <header className="bg-[#123D2C] px-3 py-1.5 text-white sm:px-6 sm:py-5">
           <div className="flex items-center gap-3">
             <Image src="/clientes/tucxa/tucxa-logo.jpg" alt="TUCXA" width={40} height={40} className="h-10 w-10 shrink-0 rounded-full bg-white object-cover" />
             <div className="min-w-0">
@@ -75,18 +75,18 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
           </div>
         </header>
 
-        <div className={`px-4 pt-3 sm:px-6 sm:pt-5 ${pending ? "pb-36 sm:pb-5" : "pb-5"}`}>
+        <div className={`px-3 pt-1.5 sm:px-6 sm:pt-5 ${pending ? "pb-[calc(4rem+env(safe-area-inset-bottom))] sm:pb-5" : "pb-5"}`}>
           {error && <p role="alert" className="mb-3 rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700 ring-1 ring-red-100">{error}</p>}
           {message && <p role="status" className="mb-3 rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800 ring-1 ring-emerald-100">{message}</p>}
 
           {appointment && (
             <>
               <p className="text-base font-extrabold text-[#123D2C] sm:text-lg">Olá, {appointment.firstName}!</p>
-              <p className="mt-1 text-xs leading-5 text-slate-600 sm:text-sm">
+              <p className="text-xs leading-4 text-slate-600 sm:text-sm">
                 {confirmed ? "Sua presença está confirmada." : pending ? "Confira os dados e escolha uma opção abaixo." : "Confira os dados do agendamento."}
               </p>
 
-              <div className="mt-3 grid gap-1.5 rounded-xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10 sm:gap-2 sm:p-4">
+              <div className="mt-1 grid gap-0.5 rounded-xl bg-[#F7FAF2] p-1.5 ring-1 ring-[#123D2C]/10 sm:gap-2 sm:p-4">
                 <Detail label="Data" value={appointment.appointmentDateLabel} />
                 <Detail label="Entidade" value={appointment.entityName} />
                 {!declined && appointment.order != null && <Detail label="Ordem de agendamento/atendimento" value={String(appointment.order)} />}
@@ -94,15 +94,15 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
                 <Detail label="Porta fecha" value={appointment.doorClosesAt} />
               </div>
 
-              <div className="mt-3 rounded-xl border border-[#DDE7D8] p-3">
+              <div className="mt-1 rounded-xl border border-[#DDE7D8] p-1.5">
                 <p className="text-xs font-extrabold uppercase tracking-wide text-[#2F6B43]">📍 Local do atendimento</p>
                 <p className="mt-1 text-xs leading-4 text-[#123D2C] sm:text-sm">{TUCXA_ADDRESS}</p>
                 <a className="mt-1 inline-block text-xs font-bold text-[#176748] underline underline-offset-2" href={TUCXA_MAPS_URL} target="_blank" rel="noopener noreferrer" aria-label="Abrir endereço do TUCXA no Google Maps">Abrir no Google Maps</a>
               </div>
 
-              <details className="mt-3 rounded-xl border border-[#DDE7D8] bg-white p-3 text-sm">
+              <details open className="mt-1 rounded-xl border border-[#DDE7D8] bg-white p-1.5 text-xs">
                 <summary className="cursor-pointer font-bold text-[#123D2C]">Orientações e horários completos</summary>
-                <div className="mt-2 space-y-1.5 text-xs leading-5 text-slate-700 sm:text-sm">
+                <div className="mt-1 space-y-0.5 text-xs leading-4 text-slate-700 sm:text-sm">
                   <p><strong>Início dos atendimentos:</strong> {appointment.appointmentTime}. <strong>Término previsto:</strong> {appointment.endTime}.</p>
                   <p>{appointment.serviceOrderMode === "booking"
                     ? (appointment.appointmentDate >= "2027-01-01"
@@ -115,12 +115,12 @@ export default function ConfirmationClient({ token, initialAppointment, initialE
               </details>
 
               {pending && (
-                <div className="fixed inset-x-0 bottom-0 z-20 border-t border-[#DDE7D8] bg-white/95 px-3 pt-2 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] shadow-[0_-6px_24px_rgba(0,0,0,0.08)] backdrop-blur-sm sm:static sm:mt-4 sm:grid sm:gap-2 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
-                  <div className="mx-auto grid max-w-xl gap-2">
-                    <button type="button" disabled={saving} onClick={() => void respond("confirm")} className="min-h-12 rounded-xl bg-[#123D2C] px-4 py-2.5 text-sm font-extrabold text-white disabled:opacity-50 sm:text-base">
+                <div className="fixed inset-x-0 bottom-0 z-20 border-t border-[#DDE7D8] bg-white/95 px-3 pt-1 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] shadow-[0_-6px_24px_rgba(0,0,0,0.08)] backdrop-blur-sm sm:static sm:mt-4 sm:grid sm:gap-2 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none">
+                  <div className="mx-auto grid max-w-xl grid-cols-2 gap-1.5">
+                    <button type="button" disabled={saving} onClick={() => void respond("confirm")} className="min-h-11 rounded-xl bg-[#123D2C] px-1 py-1 text-xs font-extrabold text-white disabled:opacity-50 sm:text-base">
                       {saving ? "Registrando..." : "Confirmar minha presença"}
                     </button>
-                    <button type="button" disabled={saving} onClick={() => void respond("decline")} className="min-h-11 rounded-xl bg-red-50 px-4 py-2.5 text-sm font-bold text-red-700 ring-1 ring-red-100 disabled:opacity-50 sm:text-base">
+                    <button type="button" disabled={saving} onClick={() => void respond("decline")} className="min-h-11 rounded-xl bg-red-50 px-1 py-1 text-xs font-bold text-red-700 ring-1 ring-red-100 disabled:opacity-50 sm:text-base">
                       Não poderei comparecer
                     </button>
                   </div>

@@ -1,3 +1,4 @@
+import {recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import { communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -391,11 +392,12 @@ export async function POST(request: Request) {
       }
       const token = createConfirmationToken();
       const deadline = confirmationDeadlineIso(appointmentDate, settings.confirmationCutoff);
+      const delivery=await recipientFor(context.organizationId,target.personId);
       const { data: reservationData, error: reservationError } = await supabaseAdmin.rpc("oh_tucxa_pilot_reserve_appointment", {
         p_organization_id: context.organizationId, p_person_id: target.personId, p_entity_id: entity.id,
         p_appointment_date: appointmentDate, p_scheduled_by_person_id: context.personId,
         p_booking_channel: "consulente_piloto", p_consulente_name: target.fullName,
-        p_whatsapp: (target.whatsapp || context.whatsapp) || null,
+        p_whatsapp: delivery.phone,
         p_email: (target.email || context.email) || null, p_notes: null,
         p_confirmation_token_hash: confirmationTokenHash(token), p_confirmation_expires_at: deadline,
         p_appointment_time: settings.appointmentTime,
@@ -409,11 +411,11 @@ export async function POST(request: Request) {
       if (target.personId !== context.personId) {
         const related = resolved.related.find((person) => person.personId === target.personId);
         // WhatsApp proprio tem prioridade; responsavel recebe somente quando nao ha proprio.
-        const recipientPhone = target.whatsapp || context.whatsapp;
+        const recipientPhone = delivery.phone;
         const { error: relationError } = await supabaseAdmin.from("oh_consulente_appointments")
           .update({ notification_contact_type: target.whatsapp ? "consulente" : "alternate",
             source_contact_person_id: context.personId,
-            notification_contact_name: target.whatsapp ? target.fullName : context.fullName,
+            notification_contact_name: delivery.recipient_name,
             notification_contact_whatsapp: recipientPhone || null,
             notification_contact_relationship: related?.relationship || "Pessoa vinculada",
             updated_at: new Date().toISOString() })
@@ -430,8 +432,8 @@ export async function POST(request: Request) {
       }
       // AG26: cada consulente com WhatsApp proprio recebe o link individual.
       const link = buildTucxaConfirmationUrl(token);
-      const recipientPhone = target.whatsapp || context.whatsapp;
-      const recipientName = target.whatsapp ? target.fullName : context.fullName;
+      const recipientPhone = delivery.phone;
+      const recipientName = delivery.recipient_name;
       const dispatch = recipientPhone ? await sendTucxaAppointmentWhatsapp({
         kind: "confirmation", fullName: firstTwoPersonNames(target.fullName), recipientName,
         whatsapp: recipientPhone, appointmentDate, entityName: entity.displayName || entity.name,

@@ -1,3 +1,4 @@
+import {resolveRecipients} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import { emailOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 /** AG28 — avisos à Recepção, sempre opt-in, auditados e desligados no Preview. */
 import nodemailer from "nodemailer";
@@ -136,6 +137,7 @@ export async function sendTucxaCancellationReceptionNotice(organizationId: strin
       .eq("organization_id", organizationId).eq("id", appointmentId).maybeSingle();
     if (error) throw error;
     if (!data || data.status !== "cancelado") return;
+    await resolveRecipients(organizationId,[data]).catch(()=>{data.notification_contact_whatsapp="";data.whatsapp="";});
     const { data: entity, error: entityError } = await supabaseAdmin.from("oh_spiritual_entities").select("name")
       .eq("organization_id", organizationId).eq("id", data.entity_id).maybeSingle();
     if (entityError) console.error("[AG42 entidade do cancelamento]", entityError.code);

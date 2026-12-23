@@ -1,3 +1,4 @@
+import {resolveRecipients} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import { bookingOrder, communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { isTucxaCalendarDateOpen } from "@/lib/organizacao-em-harmonia/tucxa-pilot-calendar";
 import { formatTucxaReceptionSummary, tucxaConsulenteNameWithStatus, tucxaReceptionCommunicationTotals } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
@@ -74,6 +75,7 @@ export async function GET(request: Request) {
       .in("status", PILOT_ACTIVE_STATUSES).limit(500);
     if (appointmentError) throw appointmentError;
     const rows = appointments ?? [];
+    await resolveRecipients(organization.id,rows);
     const personIds = [...new Set(rows.map((a) => str(a.person_id)).filter(Boolean))];
     const dayAvailability = await loadPilotDay(organization.id, date);
     const availableEntityIds = new Set(dayAvailability.filter((entity) => entity.isAvailable).map((entity) => entity.id));
