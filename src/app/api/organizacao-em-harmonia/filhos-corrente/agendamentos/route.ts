@@ -756,7 +756,7 @@ async function sendReceptionAccessEmail(input: {
           `Data: ${formatDateForMessage(appointment.date)}`,
           `Período: ${appointment.period}`,
           `Entidade: ${appointment.entity}`,
-          ...(appointment.order ? [`Ordem de agendamento: ${appointment.order}`] : []),
+          ...(appointment.order ? [`Ordem de agendamento/atendimento: ${appointment.order}`] : []),
         ]),
       ]
     : [];
@@ -814,7 +814,7 @@ async function sendFilhoAppointmentConfirmationEmail(input: {
         `Data: ${formatDateForMessage(appointment.date)}`,
         `Período: ${appointment.period}`,
         `Entidade: ${appointment.entity}`,
-        ...(appointment.order ? [`Ordem de agendamento: ${appointment.order}`] : []),
+        ...(appointment.order ? [`Ordem de agendamento/atendimento: ${appointment.order}`] : []),
       ]),
       "",
       "Consulte os agendamentos:",
