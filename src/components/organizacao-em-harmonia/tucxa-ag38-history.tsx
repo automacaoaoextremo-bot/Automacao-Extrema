@@ -10,6 +10,31 @@ const button = "rounded-xl bg-[#123D2C] px-3 py-2 text-sm font-bold text-white d
 const secondary = "rounded-xl border border-[#123D2C]/20 bg-white px-3 py-2 text-sm font-bold text-[#123D2C] disabled:opacity-50";
 const fmt = (n: number) => n.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 const dateLabel = (s: string) => s.split("-").reverse().join("/");
+function ServiceDatePicker({label,value,dates,disabled,onChange}:{label:string;value:string;dates:string[];disabled:boolean;onChange:(date:string)=>void}) {
+  const [open,setOpen]=useState(false);
+  const [month,setMonth]=useState("");
+  const [page,setPage]=useState(0);
+  const [monthPage,setMonthPage]=useState(0);
+  const sorted=[...new Set(dates)].sort();
+  const months=[...new Set(sorted.map(d=>d.slice(0,7)))];
+  const items=month?sorted.filter(d=>d.startsWith(month+"-")):months;
+  const current=month?page:monthPage;
+  const changePage=month?setPage:setMonthPage;
+  const monthLabel=(m:string)=>new Date(m+"-01T12:00:00Z").toLocaleDateString("pt-BR",{month:"long",year:"numeric",timeZone:"UTC"});
+  const fullLabel=(d:string)=>{const date=new Date(d+"T12:00:00Z");return dateLabel(d)+" · "+(Math.floor((date.getUTCDate()-1)/7)+1)+"ª "+date.toLocaleDateString("pt-BR",{weekday:"long",timeZone:"UTC"})+" do mês";};
+  return <div className="grid min-w-0 gap-1 text-sm font-bold"><span>{label}</span>
+    <button type="button" className={field+" text-left"} disabled={disabled} onClick={()=>{setMonth("");setPage(0);setMonthPage(0);setOpen(true);}}>{value?fullLabel(value):"Selecione uma data de atendimento"}</button>
+    {open&&<div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-3" onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();setOpen(false);}}}>
+      <section role="dialog" aria-modal="true" aria-label={month?monthLabel(month):"Selecionar mês e ano"} className="grid max-h-[85vh] w-full max-w-md gap-2 overflow-y-auto rounded-2xl bg-white p-3 shadow-xl">
+        <div className="flex items-center justify-between gap-2"><strong>{month?monthLabel(month):"Selecionar mês e ano"}</strong><button autoFocus type="button" className={secondary} onClick={()=>setOpen(false)}>Fechar</button></div>
+        {month&&<button type="button" className={secondary} onClick={()=>setMonth("")}>Voltar aos meses</button>}
+        {!items.length&&<p>Nenhuma data disponível.</p>}
+        {items.slice(current*4,current*4+4).map(item=><button key={item} type="button" className={secondary+" text-left"} onClick={()=>{if(month){onChange(item);setOpen(false);}else{setMonth(item);setPage(0);}}}>{month?fullLabel(item):monthLabel(item)}</button>)}
+        <div className="flex items-center justify-between gap-1"><button type="button" className={secondary} disabled={current===0} onClick={()=>changePage(current-1)}>Anterior</button><span>{current+1} / {Math.max(1,Math.ceil(items.length/4))}</span><button type="button" className={secondary} disabled={(current+1)*4>=items.length} onClick={()=>changePage(current+1)}>Próxima</button></div>
+        <button type="button" className={secondary} onClick={()=>{onChange("");setOpen(false);}}>Limpar data</button>
+      </section></div>}
+  </div>;
+}
 type DateMode = "all" | "day" | "period" | "month";
 type Action = "reschedule" | "change" | "cancel" | "archive" | "priority" | "arrived" | "absent";
 type Destination = { id: string; name: string; dates: { date: string; available: number }[] };
@@ -190,8 +215,8 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
     <h2 className="text-lg font-black">{manage ? "Agendamentos" : "Histórico de Agendamentos"}</h2>
     <div className="grid gap-2 sm:grid-cols-2">
       <label className="grid gap-1 text-sm font-bold">Período<select className={field} value={mode} disabled={busy} onChange={e=>setMode(e.target.value as DateMode)}><option value="all">Todo o histórico (inclui futuros)</option><option value="day">Data específica</option><option value="period">Intervalo</option><option value="month">Mês / ano</option></select></label>
-      {(mode==="day"||mode==="period") && <label className="grid gap-1 text-sm font-bold">{mode==="day"?"Data":"Data inicial"}<select className={field} value={from} disabled={busy} onChange={e=>setFrom(e.target.value)}><option value="">Selecione uma data de atendimento</option>{dates.map(d=><option key={d} value={d}>{dateLabel(d)} · {new Date(d+"T12:00:00Z").toLocaleDateString("pt-BR",{weekday:"long",timeZone:"UTC"})}</option>)}</select></label>}
-      {mode==="period" && <label className="grid gap-1 text-sm font-bold">Data final<select className={field} value={to} disabled={busy} onChange={e=>setTo(e.target.value)}><option value="">Selecione uma data de atendimento</option>{dates.filter(d=>d>=from).map(d=><option key={d} value={d}>{dateLabel(d)} · {new Date(d+"T12:00:00Z").toLocaleDateString("pt-BR",{weekday:"long",timeZone:"UTC"})}</option>)}</select></label>}
+      {(mode==="day"||mode==="period") && <ServiceDatePicker label={mode==="day"?"Data":"Data inicial"} value={from} dates={dates} disabled={busy} onChange={setFrom}/>}
+      {mode==="period" && <ServiceDatePicker label="Data final" value={to} dates={dates.filter(d=>d>=from)} disabled={busy} onChange={setTo}/>}
       {mode==="month" && <label className="grid gap-1 text-sm font-bold">Mês / ano<input className={field} type="month" value={month} disabled={busy} onChange={e=>setMonth(e.target.value)}/></label>}
       <label className="grid gap-1 text-sm font-bold">Consulente<input className={field} value={person} disabled={busy} onChange={e=>setPerson(e.target.value)} placeholder="Nome completo ou parte"/></label>
       {loaded && people.length > 0 && <label className="grid gap-1 text-sm font-bold">Cadastro específico<select className={field} value={personKey} disabled={busy} onChange={e=>{setPersonKey(e.target.value);setPage(1);}}><option value="">Todos os cadastros encontrados</option>{people.map(([id,name])=><option key={id} value={id}>{name} · {id.slice(0,8)}</option>)}</select></label>}
