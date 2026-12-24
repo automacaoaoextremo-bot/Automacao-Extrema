@@ -11,7 +11,7 @@ const field="block w-full min-w-0 rounded-xl border border-emerald-900/20 bg-whi
 const light="rounded-xl bg-emerald-50 px-3 py-2 font-bold text-emerald-950 disabled:opacity-40";
 function contact(p:Person) {
   return <span className="block min-w-0 [overflow-wrap:anywhere]"><strong>{p.fullName}</strong>
-    <small className="block">{p.whatsapp || "Sem WhatsApp · "+p.id.slice(0,8)}{p.relationship && " · "+p.relationship}</small></span>;
+    <small className="ml-1 inline [overflow-wrap:anywhere]">{p.whatsapp || "Sem WhatsApp · "+p.id.slice(0,8)}{p.relationship && " · "+p.relationship}</small></span>;
 }
 export function LinkDirectory({onRequests,back,size,initial,paginate,entities,post}:Props){
   const [people,setPeople]=useState(initial);
@@ -89,9 +89,9 @@ export function LinkDirectory({onRequests,back,size,initial,paginate,entities,po
     }catch(e){setNotice(e instanceof Error?e.message:"Verifique os vínculos antes de repetir.");}
     finally{setBusy(false);}
   }
-  return <fieldset disabled={busy} className="grid min-w-0 gap-3 text-sm text-[#123D2C]">
+  return <fieldset disabled={busy} className="grid min-w-0 gap-2 text-sm text-[#123D2C]">
     {owner && <>{choice && <button className={light} type="button" onClick={()=>{reset();setNotice("");}}>← Voltar aos vínculos</button>}
-      <div className="rounded-xl bg-[#F7FAF2] p-3">{contact(owner)}</div></>}
+      <div className="rounded-xl bg-[#F7FAF2] p-2">{contact(owner)}</div></>}
     {notice && <p role="status" className="rounded-xl bg-amber-50 p-2">{notice}</p>}
     {busy && <p role="status">Aguarde…</p>}
     {choice ? <>

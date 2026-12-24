@@ -3779,9 +3779,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       </label>
                       <button type="button" className="grid gap-1 rounded-lg bg-white p-2 text-left text-xs text-[#123D2C] ring-1 ring-black/10" onClick={()=>setContactPopup(true)}>
                         <strong>WhatsApp, responsável e e-mail · Editar</strong>
-                        <span>{editPerson.whatsapp?displayWhatsapp(editPerson.whatsapp):contactChoice==="recepcao"?"Recepção TUCXA · (19) 98904-5150":
-                          contactChoice==="auto"?"Automático · "+(foundPerson.recipient && foundPerson.recipient.origin!=="proprio" ?foundPerson.recipient.recipient_name+" "+displayWhatsapp(foundPerson.recipient.phone):"Recepção ou vínculo ativo"):
-                          foundPerson.relatedConsulentes?.find(r=>r.relatedPersonId===contactChoice)?.fullName||"Revisar responsável"}</span>
+                        <span>{editPerson.whatsapp?"Próprio: "+displayWhatsapp(editPerson.whatsapp):contactChoice==="recepcao"?"Responsável: Recepção TUCXA · (19) 98904-5150":
+                          contactChoice==="auto"?"Responsável: "+(foundPerson.recipient && foundPerson.recipient.origin!=="proprio" ?foundPerson.recipient.recipient_name+" "+displayWhatsapp(foundPerson.recipient.phone):"Recepção ou vínculo ativo"):
+                          "Responsável: "+(foundPerson.relatedConsulentes?.find(r=>r.relatedPersonId===contactChoice)?.fullName||"Revisar responsável")}</span>
                       </button>
                       <label className="grid gap-1 text-xs font-black text-[#123D2C]">Entidade padrão
                         <select value={editPerson.defaultEntityId} onChange={(event) => setEditPerson((current) => ({ ...current, defaultEntityId: event.target.value }))} className="rounded-lg border border-[#123D2C]/15 p-2">
