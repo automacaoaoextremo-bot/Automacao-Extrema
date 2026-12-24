@@ -30,12 +30,12 @@ export async function GET(request: Request) {
       return json({ error: "Filtros inválidos." }, 400);
     }
     const rows: { id: string; personId: string; name: string; entityId: string; date: string; created: string; status: string; arrival: string; priority: number; forwarded: boolean; archived: boolean; archiveReason: string; firstTime: boolean; excess: string }[] = [];
-    const entities: { id: string; name: string }[] = [];
+    const entities: { id: string; name: string; monday: number; tuesday: number }[] = [];
     for (let start = 0; ; start += batch) {
-      const { data, error } = await supabaseAdmin.from("oh_spiritual_entities").select("id,name")
+      const { data, error } = await supabaseAdmin.from("oh_spiritual_entities").select("id,name,pilot_display_order,pilot_display_order_monday,pilot_display_order_tuesday")
         .eq("organization_id", context.organizationId).order("id").range(start, start + batch - 1);
       if (error) throw error;
-      entities.push(...(data ?? []).map(e => ({ id: text(e.id), name: text(e.name) })));
+      entities.push(...(data ?? []).map(e => ({ id: text(e.id), name: text(e.name), monday: Number(e.pilot_display_order_monday ?? e.pilot_display_order ?? 1000), tuesday: Number(e.pilot_display_order_tuesday ?? e.pilot_display_order ?? 1000) })));
       if ((data ?? []).length < batch) break;
       if (start + batch >= maxRows) return json({ error: "Limite de entidades atingido." }, 413);
     }
