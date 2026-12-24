@@ -18,3 +18,12 @@ test("CSV quoting and formula protection",()=>{
  assert.equal(historyCsvCell("=1+1"),'"\'=1+1"');
  assert.equal(historyCsvCell("normal"),'"normal"');
 });
+
+test('AG55 weekday grouping and period', async()=>{
+ const {historyDetails,historyPeriod}=await import('../src/lib/organizacao-em-harmonia/tucxa-ag38-history.ts');
+ const rows=[row('1','2026-10-12'),row('2','2026-10-13'),row('3','2026-10-19',{personId:'person-1'})];
+ assert.equal(historyGroups(rows,'weekday',new Map()).find(g=>g.id==='1').total,2);
+ assert.equal(historyDetails(rows,'weekday','2').length,1);
+ assert.equal(historyDetails(rows,'person','person-1').length,2);
+ assert.deepEqual(historyPeriod(rows),{first:'2026-10-12',last:'2026-10-19',people:2,entities:1});
+});

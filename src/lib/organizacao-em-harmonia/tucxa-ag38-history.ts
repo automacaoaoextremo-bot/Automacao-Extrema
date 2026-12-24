@@ -3,8 +3,8 @@ export type HistoryRow = {
   status: string; arrival: string; priority: number; forwarded: boolean; archived: boolean;
   archiveReason: string; firstTime: boolean; excess: string;
 };
-export type HistoryEntity = { id: string; name: string };
-export type HistoryGroup = "day" | "month" | "entity" | "person";
+export type HistoryEntity = { id: string; name: string; monday?: number; tuesday?: number };
+export type HistoryGroup = "day" | "month" | "entity" | "person" | "weekday";
 
 // A registered date is a date with at least one matching record. No invented
 // zero-attendance calendar days. Canceled/archived are distinct from attendance.
@@ -32,8 +32,8 @@ export function historyGroups(rows: readonly HistoryRow[], grouping: HistoryGrou
   const groups = new Map<string, { label: string; rows: HistoryRow[] }>();
   for (const r of rows) {
     // Never merge homonyms. Historic records without an ID remain separate.
-    const key = grouping === "day" ? r.date : grouping === "month" ? r.date.slice(0,7) : grouping === "entity" ? r.entityId || "missing" : r.personId || r.id;
-    const label = grouping === "entity" ? entities.get(r.entityId) || "Entidade não identificada" : grouping === "person" ? r.name : key;
+    const key = grouping === "weekday" ? String(new Date(r.date + "T12:00:00Z").getUTCDay()) : grouping === "day" ? r.date : grouping === "month" ? r.date.slice(0,7) : grouping === "entity" ? r.entityId || "missing" : r.personId || r.id;
+    const label = grouping === "weekday" ? (["Domingo","Segunda-feira","Terça-feira","Quarta-feira","Quinta-feira","Sexta-feira","Sábado"][Number(key)] || "Desconhecido") : grouping === "entity" ? entities.get(r.entityId) || "Entidade não identificada" : grouping === "person" ? r.name : key;
     const group = groups.get(key);
     if (group) group.rows.push(r);
     else groups.set(key, { label, rows: [r] });
@@ -46,4 +46,12 @@ export function historyCsvCell(value: unknown) {
   const raw = String(value ?? "");
   const safe = /^[\s]*[=+\-@]/.test(raw) || /^[\t\r\n]/.test(raw) ? "'" + raw : raw;
   return '"' + safe.replace(/"/g, '""') + '"';
+}
+
+export function historyDetails(rows: readonly HistoryRow[], group: HistoryGroup, id: string) {
+  return rows.filter(r => (group === "entity" ? r.entityId || "missing" : group === "person" ? r.personId || r.id : group === "month" ? r.date.slice(0,7) : group === "weekday" ? String(new Date(r.date+"T12:00:00Z").getUTCDay()) : r.date) === id);
+}
+export function historyPeriod(rows: readonly HistoryRow[]) {
+  const dates = rows.map(r=>r.date).sort();
+  return { first: dates[0] || "", last: dates[dates.length-1] || "", people: new Set(rows.map(r=>r.personId).filter(Boolean)).size, entities: new Set(rows.map(r=>r.entityId).filter(Boolean)).size };
 }

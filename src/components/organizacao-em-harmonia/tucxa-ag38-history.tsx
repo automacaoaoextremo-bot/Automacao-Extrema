@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase-browser";
-import { historyStats, historyGroups, historyCsvCell, type HistoryRow, type HistoryEntity, type HistoryGroup } from "@/lib/organizacao-em-harmonia/tucxa-ag38-history";
+import { historyStats, historyGroups, historyCsvCell, historyDetails, historyPeriod, type HistoryRow, type HistoryEntity, type HistoryGroup } from "@/lib/organizacao-em-harmonia/tucxa-ag38-history";
 
 const API = "/api/organizacao-em-harmonia/filhos-corrente/agendamento-piloto/historico";
 const field = "min-w-0 w-full rounded-xl border border-slate-300 bg-white p-2.5 text-sm";
@@ -81,6 +81,9 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
   const [entity,setEntity] = useState("");
   const [status,setStatus] = useState("all");
   const [group,setGroup] = useState<HistoryGroup>("entity");
+  const [order,setOrder] = useState("alpha");
+  const [detail,setDetail] = useState("");
+  const [detailPage,setDetailPage] = useState(1);
   const [rows,setRows] = useState<HistoryRow[]>([]);
   const [entities,setEntities] = useState<HistoryEntity[]>([]);
   const [loaded,setLoaded] = useState(false);
@@ -113,7 +116,11 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
   const people = useMemo(() => [...new Map(rows.map(r => [r.personId || r.id, r.name])).entries()].sort((a,b) => a[1].localeCompare(b[1],"pt-BR")), [rows]);
   const filtered = useMemo(() => rows.filter(r => !personKey || (r.personId || r.id) === personKey).filter(r => status === "all" || (status === "archived" ? r.archived : status === "canceled" ? !r.archived && r.status === "cancelado" : !r.archived && r.status !== "cancelado" && (status === "active" || r.arrival === status))),[rows,status,personKey]);
   const stats = useMemo(() => historyStats(filtered),[filtered]);
-  const groups = useMemo(() => historyGroups(filtered,group,names),[filtered,group,names]);
+  const period = useMemo(()=>historyPeriod(filtered),[filtered]);
+  const groups = useMemo(() => { const result=historyGroups(filtered,group,names); return order==="total" ? result.sort((a,b)=>b.total-a.total) : order==="arrived" ? result.sort((a,b)=>b.arrived-a.arrived) : order==="canceled" ? result.sort((a,b)=>b.canceled-a.canceled) : group==="weekday" ? result.sort((a,b)=>Number(a.id)-Number(b.id)) : result; },[filtered,group,names,order]);
+  const detailRows=useMemo(()=>historyDetails(filtered,group,detail).sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name,"pt-BR")),[filtered,group,detail]);
+  const ranking=useMemo(()=>historyGroups(detailRows.filter(r=>!r.archived&&r.status!=="cancelado"&&r.arrival==="arrived"),group==="person"?"entity":"person",names).sort((a,b)=>b.total-a.total),[detailRows,group,names]);
+  const dailyRows=useMemo(()=>{const catalog=new Map(entities.map(e=>[e.id,e])); const rank=(r:HistoryRow)=>{const d=new Date(r.date+"T12:00:00Z").getUTCDay();const e=catalog.get(r.entityId);return d===1?e?.monday??1000:d===2?e?.tuesday??1000:1000;};return [...detailRows].sort((a,b)=>a.date.localeCompare(b.date)||(order==="schedule"?rank(a)-rank(b):0)||(names.get(a.entityId)||"").localeCompare(names.get(b.entityId)||"","pt-BR")||a.name.localeCompare(b.name,"pt-BR"));},[detailRows,entities,names,order]);
   const results = manage ? filtered.length : groups.length;
   const pageCount = Math.max(1, Math.ceil(results/25));
   const currentPage = Math.min(page,pageCount);
@@ -134,7 +141,7 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
     const r = await fetch(API + "?" + p.toString(), { headers: await authHeaders(), cache: "no-store" });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || "Erro ao consultar.");
-    setRows(data.rows); setEntities(data.entities); setLoaded(true); setPage(1);
+    setDetail(""); setDetailPage(1); setRows(data.rows); setEntities(data.entities); setLoaded(true); setPage(1);
   }
 
   async function search() {
@@ -196,16 +203,16 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
     const style = doc.createElement("style"); style.textContent = "body{font:12px Arial;color:#123D2C;padding:12px}table{border-collapse:collapse;width:100%}th,td{padding:6px;border:1px solid #aaa;text-align:left}thead{display:table-header-group}tr{break-inside:avoid}";
     doc.head.append(style);
     const title = doc.createElement("h1"); title.textContent = "TUCXA — Histórico de Agendamentos"; doc.body.append(title);
-    const info = doc.createElement("p"); info.textContent = `Total: ${stats.total} | Média: ${fmt(stats.average)} | Mínimo: ${stats.min} | Máximo: ${stats.max}. Datas com registros; cancelados e excluídos conforme filtro.`; doc.body.append(info);
+    const info = doc.createElement("p"); info.textContent = `Período: ${period.first||"—"} a ${period.last||"—"} | Total: ${stats.total} | Média: ${fmt(stats.average)} | Mínimo: ${stats.min} | Máximo: ${stats.max}. Datas com registros; cancelados e excluídos conforme filtro.`; doc.body.append(info);
     const table = doc.createElement("table"), head = table.createTHead(), h = head.insertRow();
     for (const label of ["Grupo","Total","Média","Menor","Maior","Chegou","Não chegou","Cancelado","Excluído"]) { const cell=doc.createElement("th"); cell.textContent=label; h.append(cell); }
     const tbody=table.createTBody();
     for (const g of groups) { const row=tbody.insertRow(); for (const val of [group==="person"?g.label+" ("+g.id.slice(0,8)+")":g.label,g.total,fmt(g.average),g.min,g.max,g.arrived,g.absent,g.canceled,g.archived]) row.insertCell().textContent=String(val); }
-    doc.body.append(table); win.opener=null; win.focus(); win.print();
+    doc.body.append(table); if(detail){const heading=doc.createElement("h2");heading.textContent="Detalhamento";doc.body.append(heading);const t=doc.createElement("table");for(const r of dailyRows){const tr=t.insertRow();for(const v of [dateLabel(r.date),names.get(r.entityId)||"Entidade não identificada",r.name,r.personId.slice(0,8),r.archived?"Excluído":r.status,r.arrival])tr.insertCell().textContent=v;}doc.body.append(t);} win.opener=null; win.focus(); win.print();
   }
 
   function exportCsv() {
-    const lines = [["Grupo","ID","Total","Média diária","Menor","Maior","Chegou","Não chegou","Cancelado","Excluído","Excedente","Primeira vez"],
+    const lines = detail ? [["Data","Entidade","Consulente","Cadastro","Situação","Presença"],...dailyRows.map(r=>[r.date,names.get(r.entityId)||"",r.name,r.personId,r.archived?"Excluído":r.status,r.arrival])] : [["Grupo","ID","Total","Média diária","Menor","Maior","Chegou","Não chegou","Cancelado","Excluído","Excedente","Primeira vez"],
       ...groups.map(g=>[g.label,g.id,g.total,fmt(g.average),g.min,g.max,g.arrived,g.absent,g.canceled,g.archived,g.excess,g.firstTime])];
     const url = URL.createObjectURL(new Blob(["\ufeff"+lines.map(l=>l.map(historyCsvCell).join(";")).join("\r\n")],{type:"text/csv;charset=utf-8"}));
     const a = document.createElement("a"); a.href=url; a.download="tucxa-historico.csv"; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -222,7 +229,8 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
       {loaded && people.length > 0 && <label className="grid gap-1 text-sm font-bold">Cadastro específico<select className={field} value={personKey} disabled={busy} onChange={e=>{setPersonKey(e.target.value);setPage(1);}}><option value="">Todos os cadastros encontrados</option>{people.map(([id,name])=><option key={id} value={id}>{name} · {id.slice(0,8)}</option>)}</select></label>}
       <label className="grid gap-1 text-sm font-bold">Entidade<select className={field} value={entity} disabled={busy} onChange={e=>setEntity(e.target.value)}><option value="">Todas</option>{entities.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label>
       <label className="grid gap-1 text-sm font-bold">Situação<select className={field} value={status} disabled={busy} onChange={e=>{setStatus(e.target.value);setPage(1);}}><option value="all">Todas</option><option value="active">Não cancelados</option><option value="arrived">Chegou</option><option value="absent">Não chegou</option><option value="canceled">Cancelados</option><option value="archived">Excluídos</option></select></label>
-      {!manage && <label className="grid gap-1 text-sm font-bold">Agrupar por<select className={field} value={group} onChange={e=>{setGroup(e.target.value as HistoryGroup);setPage(1);}}><option value="entity">Entidade</option><option value="day">Dia</option><option value="month">Mês</option><option value="person">Consulente (por cadastro)</option></select></label>}
+      {!manage && <label className="grid gap-1 text-sm font-bold">Agrupar por<select className={field} value={group} onChange={e=>{setGroup(e.target.value as HistoryGroup);setDetail("");setDetailPage(1);setPage(1);}}><option value="entity">Entidade</option><option value="day">Dia</option><option value="month">Mês</option><option value="weekday">Dia da semana</option><option value="person">Consulente (por cadastro)</option></select></label>}
+      {!manage && <label className="grid gap-1 text-sm font-bold">Ordenar<select className={field} value={order} onChange={e=>{setOrder(e.target.value);setPage(1);setDetailPage(1);}}><option value="alpha">Alfabética / cronológica</option><option value="total">Mais agendamentos</option><option value="arrived">Mais comparecimentos</option><option value="canceled">Mais cancelamentos</option><option value="schedule">Ordem atual de atendimento (detalhes por data)</option></select></label>}
     </div>
     <p className="text-xs text-slate-600">Use Consultar para aplicar data, consulente e entidade.</p>
     <button className={button} disabled={busy || !!selection} onClick={()=>void search()}>{busy?"Processando…":"Consultar"}</button>
@@ -241,9 +249,13 @@ export function TucxaAg38History({ manage = false, onChanged }: { manage?: boole
     {loaded && <>
       <p className="text-sm font-bold">{stats.total} registro(s) · {stats.days} data(s)</p>
       {!manage && <>
+        <p className="text-sm">Período com registros: {period.first?dateLabel(period.first):"—"} a {period.last?dateLabel(period.last):"—"} · {period.people} consulentes identificados · {period.entities} entidades identificadas.</p>
+        <p className="text-sm">Comparecimento entre presenças classificadas: {stats.arrived+stats.absent?fmt(100*stats.arrived/(stats.arrived+stats.absent))+"%":"Sem classificação"}</p>
         <div className="grid grid-cols-2 gap-2">{([["Total",stats.total],["Média diária",stats.average],["Menor quantidade",stats.min],["Maior quantidade",stats.max],["Chegou",stats.arrived],["Não chegou",stats.absent],["Cancelados",stats.canceled],["Excluídos",stats.archived],["Excedentes",stats.excess],["Primeira vez",stats.firstTime]] as [string,number][]).map(([label,value])=><div key={label} className="rounded-xl bg-[#E9F2E7] p-3"><p className="text-xs">{label}</p><p className="text-xl font-black">{fmt(value)}</p></div>)}</div>
         <p className="text-xs text-slate-600">Contagem de registros, inclusive cancelados e excluídos conforme filtro. Média, mínimo e máximo por data com registros do grupo; não inclui dias sem registros.</p>
         <div className="flex flex-wrap gap-2"><button className={secondary} onClick={exportCsv}>Exportar CSV (Excel)</button><button className={secondary} onClick={printReport}>Imprimir / salvar PDF</button></div>
+        <label className="grid gap-1 text-sm font-bold">Detalhar grupo<select className={field} value={detail} onChange={e=>{setDetail(e.target.value);setDetailPage(1);}}><option value="">Selecione</option>{groups.map(g=><option key={g.id} value={g.id}>{g.label}{group==="person"?" · "+g.id.slice(0,8):""}</option>)}</select></label>
+        {detail && <section className="grid gap-2 rounded-xl border p-3"><h3 className="font-bold">Detalhamento · {detailRows.length} registros</h3><p className="text-xs">Ordem de atendimento usa cadastro atual, não uma escala histórica congelada.</p>{(group==="entity"||group==="person")&&<><h4 className="font-bold">{group==="entity"?"Consulentes com mais comparecimentos":"Entidades com mais comparecimentos"}</h4>{ranking.slice(0,10).map(g=><p key={g.id} className="text-sm break-words">{g.label}{group==="entity"?" · "+g.id.slice(0,8):""}: {g.total}</p>)}</>}{dailyRows.slice((detailPage-1)*25,detailPage*25).map(r=><article key={r.id} className="border-t pt-2 text-sm break-words">{dateLabel(r.date)} · {names.get(r.entityId)||"Entidade não identificada"} · {r.name} ({r.personId.slice(0,8)||"sem cadastro"}) · {r.archived?"Excluído":r.status} · {r.arrival==="arrived"?"Chegou":r.arrival==="absent"?"Não chegou":"Presença não classificada"}</article>)}<div className="flex justify-between"><button className={secondary} disabled={detailPage<=1} onClick={()=>setDetailPage(n=>n-1)}>Anterior</button><button className={secondary} disabled={detailPage*25>=dailyRows.length} onClick={()=>setDetailPage(n=>n+1)}>Próxima</button></div></section>}
         <table className="hidden w-full table-fixed border-collapse text-sm sm:table">
           <thead><tr className="bg-[#E9F2E7] text-left"><th className="w-2/5 p-2">Grupo</th><th className="p-2 text-right">Total</th><th className="p-2 text-right">Média</th><th className="p-2 text-right">Menor</th><th className="p-2 text-right">Maior</th></tr></thead>
           <tbody>{groups.slice(offset,offset+25).map(g=><tr key={g.id} className="border-b"><td className="break-words p-2 font-bold">{group==="day"?dateLabel(g.label):g.label}{group==="person" && <small className="block font-normal">{g.id.slice(0,8)}</small>}</td><td className="p-2 text-right">{g.total}</td><td className="p-2 text-right">{fmt(g.average)}</td><td className="p-2 text-right">{g.min}</td><td className="p-2 text-right">{g.max}</td></tr>)}</tbody>

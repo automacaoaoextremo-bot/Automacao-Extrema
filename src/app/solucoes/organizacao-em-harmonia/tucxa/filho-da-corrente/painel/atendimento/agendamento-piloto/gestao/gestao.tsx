@@ -347,7 +347,7 @@ export function TucxaGestaoContent({ embedded = false, onViewChange, onAppointme
             </div>
           </div>
         )}
-        {view === "historico" && <div className="grid gap-2"><button type="button" className="rounded-xl border p-2 font-bold" onClick={() => navigate("relatorios")}>← Voltar aos Relatórios</button><TucxaAg38History /></div>}
+        {view === "historico" && <div className="grid gap-2"><TucxaAg38History /></div>}
         {view === "agendamentos" && canReception && <TucxaAg38History manage onChanged={onAppointmentsChanged} />}
         {view === "relatorios" ? (
           <div className="grid min-w-0 gap-3"><button type="button" onClick={() => navigate("historico")} className="rounded-xl bg-[#123D2C] p-3 font-bold text-white">Histórico de Agendamentos</button><TucxaPilotReports /></div>
