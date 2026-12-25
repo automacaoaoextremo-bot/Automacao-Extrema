@@ -61,11 +61,20 @@ export async function GET(request: Request) {
       if (entity) query = query.eq("entity_id", entity);
       const { data, error } = await query.range(start, start + batch - 1);
       if (error) throw error;
+      const ids = [...new Set((data ?? []).map(r => text(r.person_id)).filter(uuid))];
+      const currentNames = new Map<string, string>();
+      for (let i = 0; i < ids.length; i += 100) {
+        const { data: people, error: peopleError } = await supabaseAdmin.from("oh_people")
+          .select("id,full_name").eq("organization_id", context.organizationId).in("id", ids.slice(i, i + 100));
+        if (peopleError) throw peopleError;
+        for (const p of people ?? []) currentNames.set(text(p.id), text(p.full_name));
+      }
       for (const r of data ?? []) {
-        if (person && !normalize(r.consulente_name).includes(person)) continue;
+        const name = currentNames.get(text(r.person_id)) || text(r.consulente_name);
+        if (person && !normalize(name).includes(person) && !normalize(r.consulente_name).includes(person)) continue;
         const meta = record(r.metadata);
         const archive = record(meta.ag38Exclusion);
-        rows.push({ id: text(r.id), personId: text(r.person_id), name: text(r.consulente_name), entityId: text(r.entity_id),
+        rows.push({ id: text(r.id), personId: text(r.person_id), name, entityId: text(r.entity_id),
           date: text(r.appointment_date), created: text(r.created_at), status: text(r.status), arrival: text(r.arrival_status),
           priority: Number(r.priority_order) || 0, forwarded: Boolean(r.forwarded_at), archived: Boolean(archive.at),
           archiveReason: text(archive.reason), firstTime: meta.firstTimeClassificationCorrected !== true && (meta.firstTimeAppointment === true || meta.firstTimeIndicatorActive === true),

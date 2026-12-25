@@ -1711,6 +1711,10 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
   async function createPerson(event: FormEvent) {
     event.preventDefault();
+    if (!newPerson.fullName.trim() || /\p{N}/u.test(newPerson.fullName)) {
+      setError("Informe o nome do consulente sem números.");
+      return;
+    }
     // Proteção adicional caso o formulário esteja aberto após uma resposta antiga da API.
     if (phoneWithoutDdd(phone)) {
       setPersonNotFound(false);
@@ -1727,10 +1731,10 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setError("");
     try {
       const result = !newPersonWhatsapp.trim() && !searchHasPhone
-        ? await postPilot({action:"ag50-new",fullName:newPerson.fullName||phone,privacyAccepted:newPerson.privacyAccepted,email:newPerson.email,contact:"recepcao"})
+        ? await postPilot({action:"ag50-new",fullName:newPerson.fullName.trim(),privacyAccepted:newPerson.privacyAccepted,email:newPerson.email,contact:"recepcao"})
         : await postLegacy({
         action: "create-consulente",
-        fullName: newPerson.fullName || (!searchHasPhone ? phone : ""),
+        fullName: newPerson.fullName.trim(),
         whatsapp: searchHasPhone ? (newPersonWhatsapp || phone) : newPersonWhatsapp,
         birthDate: registrationDateInSaoPaulo(),
         email: newPerson.email,
@@ -2903,7 +2907,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                 <form onSubmit={createPerson} className="grid gap-2 rounded-2xl bg-amber-50 p-3 ring-1 ring-amber-100">
                   <p className="text-sm font-black text-amber-950">Cadastro não encontrado. Cadastre o Consulente sem WhatsApp.</p>
                   <p className="text-xs font-semibold text-amber-900">Responsável inicial: Recepção TUCXA · (19) 98904-5150. Após criar, você poderá vincular outro responsável autorizado.</p>
-                  <input value={newPerson.fullName || phone} onChange={(event) => setNewPerson((current) => ({ ...current, fullName: event.target.value }))} placeholder="Nome completo" className="rounded-xl border border-amber-200 p-3" required />
+                  <input value={newPerson.fullName} onChange={(event) => setNewPerson((current) => ({ ...current, fullName: event.target.value }))} placeholder="Nome completo" className="rounded-xl border border-amber-200 p-3" required />
                   <input value={newPerson.email} onChange={(event) => setNewPerson((current) => ({ ...current, email: event.target.value }))} placeholder="E-mail opcional" type="email" className="rounded-xl border border-amber-200 p-3" />
                   <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={(event) => setNewPerson((current) => ({ ...current, privacyAccepted: event.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
                   <button disabled={saving} className="rounded-xl bg-amber-900 px-4 py-3 font-black text-white">Criar cadastro com responsável Recepção</button>

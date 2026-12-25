@@ -1553,7 +1553,7 @@ export async function POST(request: Request) {
         if (matches.length) { targetId = asText(matches[0].id); targetName = asText(matches[0].full_name); }
       }
       if (targetId === ownerId) return NextResponse.json({ error: "Não é possível vincular o próprio cadastro." }, { status: 409 });
-      if (!targetId && (requestedName.length < 3 || requestedName.length > 160))
+      if (!targetId && (requestedName.length < 3 || requestedName.length > 160 || /\p{N}/u.test(requestedName)))
         return NextResponse.json({ error: "Informe o nome completo da pessoa." }, { status: 400 });
       if(operation==="ag48-unlink" && !targetId) return NextResponse.json({error:"Pessoa obrigatória."},{status:400});
       if(operation==="ag48-link" && !personIdInput && targetId) return NextResponse.json({error:"Celular já cadastrado. Localize e selecione a pessoa."},{status:409});
@@ -1629,7 +1629,7 @@ export async function POST(request: Request) {
       const ownerPersonId = asText(body.ownerPersonId);
       const fullName = asText(body.fullName).replace(/\s+/g, " ");
       const relationship = asText(body.relationship);
-      if (!ownerPersonId || fullName.length < 3 || !relationship || fullName.length > 160 || relationship.length > 80) {
+      if (!ownerPersonId || fullName.length < 3 || /\p{N}/u.test(fullName) || !relationship || fullName.length > 160 || relationship.length > 80) {
         return NextResponse.json({ error: "Informe o contato responsavel, nome completo e parentesco da pessoa atendida.", requestId: code }, { status: 400 });
       }
       const { data: owner, error: ownerError } = await supabaseAdmin.from("oh_people")
@@ -1879,7 +1879,7 @@ export async function POST(request: Request) {
       const ownPhone = normalizeBrazilPhone(person.whatsapp);
       const alternateContactName = selectedRelatedOption?.fullName || asText(body.contactName);
       const alternateContactRelationship = selectedRelatedOption?.relationship || asText(body.contactRelationship);
-      if (contactMode === "alternate" && (!alternateContactName || !alternateContactRelationship)) {
+      if (contactMode === "alternate" && (!alternateContactName || /\p{N}/u.test(alternateContactName) || !alternateContactRelationship)) {
         return NextResponse.json({ error: "Informe o nome e o parentesco/vínculo da pessoa para quem o agendamento será realizado.", requestId: code }, { status: 400 });
       }
 
@@ -3512,7 +3512,7 @@ export async function POST(request: Request) {
       const email=asText(body.email).toLowerCase();
       if(email && !/^\S+@\S+\.\S+$/.test(email))return NextResponse.json({error:"E-mail inválido."},{status:400});
       const name=asText(body.fullName);
-      if(!/^\S+\s+\S+/.test(name)||name.length>160||body.privacyAccepted!==true)
+      if(!/^\S+\s+\S+/.test(name)||name.length>160||/\p{N}/u.test(name)||body.privacyAccepted!==true)
         return NextResponse.json({error:"Confira nome completo e autorização."},{status:400});
       if(body.contact!=="recepcao")return NextResponse.json({error:"Confirme o responsável Recepção TUCXA."},{status:400});
       const {data,error}=await supabaseAdmin.rpc("oh_ag54_new",{p_org:context.organizationId,p_actor:context.personId,p_name:name,p_email:email});
@@ -3527,7 +3527,7 @@ export async function POST(request: Request) {
       const defaultEntityId = asText(body.defaultEntityId);
       const allowDifferentEntity = asBoolean(body.allowDifferentEntity, true);
       const allowFilhoCorrenteBooking = body.allowFilhoCorrenteBooking === true;
-      if (!personId || !fullName || (asText(body.whatsapp) && whatsapp.length !== 11)) return NextResponse.json({ error: "Informe pessoa, nome e telefone válidos.", requestId: code }, { status: 400 });
+      if (!personId || !fullName || /\p{N}/u.test(fullName) || (asText(body.whatsapp) && whatsapp.length !== 11)) return NextResponse.json({ error: "Informe pessoa, nome e telefone válidos.", requestId: code }, { status: 400 });
       if (email && !email.includes("@")) return NextResponse.json({ error: "E-mail inválido." }, { status: 400 });
       // A Recepcao pode editar o cadastro de Filho da Corrente, mas somente
       // o parametro individual aprovado permite agendar (default false).

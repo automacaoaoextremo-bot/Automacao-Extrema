@@ -1101,10 +1101,10 @@ async function createReceptionPerson(
   const email = rawEmail ? realNotificationEmail(rawEmail) : "";
   const password = asText(body.password);
   const privacyAccepted = body.privacyAccepted === true;
-  if (!fullName) throw new Error("Informe o nome completo do Consulente.");
+  if (!fullName || /\p{N}/u.test(fullName)) throw new Error("Informe o nome completo do Consulente, sem números.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) throw new Error("Informe a data de nascimento do Consulente.");
   if (rawEmail && !email) throw new Error("Confira o e-mail informado.");
-  if (whatsapp && whatsapp.length < 10) throw new Error("Confira o WhatsApp com DDD ou deixe-o em branco.");
+  if (whatsapp.length !== 11) throw new Error("Informe o WhatsApp próprio com DDD ou utilize o cadastro com responsável.");
   if (whatsapp && password.length < 8) throw new Error("Defina uma senha temporária com pelo menos 8 caracteres.");
   if (!privacyAccepted) throw new Error("Confirme a ciência do Aviso de Privacidade.");
 
