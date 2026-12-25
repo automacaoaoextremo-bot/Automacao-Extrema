@@ -1727,7 +1727,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setError("");
     try {
       const result = !newPersonWhatsapp.trim() && !searchHasPhone
-        ? await postPilot({action:"ag50-new",fullName:newPerson.fullName||phone,privacyAccepted:newPerson.privacyAccepted,email:newPerson.email})
+        ? await postPilot({action:"ag50-new",fullName:newPerson.fullName||phone,privacyAccepted:newPerson.privacyAccepted,email:newPerson.email,contact:"recepcao"})
         : await postLegacy({
         action: "create-consulente",
         fullName: newPerson.fullName || (!searchHasPhone ? phone : ""),
@@ -1740,7 +1740,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       if (!result.person || typeof result.person !== "object") throw new Error("Cadastro criado sem identificação da pessoa.");
       const person = result.person as FoundPerson;
       setFoundPerson(person);
-      setContactChoice("auto");setContactMode("consulente");clearGroup();
+      setContactChoice(person.whatsapp?"auto":"recepcao");setContactMode("consulente");clearGroup();
       setEditPerson({ fullName: person.fullName, whatsapp: person.whatsapp, email: person.email, defaultEntityId: "", allowDifferentEntity: true, allowFilhoCorrenteBooking: false });
       setAccessInfo(result.access && typeof result.access === "object" ? result.access as AccessInfo : null);
       setPersonNotFound(false);
@@ -2318,13 +2318,17 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   async function retirePerson(){
-    if(!foundPerson||saving||!window.confirm("Excluir "+foundPerson.fullName+" da lista de consulentes? O cadastro ficará inativo. A operação será recusada se houver agendamentos ou dependências."))return;
+    if(!foundPerson||saving)return;
     setSaving(true);
     try{
-      await postPilot({action:"ag50-retire",personId:foundPerson.id,confirm:"EXCLUIR"});
+      const check=await postPilot({action:"ag54-check",personId:foundPerson.id});
+      const mode=check.mode;
+      if(mode!=="delete"&&mode!=="retire")throw new Error(String(check.reason||"Cadastro protegido."));
+      if(!window.confirm((mode==="delete"?"Excluir permanentemente ":"Inativar ")+foundPerson.fullName+"? "+String(check.reason||"")))return;
+      await postPilot({action:"ag54-apply",personId:foundPerson.id,mode,confirm:"CONFIRMO"});
       clearPersonSearch();setPhone("");setAlphabetPicker(null);setAlphabetReturnLetter("");
       await loadConsulenteAlphabet();
-      setSuccessNotice({title:"Cadastro inativado",message:"Consulente retirado da lista."});
+      setSuccessNotice({title:mode==="delete"?"Cadastro excluído":"Cadastro inativado",message:"Consulente retirado da lista."});
     }catch(e){setErrorNotice({title:"Cadastro preservado",message:e instanceof Error?e.message:"Verifique as dependências."});}
     finally{setSaving(false);}
   }
@@ -2898,11 +2902,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
               {personNotFound && !searchHasPhone && !phoneWithoutDdd(phone) && (
                 <form onSubmit={createPerson} className="grid gap-2 rounded-2xl bg-amber-50 p-3 ring-1 ring-amber-100">
                   <p className="text-sm font-black text-amber-950">Cadastro não encontrado. Cadastre o Consulente sem WhatsApp.</p>
-                  <p className="text-xs font-semibold text-amber-900">A data do cadastro será registrada automaticamente. A confirmação e os lembretes poderão ser enviados ao familiar/responsável no agendamento.</p>
+                  <p className="text-xs font-semibold text-amber-900">Responsável inicial: Recepção TUCXA · (19) 98904-5150. Após criar, você poderá vincular outro responsável autorizado.</p>
                   <input value={newPerson.fullName || phone} onChange={(event) => setNewPerson((current) => ({ ...current, fullName: event.target.value }))} placeholder="Nome completo" className="rounded-xl border border-amber-200 p-3" required />
                   <input value={newPerson.email} onChange={(event) => setNewPerson((current) => ({ ...current, email: event.target.value }))} placeholder="E-mail opcional" type="email" className="rounded-xl border border-amber-200 p-3" />
                   <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={(event) => setNewPerson((current) => ({ ...current, privacyAccepted: event.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
-                  <button disabled={saving} className="rounded-xl bg-amber-900 px-4 py-3 font-black text-white">Criar cadastro sem WhatsApp</button>
+                  <button disabled={saving} className="rounded-xl bg-amber-900 px-4 py-3 font-black text-white">Criar cadastro com responsável Recepção</button>
                 </form>
               )}
 
@@ -3800,7 +3804,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       </button>
 
                       <button disabled={saving} className="rounded-xl bg-[#123D2C] px-4 py-2.5 font-black text-white">Salvar Consulente</button>
-                      <button type="button" disabled={saving} onClick={()=>void retirePerson()} className="rounded-lg border border-red-200 p-2 text-xs font-bold text-red-800">Excluir cadastro sem agendamentos</button>
+                      <button type="button" disabled={saving} onClick={()=>void retirePerson()} className="rounded-lg border border-red-200 p-2 text-xs font-bold text-red-800">Excluir/Inativar Consulente</button>
                     </form>
                   )}
                 </section>
