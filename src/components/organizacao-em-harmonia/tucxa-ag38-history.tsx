@@ -10,7 +10,7 @@ const button = "rounded-xl bg-[#123D2C] px-3 py-2 text-sm font-bold text-white d
 const secondary = "rounded-xl border border-[#123D2C]/20 bg-white px-3 py-2 text-sm font-bold text-[#123D2C] disabled:opacity-50";
 const fmt = (n: number) => n.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 const dateLabel = (s: string) => s.split("-").reverse().join("/");
-function ServiceDatePicker({label,value,dates,disabled,onChange}:{label:string;value:string;dates:string[];disabled:boolean;onChange:(date:string)=>void}) {
+export function ServiceDatePicker({label,value,dates,disabled,onChange,allowClear=true}:{label:string;value:string;dates:string[];disabled:boolean;onChange:(date:string)=>void;allowClear?:boolean}) {
   const [open,setOpen]=useState(false);
   const [month,setMonth]=useState("");
   const [page,setPage]=useState(0);
@@ -24,14 +24,13 @@ function ServiceDatePicker({label,value,dates,disabled,onChange}:{label:string;v
   const fullLabel=(d:string)=>{const date=new Date(d+"T12:00:00Z");return dateLabel(d)+" · "+(Math.floor((date.getUTCDate()-1)/7)+1)+"ª "+date.toLocaleDateString("pt-BR",{weekday:"long",timeZone:"UTC"})+" do mês";};
   return <div className="grid min-w-0 gap-1 text-sm font-bold"><span>{label}</span>
     <button type="button" className={field+" text-left"} disabled={disabled} onClick={()=>{setMonth("");setPage(0);setMonthPage(0);setOpen(true);}}>{value?fullLabel(value):"Selecione uma data de atendimento"}</button>
-    {open&&<div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-3" onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();setOpen(false);}}}>
+    {open&&<div className="fixed inset-0 z-[250] flex items-center justify-center bg-black/50 p-3" onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();if(month)setMonth("");else setOpen(false);}}}>
       <section role="dialog" aria-modal="true" aria-label={month?monthLabel(month):"Selecionar mês e ano"} className="grid max-h-[85vh] w-full max-w-md gap-2 overflow-y-auto rounded-2xl bg-white p-3 shadow-xl">
-        <div className="flex items-center justify-between gap-2"><strong>{month?monthLabel(month):"Selecionar mês e ano"}</strong><button autoFocus type="button" className={secondary} onClick={()=>setOpen(false)}>Fechar</button></div>
-        {month&&<button type="button" className={secondary} onClick={()=>setMonth("")}>Voltar aos meses</button>}
+        <div className="flex items-center justify-between gap-2"><strong>{month?monthLabel(month):"Selecionar mês e ano"}</strong><button autoFocus type="button" className={secondary} onClick={()=>{if(month)setMonth("");else setOpen(false);}}>Fechar</button></div>
         {!items.length&&<p>Nenhuma data disponível.</p>}
         {items.slice(current*4,current*4+4).map(item=><button key={item} type="button" className={secondary+" text-left"} onClick={()=>{if(month){onChange(item);setOpen(false);}else{setMonth(item);setPage(0);}}}>{month?fullLabel(item):monthLabel(item)}</button>)}
         <div className="flex items-center justify-between gap-1"><button type="button" className={secondary} disabled={current===0} onClick={()=>changePage(current-1)}>Anterior</button><span>{current+1} / {Math.max(1,Math.ceil(items.length/4))}</span><button type="button" className={secondary} disabled={(current+1)*4>=items.length} onClick={()=>changePage(current+1)}>Próxima</button></div>
-        <button type="button" className={secondary} onClick={()=>{onChange("");setOpen(false);}}>Limpar data</button>
+        {allowClear&&<button type="button" className={secondary} onClick={()=>{onChange("");setOpen(false);}}>Limpar data</button>}
       </section></div>}
   </div>;
 }

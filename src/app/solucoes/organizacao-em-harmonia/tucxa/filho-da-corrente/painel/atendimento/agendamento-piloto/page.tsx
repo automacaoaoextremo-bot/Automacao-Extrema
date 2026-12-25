@@ -15,6 +15,7 @@ import {
   filhoSupportAction,
 } from "@/components/organizacao-em-harmonia/filho-corrente-panel-header";
 import { supabaseBrowser } from "@/lib/supabase-browser";
+import { ServiceDatePicker } from "@/components/organizacao-em-harmonia/tucxa-ag38-history";
 import { TucxaGestaoContent } from "./gestao/gestao";
 import { TucxaDiagnosticoEnviosContent } from "@/components/organizacao-em-harmonia/tucxa-diagnostico-envios";
 import { disambiguatedPersonDisplayNames, firstTwoPersonNames } from "@/lib/organizacao-em-harmonia/person-display";
@@ -2982,9 +2983,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
               <div className="sticky top-0 z-20 -mx-1 grid gap-1 bg-white px-1 pb-1">
                 <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
                   <div className="grid min-w-0 gap-1">
-                    <select aria-label="Data da Triagem" value={payload.selectedDate} disabled={loading || saving} onChange={(event) => changeTriageDate(event.target.value)} className="min-w-0 w-full rounded-xl border border-[#123D2C]/15 bg-white px-1 py-2 text-xs font-bold text-[#123D2C] sm:text-sm">
-                    {groupedDateOptions(payload.dates.map((item) => ({ date: item.date, label: operationalServiceDateLabel(item.date) })))}
-                  </select>
+                    <ServiceDatePicker label="Data da Triagem" value={payload.selectedDate} dates={payload.dates.map(item=>item.date)} disabled={loading || saving} onChange={changeTriageDate} allowClear={false}/>
                     <div className="grid grid-cols-2 gap-1">
                       {([["Anterior", neighbors.previous], ["Próxima", neighbors.next]] as const).map(([label, date]) => (
                         <button key={label} type="button" aria-label={label + " data de atendimento"} disabled={loading || saving || !date}
