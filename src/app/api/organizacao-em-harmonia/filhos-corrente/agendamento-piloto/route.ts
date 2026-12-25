@@ -3491,6 +3491,15 @@ export async function POST(request: Request) {
       });
     }
 
+    if(action==="ag54-check"||action==="ag54-apply"){
+      const id=asText(body.personId);
+      if(!id || !(await loadReceptionConsulentes(context.organizationId)).some(p=>p.id===id)) return NextResponse.json({error:"Selecione um consulente ativo."},{status:409});
+      const mode=action==="ag54-check"?"check":asText(body.mode);
+      if(action==="ag54-apply" && (body.confirm!=="CONFIRMO" || !["delete","retire"].includes(mode))) return NextResponse.json({error:"Confirmação inválida."},{status:400});
+      const {data,error}=await supabaseAdmin.rpc("oh_ag54_remove",{p_org:context.organizationId,p_actor:context.personId,p_id:id,p_mode:mode});
+      if(error)return NextResponse.json({error:error.message.includes("AG54_CHANGED")?"As dependências mudaram. Consulte novamente.":"Operação bloqueada pelo banco. Confira as dependências."},{status:409});
+      return NextResponse.json(data);
+    }
     if(action==="ag50-retire"){
       const id=asText(body.personId);
       if(!id || body.confirm!=="EXCLUIR" || !(await loadReceptionConsulentes(context.organizationId)).some(p=>p.id===id))
@@ -3505,10 +3514,10 @@ export async function POST(request: Request) {
       const name=asText(body.fullName);
       if(!/^\S+\s+\S+/.test(name)||name.length>160||body.privacyAccepted!==true)
         return NextResponse.json({error:"Confira nome completo e autorização."},{status:400});
-      const {data,error}=await supabaseAdmin.from("oh_people").insert({organization_id:context.organizationId,full_name:name,active:true,whatsapp:null,notification_email:email||null,
-        notes:"Cadastro sem WhatsApp pela Recepção. Avisos para Recepção até definir responsável."}).select("id").single();
+      if(body.contact!=="recepcao")return NextResponse.json({error:"Confirme o responsável Recepção TUCXA."},{status:400});
+      const {data,error}=await supabaseAdmin.rpc("oh_ag54_new",{p_org:context.organizationId,p_actor:context.personId,p_name:name,p_email:email});
       if(error)throw error;
-      return NextResponse.json({ok:true,person:{id:data.id,fullName:name,whatsapp:"",email,contact:"auto"}});
+      return NextResponse.json({ok:true,person:{id:data,fullName:name,whatsapp:"",email,contact:"recepcao"}});
     }
     if (action === "update-consulente") {
       const personId = asText(body.personId);
