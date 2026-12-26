@@ -185,6 +185,22 @@ export async function GET(request: Request) {
     const lineFilter = normalizedText(url.searchParams.get("line"));
     const entityFilter = normalizedText(url.searchParams.get("entity"));
 
+    if (kind === "entidade_padrao") {
+      const status = text(url.searchParams.get("status"));
+      const source = await reportPages<DbRow>((from,to) => supabaseAdmin.rpc("oh_ag59_entity_defaults", { p_org: context.organizationId }).order("person_id").range(from,to));
+      const rows = source.filter(item => (!person || text(item.full_name).toLocaleLowerCase("pt-BR").includes(person))
+        && (!status || status === "all" || item.status === status))
+        .sort((a,b) => text(a.full_name).localeCompare(text(b.full_name), "pt-BR") || text(a.person_id).localeCompare(text(b.person_id)))
+        .map(item => ({
+          "Consulente": text(item.full_name), "Entidade padrão atual": text(item.current_name) || "—",
+          "Entidade mais agendada": text(item.recommended_name) || "—", "Agend. padrão atual": Number(item.current_count),
+          "Agend. mais frequente": Number(item.recommended_count), "Total elegível": Number(item.total_count),
+          "Empate": Number(item.tied_count) > 1 ? "Sim" : "Não", "Último agendamento": text(item.last_date),
+          "Status": text(item.status), "ID consulente": text(item.person_id),
+        }));
+      return NextResponse.json({ ok: true, rows }, { headers: { "Cache-Control": "no-store" } });
+    }
+
     // Fonte da lista suspensa de relatórios: agenda efetiva para datas futuras;
     // histórico do próprio TUCXA para datas passadas. Somente leitura.
     if (kind === "service-dates") {

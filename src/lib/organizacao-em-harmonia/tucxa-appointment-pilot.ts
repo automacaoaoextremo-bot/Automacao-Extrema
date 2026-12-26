@@ -87,6 +87,7 @@ export type PilotConsulenteBookingRule = {
 };
 
 type PilotReceptionContext = {
+  whatsapp: string;
   organizationId: string;
   personId: string;
   fullName: string;
@@ -811,7 +812,7 @@ export async function currentPilotReception(request: Request): Promise<PilotRece
 
   const { data: person, error: personError } = await supabaseAdmin
     .from("oh_people")
-    .select("id, full_name, active")
+    .select("id, full_name, active, whatsapp, normalized_whatsapp")
     .eq("organization_id", organization.id)
     .eq("auth_user_id", authData.user.id)
     .eq("active", true)
@@ -849,6 +850,7 @@ export async function currentPilotReception(request: Request): Promise<PilotRece
     organizationId: organization.id,
     personId: person.id as string,
     fullName: asText(person.full_name) || "Recepção",
+    whatsapp: normalizeBrazilPhone(person.whatsapp || person.normalized_whatsapp),
     canManage,
     excessRole: approvedPilotExcessRole(asRecord(membership.agenda_viva_profile), roles ?? []),
   };

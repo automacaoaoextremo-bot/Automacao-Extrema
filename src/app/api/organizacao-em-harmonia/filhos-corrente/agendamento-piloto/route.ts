@@ -1,3 +1,5 @@
+import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
+import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
 import { AG57_RECEPTION_PHONE, ag57InstitutionalQuery, ag57Modes, ag57Name, ag57Phone } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 import {resolveRecipients,recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import {conflict,validSize} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
@@ -963,7 +965,7 @@ export async function GET(request: Request) {
     const payload = await buildPayload(context.organizationId, context.personId, date);
     return NextResponse.json({
       ok: true,
-      profile: { fullName: context.fullName, canManage: context.canManage, excessRole: context.excessRole },
+      profile: { fullName: context.fullName, whatsapp: context.whatsapp, canManage: context.canManage, excessRole: context.excessRole },
       ...payload,
     });
   } catch (error) {
@@ -2122,6 +2124,11 @@ export async function POST(request: Request) {
         });
       }
 
+      const emailSent = await sendAg59Email(context.organizationId, attendedPersonId, "confirmation", appointmentConfirmationMessage({
+        fullName: appointmentPersonName, appointmentDate, entityName: entity.name,
+        order: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order), confirmationUrl: link,
+      })).catch(() => false);
+
       return NextResponse.json({
         ok: true,
         appointment: {
@@ -2135,7 +2142,7 @@ export async function POST(request: Request) {
           status: reservation.confirmed_status || "solicitado",
           confirmationDeadline: deadline,
         },
-        confirmation: { url: link, whatsapp: whatsappDispatch }, notificationPhone, notificationName,
+        confirmation: { url: link, whatsapp: whatsappDispatch, emailSent }, notificationPhone, notificationName,
       });
       };
       return {args,finish,contact_type: notificationType,
@@ -2237,11 +2244,12 @@ export async function POST(request: Request) {
         appointmentOrder: order,
         individualNotice: `Sua presença ainda não foi confirmada. Confirme pelo link para ajudar a Recepção a organizar as vagas. ${TUCXA_INDIVIDUAL_NOTICE}`,
       });
-      if (!dispatch.sent) return NextResponse.json({ error: dispatch.error || "Não foi possível enviar o lembrete pelo WhatsApp.", requestId: code }, { status: 502 });
-
       const message = appointmentReminderMessage({ fullName, appointmentDate: asText(appointment.appointment_date), entityName, order, confirmed: false, confirmationUrl: link });
+      const emailSent = await sendAg59Email(context.organizationId, appointment.person_id, "reminder", message).catch(() => false);
+      if (!dispatch.sent && !emailSent) return NextResponse.json({ error: dispatch.error || "Não foi possível enviar o lembrete.", requestId: code }, { status: 502 });
+
       void sendTucxaAppointmentAuditEmail({ event: "Lembrete manual de confirmação enviado", consulenteName: fullName, appointmentDate: asText(appointment.appointment_date), entityName, message });
-      return NextResponse.json({ ok: true, message: `Lembrete de confirmação enviado para ${firstTwoPersonNames(fullName)}.` });
+      return NextResponse.json({ ok: true, message: `Lembrete de confirmação enviado para ${firstTwoPersonNames(fullName)} (${[dispatch.sent ? "WhatsApp" : "", emailSent ? "e-mail" : ""].filter(Boolean).join(" e ")}).` });
     }
 
     if (action === "list-extraordinary-dates" || action === "save-extraordinary-date" || action === "delete-extraordinary-date") {
@@ -3126,6 +3134,11 @@ export async function POST(request: Request) {
           for(const r of appointments){r.whatsapp="";r.notification_contact_whatsapp="";}
         });
         for (const appointment of appointments) {
+          await sendAg59Email(context.organizationId, appointment.person_id, "entity_change", [
+            "TUCXA — Troca de Entidade", `Consulente: ${asText(appointment.consulente_name)}`,
+            `Data: ${asText(appointment.appointment_date)}`, `Entidade anterior: ${entityNames.get(asText(appointment.entity_id)) || "Anterior"}`,
+            `Nova Entidade: ${newEntityName}`,
+          ].join("\n")).catch(() => false);
           const phone = normalizeBrazilPhone(appointment.notification_contact_whatsapp || appointment.whatsapp);
           if (!phone) {
             failures.push(`${asText(appointment.consulente_name) || "Consulente"}: sem WhatsApp`);
@@ -3508,6 +3521,68 @@ export async function POST(request: Request) {
       const {error}=await supabaseAdmin.rpc("oh_ag50_edit",{p_org:context.organizationId,p_actor:context.personId,p_id:id,p_op:"retire",p_values:{}});
       if(error)return NextResponse.json({error:"Exclusão não realizada. Confira agendamentos, vínculos, conta de acesso e demais dependências."},{status:409});
       return NextResponse.json({ok:true});
+    }
+    if (action === "ag59-contact-lookup") {
+      const mode = asText(body.mode);
+      const reception = context.excessRole === "recepcao";
+      if (!ag59Modes(reception).some(value => value === mode) || mode === "own") {
+        return NextResponse.json({ error: "Seu perfil não permite escolher esse contato." }, { status: 403 });
+      }
+      const query = asText(body.query);
+      const phone = mode === "self" ? ag57Phone(context.whatsapp) : mode === "reception" ? AG57_RECEPTION_PHONE : ag57Phone(query);
+      if (mode === "responsible" && !phone && /^[\p{L}\p{M} .'-]{3,160}$/u.test(query)) {
+        const { data, error } = await supabaseAdmin.rpc("oh_ag59_contact_name_lookup", { p_org: context.organizationId, p_query: query });
+        if (error) throw error;
+        const rows = Array.isArray(data) ? data : [];
+        if (rows.length > 25) return NextResponse.json({ error: "Muitos cadastros localizados. Informe um nome mais completo ou WhatsApp com DDD." }, { status: 400 });
+        return NextResponse.json({ ok: true, found: rows.length > 0, name: query, matches: rows.map(row => ({ id: row.id, fullName: row.full_name, whatsapp: row.selectable ? row.phone : "", selectable: row.selectable === true })) });
+      }
+      if (!phone || (mode !== "reception" && phone === AG57_RECEPTION_PHONE && !(mode === "self" && reception))) return NextResponse.json({ error: "Informe um WhatsApp próprio válido com DDD. O número institucional tem opção própria." }, { status: 400 });
+      const { data, error } = await supabaseAdmin.rpc("oh_ag57_phone_lookup", { p_org: context.organizationId, p_phone: phone });
+      if (error) throw error;
+      const rows = Array.isArray(data) ? data : [];
+      if (rows.length === 0 && mode === "responsible") return NextResponse.json({ ok: true, found: false, phone });
+      const person = rows[0];
+      if (rows.length !== 1 || !person?.active || person.phone !== phone || (mode === "self" && person.id !== context.personId) || ((mode === "reception" || phone === AG57_RECEPTION_PHONE) && !ag57InstitutionalQuery(asText(person.full_name)))) {
+        return NextResponse.json({ error: "Contato inexistente, inativo, duplicado ou divergente. Revise a Base Única antes de continuar." }, { status: 409 });
+      }
+      return NextResponse.json({ ok: true, found: true, person: { id: person.id, fullName: person.full_name, whatsapp: phone } });
+    }
+    if (action === "ag59-create-dependent") {
+      const mode = asText(body.mode);
+      const reception = context.excessRole === "recepcao";
+      if (!ag59Modes(reception).some(value => value === mode) || mode === "own") {
+        return NextResponse.json({ error: "Seu perfil não pode escolher esse tipo de responsável. Atualize a sessão." }, { status: 403 });
+      }
+      const name = asText(body.fullName).replace(/\s+/g, " ");
+      const email = asText(body.email).toLowerCase();
+      const contactId = mode === "self" ? context.personId : asText(body.contactId);
+      const contactPhone = ag57Phone(body.contactPhone);
+      const relation = mode === "reception" ? "Responsabilidade da Recepção" : mode === "self" ? "Pessoa sob responsabilidade" : asText(body.relationship);
+      if (!ag57Name(name) || body.privacyAccepted !== true || (email && (!ag59ValidEmail(email) || mode !== ag59EmailMode(reception) || body.emailChannelsConfirmed !== true)) ||
+          !/^[0-9a-f-]{36}$/i.test(contactId) || !contactPhone || !relation || relation.length > 80) {
+        return NextResponse.json({ error: "Confira nome completo sem números, responsável confirmado, vínculo, e ciência do Aviso de Privacidade." }, { status: 400 });
+      }
+      const { data, error } = await supabaseAdmin.rpc("oh_ag59_create_dependent", {
+        p_org: context.organizationId, p_actor: context.personId, p_name: name, p_email: email,
+        p_mode: mode, p_contact: contactId, p_phone: contactPhone, p_relation: relation,
+      });
+      if (error) {
+        const messages: Record<string, string> = {
+          AG57_ROLE: "Sua função não permite este responsável. Atualize a sessão.",
+          AG57_ACTOR: "Seu cadastro ou vínculo institucional não está ativo.",
+          AG57_CONTACT: "O responsável precisa ter WhatsApp próprio válido e cadastro ativo.",
+          AG57_CONTACT_CHANGED: "O WhatsApp do responsável mudou. Pesquise novamente.",
+          AG57_PHONE_OCCUPIED: "WhatsApp duplicado ou divergente. Revise a Base Única.",
+          AG57_NAME_REVIEW: "Já há uma pessoa com esse nome neste vínculo. Confira o cadastro existente antes de criar outro.",
+          AG57_INVALID: "Confira os dados do consulente.",
+          AG57_RELATION: "Informe o tipo de vínculo.",
+        };
+        const specific = Object.keys(messages).find(key => error.message.includes(key));
+        if (specific) return NextResponse.json({ error: messages[specific] }, { status: specific === "AG57_ROLE" || specific === "AG57_ACTOR" ? 403 : 409 });
+        throw error;
+      }
+      return NextResponse.json({ ok: true, person: { id: data, fullName: name, whatsapp: "", email, contact: contactId } });
     }
     if (action === "ag57-contact-lookup") {
       const mode = asText(body.mode);

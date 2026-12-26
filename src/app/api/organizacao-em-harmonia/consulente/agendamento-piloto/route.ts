@@ -1,3 +1,4 @@
+import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
 import {recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import { communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { NextResponse } from "next/server";
@@ -451,6 +452,10 @@ export async function POST(request: Request) {
             entityName: entity.displayName || entity.name, order: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order), confirmationUrl: link }),
         });
       }
+      await sendAg59Email(context.organizationId, target.personId, "confirmation", appointmentConfirmationMessage({
+        fullName: target.fullName, appointmentDate, entityName: entity.displayName || entity.name,
+        order: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order), confirmationUrl: link,
+      })).catch(() => false);
       await sendNewBookingReceptionNotices({ organizationId: context.organizationId,
         appointmentId: reservation.appointment_id, fullName: target.fullName,
         appointmentDate, entityName: entity.displayName || entity.name, confirmationUrl: link, appointmentOrder: Number(reservation.confirmed_order) });

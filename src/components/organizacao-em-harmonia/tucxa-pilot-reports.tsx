@@ -18,10 +18,18 @@ function reportValue(_key: string, value: unknown) {
   return String(value ?? "");
 }
 
+function safeExportCell(value: unknown) {
+  const str = String(value ?? "");
+  return /^[\s]*[=+@-]/.test(str) ? "\u0027" + str : str;
+}
+function escapeExportHtml(value: unknown) {
+  return safeExportCell(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
 function csv(rows: Row[]) {
   if (!rows.length) return "";
   const headers = visibleHeaders(rows[0]);
-  const escape = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const escape = (value: unknown) => `"${safeExportCell(value).replaceAll('"', '""')}"`;
   return [headers.map(escape).join(";"), ...rows.map((row) => headers.map((key) => escape(reportValue(key, row[key]))).join(";"))].join("\r\n");
 }
 
@@ -264,6 +272,7 @@ function printableTable(rows: Row[], title: string, grouped: boolean, orderMode:
 
 export function TucxaPilotReports() {
   const [kind, setKind] = useState("atendimentos");
+  const [defaultStatus, setDefaultStatus] = useState("all");
   const [dateMode, setDateMode] = useState<DateMode>("from_today");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -315,6 +324,7 @@ export function TucxaPilotReports() {
       const token = data.session?.access_token;
       if (!token) return setError("Sessão não localizada.");
       const query = new URLSearchParams({ kind });
+      if (kind === "entidade_padrao") query.set("status", defaultStatus);
       if (usesDate) {
         query.set("dateMode", dateMode);
         if (dateMode === "specific" || dateMode === "period") {
@@ -375,7 +385,7 @@ export function TucxaPilotReports() {
   const exportExcel = () => {
     if (!rows.length) return;
     const headers = visibleHeaders(rows[0]);
-    const html = `<table><tr>${headers.map((header) => `<th>${header}</th>`).join("")}</tr>${rows.map((row) => `<tr>${headers.map((key) => `<td>${reportValue(key, row[key])}</td>`).join("")}</tr>`).join("")}</table>`;
+    const html = `<table><tr>${headers.map((header) => `<th>${header}</th>`).join("")}</tr>${rows.map((row) => `<tr>${headers.map((key) => `<td>${escapeExportHtml(reportValue(key, row[key]))}</td>`).join("")}</tr>`).join("")}</table>`;
     download(`tucxa-${kind}.xls`, html, "application/vnd.ms-excel");
   };
 
@@ -389,6 +399,7 @@ export function TucxaPilotReports() {
             <option value="caderno">Caderno da Triagem · Data / Entidade / Consulentes</option>
             <option value="sem_whatsapp_terceiros">Consulentes sem WhatsApp · agendados por outra pessoa</option>
             <option value="consulentes">Consulentes</option>
+            <option value="entidade_padrao">Consulentes · Entidade padrão x histórico</option>
             <option value="entidades">Entidades / Cavalinhos</option>
             <option value="disponibilidade">Disponibilidade por data ou período</option>
             <option value="semanas_entidades">Semanas do mês · Entidades e Linhas</option>
@@ -403,10 +414,12 @@ export function TucxaPilotReports() {
           <label className="grid gap-1 text-sm font-bold"><span>Linha</span><input value={lineFilter} onChange={(event) => setLineFilter(event.target.value)} placeholder="Ex.: Oxossi" className="min-w-0 w-full rounded-xl border p-3 font-normal" /></label>
           <label className="grid gap-1 text-sm font-bold"><span>Entidade</span><input value={entityFilter} onChange={(event) => setEntityFilter(event.target.value)} placeholder="Ex.: Aruando" className="min-w-0 w-full rounded-xl border p-3 font-normal" /></label>
         </>}
+        {kind === "entidade_padrao" && <label className="grid gap-1 text-sm font-bold">Situação<select value={defaultStatus} onChange={e => setDefaultStatus(e.target.value)} className="min-w-0 rounded-xl border p-3 font-normal"><option value="all">Todas</option>{["Correto", "Divergente", "Sem padrão", "Sem histórico elegível"].map(value => <option key={value}>{value}</option>)}</select></label>}
         <label className="grid gap-1 text-sm font-bold"><span>Consulente</span><input value={person} onChange={(event) => setPerson(event.target.value)} placeholder="Nome do consulente" className="min-w-0 w-full rounded-xl border p-3 font-normal" /></label>
         <button onClick={() => void load()} disabled={loading} className="self-end rounded-xl bg-[#123D2C] p-3 font-black text-white disabled:opacity-60">{loading ? "Consultando..." : "Consultar"}</button>
       </div>
 
+      {kind === "entidade_padrao" && <p className="rounded-xl bg-emerald-50 p-3 text-sm">Histórico até hoje: agendamentos elegíveis, inclusive faltas; exclui cancelados, arquivados, testes identificados, Passes e Primeira Vez. Em empate, preserva o padrão atual se estiver entre os mais frequentes. Consulte novamente após regularizar.</p>}
       {kind === "caderno" && <label className="grid gap-1 text-sm font-bold">Ordem de exibição e impressão das Entidades
         <select value={reportOrderMode} onChange={(event) => setReportOrderMode(event.target.value as "alphabetical" | "custom")} className="rounded-xl border p-3 font-normal">
           <option value="alphabetical">Alfabética</option>

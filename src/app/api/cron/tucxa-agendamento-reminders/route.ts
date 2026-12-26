@@ -1,3 +1,5 @@
+import { ag59EmailAddress } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
+import { sendTucxaAppointmentEventEmail } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 import {resolveRecipients} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import { bookingOrder, communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { NextResponse } from "next/server";
@@ -79,6 +81,7 @@ type EntityRow = {
 };
 
 type NotificationLogRow = {
+  channel: string;
   appointment_id: string;
   scheduled_offset_hours: number | null;
   status: string | null;
@@ -154,9 +157,9 @@ async function processDayOfReminders(
     loadPreferencesAndEntities(organizationId, rows),
     supabaseAdmin
       .from("oh_tucxa_pilot_notification_log")
-      .select("appointment_id,scheduled_offset_hours,status")
+      .select("appointment_id,scheduled_offset_hours,status,channel")
       .eq("organization_id", organizationId)
-      .eq("channel", "whatsapp")
+      .in("channel", ["whatsapp", "email"])
       .eq("notification_type", "day_reminder")
       .in("appointment_id", appointmentIds),
   ]);
@@ -165,10 +168,12 @@ async function processDayOfReminders(
 
   const sentAppointments = new Set(
     ((logsResult.data ?? []) as NotificationLogRow[])
-      .filter((item) => item.status === "sent")
+      .filter((item) => item.status === "sent" && item.channel === "whatsapp")
       .map((item) => item.appointment_id),
   );
 
+  const emailedAppointments = new Set(((logsResult.data ?? []) as NotificationLogRow[])
+    .filter(item => item.status === "sent" && item.channel === "email").map(item => item.appointment_id));
   let sent = 0;
   let skipped = 0;
   let failed = 0;
@@ -224,6 +229,23 @@ async function processDayOfReminders(
         ? TUCXA_INDIVIDUAL_NOTICE
         : `Sua presença ainda não foi confirmada. Confirme para ajudar a Recepção a organizar as vagas. ${TUCXA_INDIVIDUAL_NOTICE}`,
     });
+
+    const email = await ag59EmailAddress(organizationId, appointment.person_id).catch(() => "");
+    if (email && !emailedAppointments.has(appointment.id)) {
+      const emailSent = await sendTucxaAppointmentEventEmail(email, "reminder", appointmentReminderMessage({
+        fullName: asText(appointment.consulente_name) || "Consulente", appointmentDate: appointment.appointment_date,
+        entityName, order: communicationOrder(settings.serviceOrderMode, bookingOrder(appointment.metadata)),
+        confirmed: isConfirmed, confirmationUrl,
+      }));
+      const { error: emailLogError } = await supabaseAdmin.from("oh_tucxa_pilot_notification_log").upsert({
+        organization_id: organizationId, appointment_id: appointment.id, person_id: appointment.person_id,
+        channel: "email", notification_type: "day_reminder", scheduled_offset_hours: 0,
+        status: emailSent ? "sent" : "failed", provider: "smtp", error: emailSent ? null : "Falha SMTP",
+        sent_at: emailSent ? new Date().toISOString() : null, updated_at: new Date().toISOString(),
+      }, { onConflict: "appointment_id,channel,notification_type,scheduled_offset_hours" });
+      if (emailLogError) console.error("[AG59 log e-mail]", emailLogError.code);
+      if (emailSent) emailedAppointments.add(appointment.id);
+    }
 
     const logPayload = {
       organization_id: organizationId,
