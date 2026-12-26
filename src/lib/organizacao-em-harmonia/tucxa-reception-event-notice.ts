@@ -25,7 +25,7 @@ const validEmail = (x: unknown) => {
   const v = asText(x).toLowerCase();
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) && !v.endsWith("@organizacao-em-harmonia.local") ? v : "";
 };
-export async function sendTucxaAppointmentEventEmail(to: string, kind: Kind, details: string) {
+export async function sendTucxaAppointmentEventEmail(to: string, kind: Kind | "confirmation" | "reminder", details: string) {
   if (process.env.VERCEL_ENV !== "production" || !validEmail(to)) return false;
   const host = process.env.SMTP_HOST, user = process.env.SMTP_USER, pass = process.env.SMTP_PASS;
   if (!host || !user || !pass) return false;
@@ -33,7 +33,7 @@ export async function sendTucxaAppointmentEventEmail(to: string, kind: Kind, det
     await nodemailer.createTransport({ host, port: Number(process.env.SMTP_PORT || 587),
       secure: (process.env.SMTP_SECURE || "").toLowerCase() === "true", auth: { user, pass } }).sendMail({
       from: process.env.EMAIL_FROM || user, to,
-      subject: `[TUCXA] ${kind === "link_request" ? "Solicitação de vínculo" : kind === "entity_change" ? "Troca de Entidade" : kind === "cancellation" ? "Cancelamento" : "Reagendamento"}`,
+      subject: `[TUCXA] ${kind === "confirmation" ? "Confirmação de agendamento" : kind === "reminder" ? "Lembrete de atendimento" : kind === "link_request" ? "Solicitação de vínculo" : kind === "entity_change" ? "Troca de Entidade" : kind === "cancellation" ? "Cancelamento" : "Reagendamento"}`,
       text: emailOrder(details),
     });
     return true;

@@ -1,7 +1,8 @@
 "use client";
 
-import { AG57_RECEPTION_PHONE, ag57Modes, ag57Name, ag57Phone, type Ag57Mode } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
+import { AG57_RECEPTION_PHONE, ag57Name, ag57Phone, type Ag57Mode } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 
+import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
 import {firstTimeLabel} from "@/lib/organizacao-em-harmonia/tucxa-ag50";
 import {conflict,totalCapacity,validSize,type Existing} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { LinkDirectory } from "@/components/organizacao-em-harmonia/tucxa-ag48-links";
@@ -170,7 +171,7 @@ type Settings = {
 };
 type ReceptionPreferences = { linkPageSize?:number; showViews?:boolean; showLetters?:boolean; paginateLinks?:boolean; receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionCancellationChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
 type Payload = {
-  profile: { fullName: string; canManage: boolean; excessRole?: "recepcao" | "coordenacao" | null };
+  profile: { fullName: string; whatsapp?: string; canManage: boolean; excessRole?: "recepcao" | "coordenacao" | null };
   settings: Settings;
   dates: DateOption[];
   selectedDate: string;
@@ -584,6 +585,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [cadastroMode, setCadastroMode] = useState<"menu" | "consulentes" | "entidades">("menu");
   const [showCreateConsulente, setShowCreateConsulente] = useState(false);
   const [newPersonWhatsapp, setNewPersonWhatsapp] = useState("");
+  const [assistedStep, setAssistedStep] = useState<"identity" | "contact">("identity");
+  const [responsibleMatches, setResponsibleMatches] = useState<Array<{ id: string; fullName: string; whatsapp: string; selectable: boolean }>>([]);
+  const [responsibleMissing, setResponsibleMissing] = useState(false);
   const [newContactMode, setNewContactMode] = useState<Ag57Mode | "">("");
   const [newContact, setNewContact] = useState<{ id: string; fullName: string; whatsapp: string } | null>(null);
   const [responsiblePopup, setResponsiblePopup] = useState(false);
@@ -1079,6 +1083,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   function resetAssistedContact() {
+    setAssistedStep("identity");
+    setResponsibleMatches([]);
+    setResponsibleMissing(false);
     setNewPersonWhatsapp("");
     setNewContactMode("");
     setNewContact(null);
@@ -1091,20 +1098,39 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setResponsibleAccess(null);
   }
 
-  function chooseNewContact(mode: Ag57Mode) {
-    resetAssistedContact();
-    setNewContactMode(mode);
+  async function resolveFixedContact(mode: "self" | "reception") {
+    setResponsibleBusy(true);
+    setNewContact(null);
     setError("");
-    if (mode === "own") {
-      setNewPersonWhatsapp(ag57Phone(phone));
-    } else if (mode === "responsible" || mode === "reception") {
-      setResponsiblePopup(true);
-    }
+    try {
+      const result = await postPilot({ action: "ag59-contact-lookup", mode, query: mode === "reception" ? AG57_RECEPTION_PHONE : "" });
+      if (!result.person || typeof result.person !== "object") throw new Error("Contato não localizado.");
+      setNewContact(result.person as { id: string; fullName: string; whatsapp: string });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível validar o contato.");
+    } finally { setResponsibleBusy(false); }
+  }
+
+  function chooseNewContact(mode: Ag57Mode) {
+    setNewContactMode(mode);
+    setNewContact(null);
+    setResponsibleMatches([]);
+    setResponsibleMissing(false);
+    setResponsibleMissingPhone("");
+    setResponsibleQuery("");
+    setResponsibleError("");
+    setResponsibleAccess(null);
+    setError("");
+    if (mode === "own") setNewPersonWhatsapp(current => current || ag57Phone(phone));
+    else if (mode === "responsible") setResponsiblePopup(true);
+    else void resolveFixedContact(mode);
   }
 
   function openResponsibleLookup() {
     setResponsibleQuery(newContact?.whatsapp || "");
     setResponsibleMissingPhone("");
+    setResponsibleMissing(false);
+    setResponsibleMatches([]);
     setResponsibleError("");
     setNewContact(null);
     setResponsiblePopup(true);
@@ -1115,13 +1141,18 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setResponsibleError("");
     setNewContact(null);
     setResponsibleMissingPhone("");
+    setResponsibleMissing(false);
+    setResponsibleMatches([]);
     try {
-      const result = await postPilot({ action: "ag57-contact-lookup", mode: newContactMode, query: responsibleQuery });
+      const result = await postPilot({ action: "ag59-contact-lookup", mode: newContactMode, query: responsibleQuery });
       if (result.person && typeof result.person === "object") {
         setNewContact(result.person as { id: string; fullName: string; whatsapp: string });
-      } else if (newContactMode === "responsible" && typeof result.phone === "string") {
-        setResponsibleMissingPhone(result.phone);
-        setResponsibleDraft({ fullName: "", password: "", privacyAccepted: false });
+      } else if (Array.isArray(result.matches) && result.matches.length) {
+        setResponsibleMatches(result.matches as typeof responsibleMatches);
+      } else if (newContactMode === "responsible" && result.found === false) {
+        setResponsibleMissing(true);
+        setResponsibleMissingPhone(typeof result.phone === "string" ? result.phone : "");
+        setResponsibleDraft({ fullName: typeof result.name === "string" ? result.name : "", password: "", privacyAccepted: false });
       }
     } catch (e) {
       setResponsibleError(e instanceof Error ? e.message : "Não foi possível localizar o responsável.");
@@ -1131,7 +1162,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   async function registerNewResponsible() {
-    if (!ag57Name(responsibleDraft.fullName) || responsibleDraft.password.length < 8 || !responsibleDraft.privacyAccepted) {
+    if (!ag57Phone(responsibleMissingPhone) || ag57Phone(responsibleMissingPhone) === AG57_RECEPTION_PHONE || !ag57Name(responsibleDraft.fullName) || responsibleDraft.password.length < 8 || !responsibleDraft.privacyAccepted) {
       setResponsibleError("Informe nome completo sem números, senha temporária e ciência do Aviso de Privacidade do responsável.");
       return;
     }
@@ -1140,7 +1171,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
     try {
       const result = await postLegacy({
         action: "create-consulente", ag57Assisted: true, ag57Responsible: true,
-        fullName: responsibleDraft.fullName.trim(), whatsapp: responsibleMissingPhone,
+        fullName: responsibleDraft.fullName.trim(), whatsapp: ag57Phone(responsibleMissingPhone),
         email: "", password: responsibleDraft.password, privacyAccepted: responsibleDraft.privacyAccepted,
       });
       if (!result.person || typeof result.person !== "object") throw new Error("Cadastro do responsável sem identificação. Pesquise antes de repetir.");
@@ -1148,6 +1179,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       setNewContact({ id: person.id, fullName: person.fullName, whatsapp: person.whatsapp });
       setResponsibleAccess(result.access && typeof result.access === "object" ? result.access as AccessInfo : null);
       setResponsibleMissingPhone("");
+      setResponsibleMissing(false);
     } catch (e) {
       setResponsibleError((e instanceof Error ? e.message : "Falha ao cadastrar responsável.") + " Pesquise o número novamente antes de repetir.");
     } finally {
@@ -1802,7 +1834,21 @@ export default function AgendamentoPilotoRecepcaoPage() {
       setError("Informe nome completo sem números e confirme o Aviso de Privacidade.");
       return;
     }
-    if (!newContactMode || !ag57Modes(canChooseReception).includes(newContactMode)) {
+    const email = newPerson.email.trim();
+    if (email && !ag59ValidEmail(email)) { setError("Informe um e-mail válido."); return; }
+    if (assistedStep === "identity") {
+      setAssistedStep("contact");
+      setError("");
+      if (email) {
+        const mode = ag59EmailMode(canChooseReception);
+        setNewContactMode(mode);
+        if (mode === "self" || mode === "reception") await resolveFixedContact(mode);
+      } else if (newContactMode && !ag59Modes(canChooseReception).includes(newContactMode)) {
+        setNewContactMode(""); setNewContact(null);
+      }
+      return;
+    }
+    if (!newContactMode || !ag59Modes(canChooseReception).includes(newContactMode) || (email && newContactMode !== ag59EmailMode(canChooseReception))) {
       setError("Escolha como o consulente receberá os avisos.");
       return;
     }
@@ -1811,7 +1857,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       setError("Informe WhatsApp próprio com DDD, diferente do institucional, e senha temporária.");
       return;
     }
-    if ((newContactMode === "responsible" || newContactMode === "reception") && !newContact) {
+    if (newContactMode !== "own" && !newContact) {
       setError("Localize e confirme o responsável antes de cadastrar.");
       return;
     }
@@ -1824,11 +1870,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
     try {
       const result = newContactMode === "own" ? await postLegacy({
         action: "create-consulente", ag57Assisted: true, fullName: newPerson.fullName.trim(),
-        whatsapp: ownPhone, email: newPerson.email,
+        whatsapp: ownPhone, email: "",
         password: newPerson.password, privacyAccepted: newPerson.privacyAccepted,
       }) : await postPilot({
-        action: "ag57-create-dependent", mode: newContactMode, fullName: newPerson.fullName.trim(),
-        email: newPerson.email, privacyAccepted: newPerson.privacyAccepted,
+        action: "ag59-create-dependent", emailChannelsConfirmed: !!email, mode: newContactMode, fullName: newPerson.fullName.trim(),
+        email, privacyAccepted: newPerson.privacyAccepted,
         contactId: newContact?.id || "", contactPhone: newContact?.whatsapp || "", relationship: responsibleRelationship,
       });
       if (!result.person || typeof result.person !== "object") throw new Error("Cadastro criado sem identificação. Pesquise antes de repetir.");
@@ -2672,15 +2718,28 @@ export default function AgendamentoPilotoRecepcaoPage() {
     <div className="grid gap-2">
       <form onSubmit={createPerson} className="grid gap-3 rounded-2xl bg-amber-50 p-3 ring-1 ring-amber-200">
         <p className="font-black text-amber-950">Cadastro assistido de Consulente</p>
+        {assistedStep === "identity" ? <>
         <label className="grid gap-1 text-sm font-semibold text-amber-950">Nome completo
-          <input value={newPerson.fullName} onChange={(e) => setNewPerson(current => ({ ...current, fullName: e.target.value }))} required maxLength={160} className="min-w-0 rounded-xl border border-amber-200 bg-white p-3" />
+          <input value={newPerson.fullName} onChange={(e) => setNewPerson(current => ({ ...current, fullName: e.target.value.replace(/\p{N}/gu, "") }))} required maxLength={160} className="min-w-0 rounded-xl border border-amber-200 bg-white p-3" />
         </label>
+        <label className="grid gap-1 text-sm font-semibold text-amber-950">E-mail opcional do consulente
+          <input value={newPerson.email} onChange={e => { setNewPerson(current => ({ ...current, email: e.target.value })); setNewContactMode(""); setNewContact(null); }} type="email" className="rounded-xl border border-amber-200 bg-white p-3" />
+        </label>
+        <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={e => setNewPerson(current => ({ ...current, privacyAccepted: e.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
+        </> : <>
+        <div className="rounded-xl bg-white p-3 text-sm text-[#123D2C]"><strong>{newPerson.fullName}</strong>{newPerson.email.trim() && <p>{newPerson.email.trim()}</p>}</div>
+        {newPerson.email.trim() ? <div className="grid gap-2 rounded-xl bg-white p-3 text-sm text-[#123D2C]">
+          <strong>Confirme os canais de comunicação</strong>
+          <p>Os avisos serão destinados ao e-mail informado e ao WhatsApp {canChooseReception ? "da Recepção do Tucxa" : "da pessoa logada"} (conforme o tipo de aviso e as configurações de envio).</p>
+          {newContact ? <p className="font-bold">{newContact.fullName} · {displayWhatsapp(newContact.whatsapp)}</p> : <button type="button" disabled={responsibleBusy} onClick={() => void resolveFixedContact(canChooseReception ? "reception" : "self")} className="rounded-xl border p-2">Validar WhatsApp</button>}
+          <p>O cadastro será vinculado a esse contato, sem WhatsApp próprio e sem acesso individual nesta etapa.</p>
+        </div> : <>
         <fieldset className="grid gap-2" disabled={saving || responsibleBusy}>
           <legend className="mb-1 text-sm font-black text-amber-950">Qual WhatsApp receberá os avisos?</legend>
-          {ag57Modes(canChooseReception).map(mode => (
+          {ag59Modes(canChooseReception).map(mode => (
             <label key={mode} className="flex items-start gap-2 rounded-xl bg-white p-3 text-sm font-semibold text-[#123D2C] ring-1 ring-amber-200">
               <input type="radio" name="ag57-contact-mode" checked={newContactMode === mode} onChange={() => chooseNewContact(mode)} required />
-              {mode === "own" ? "WhatsApp próprio" : mode === "responsible" ? "WhatsApp de um responsável (parente, amigo etc.)" : mode === "reception" ? "WhatsApp da Recepção do Tucxa" : `Sem WhatsApp próprio — vincular a ${payload?.profile.fullName || "pessoa logada"}`}
+              {mode === "own" ? "WhatsApp próprio" : mode === "responsible" ? "WhatsApp de um responsável (parente, amigo etc.)" : mode === "reception" ? "WhatsApp da Recepção do Tucxa" : `WhatsApp da pessoa logada — ${payload?.profile.fullName || ""} · ${displayWhatsapp(payload?.profile.whatsapp || "") || "não disponível"}`}
             </label>
           ))}
         </fieldset>
@@ -2693,7 +2752,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           </label>
           <p className="text-xs text-amber-950">Informe uma senha individual, a ser trocada no primeiro acesso.</p>
         </>}
-        {(newContactMode === "responsible" || newContactMode === "reception") && <>
+        {newContactMode === "responsible" && <>
           <button type="button" onClick={openResponsibleLookup} disabled={saving || responsibleBusy} className="rounded-xl bg-white p-3 text-left font-black text-[#123D2C] ring-1 ring-amber-200">
             {newContact ? `${newContact.fullName} · ${displayWhatsapp(newContact.whatsapp)} — Alterar` : "Localizar responsável"}
           </button>
@@ -2701,28 +2760,30 @@ export default function AgendamentoPilotoRecepcaoPage() {
             <input value={responsibleRelationship} onChange={e => setResponsibleRelationship(e.target.value)} maxLength={80} required className="rounded-xl border border-amber-200 bg-white p-3" />
           </label>}
         </>}
-        {newContactMode === "self" && <p className="rounded-xl bg-white p-3 text-sm text-[#123D2C]">O WhatsApp será obtido do seu cadastro atual; nenhum número será copiado para o cadastro do consulente.</p>}
-        <label className="grid gap-1 text-sm font-semibold text-amber-950">E-mail opcional do consulente
-          <input value={newPerson.email} onChange={e => setNewPerson(current => ({ ...current, email: e.target.value }))} type="email" className="rounded-xl border border-amber-200 bg-white p-3" />
-        </label>
-        <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={e => setNewPerson(current => ({ ...current, privacyAccepted: e.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
+        {(newContactMode === "self" || newContactMode === "reception") && <div className="rounded-xl bg-white p-3 text-sm text-[#123D2C]">{newContact ? <strong>{newContact.fullName} · {displayWhatsapp(newContact.whatsapp)}</strong> : <button type="button" disabled={responsibleBusy} onClick={() => void resolveFixedContact(newContactMode === "reception" ? "reception" : "self")} className="rounded-xl border p-2">Validar WhatsApp</button>}</div>}
+        </>}
+        </> }
         <div className="grid grid-cols-2 gap-2">
-          <button type="button" disabled={saving || responsibleBusy} onClick={() => { clearPersonSearch(); setPhone(""); }} className="rounded-xl bg-white p-3 font-black text-amber-950 ring-1 ring-amber-200">Voltar</button>
-          <button disabled={saving || responsibleBusy || responsiblePopup || !newContactMode || ((newContactMode === "responsible" || newContactMode === "reception") && !newContact)} className="rounded-xl bg-amber-900 p-3 font-black text-white disabled:opacity-50">Cadastrar Consulente</button>
+          <button type="button" disabled={saving || responsibleBusy} onClick={() => { if (assistedStep === "contact") setAssistedStep("identity"); else { clearPersonSearch(); setPhone(""); } }} className="rounded-xl bg-white p-3 font-black text-amber-950 ring-1 ring-amber-200">Voltar</button>
+          <button disabled={saving || responsibleBusy || responsiblePopup || (assistedStep === "contact" && (!newContactMode || (newContactMode !== "own" && !newContact)))} className="rounded-xl bg-amber-900 p-3 font-black text-white disabled:opacity-50">{assistedStep === "identity" ? "Continuar" : "Cadastrar Consulente"}</button>
         </div>
       </form>
       {responsiblePopup && <div className="fixed inset-0 z-[270] grid place-items-center bg-[#10251C]/75 p-3" role="dialog" aria-modal="true" aria-label="Localizar responsável">
         <section className="grid w-full max-w-md max-h-[85dvh] gap-3 overflow-y-auto rounded-2xl bg-white p-4">
           <h3 className="text-lg font-black text-[#123D2C]">{newContactMode === "reception" ? "Recepção do Tucxa" : "Localizar responsável"}</h3>
-          <label className="grid gap-1 text-sm font-semibold">WhatsApp com DDD{newContactMode === "reception" ? " ou nome do cadastro" : ""}
-            <input disabled={responsibleBusy} value={responsibleQuery} onChange={e => { setResponsibleQuery(e.target.value); setNewContact(null); setResponsibleMissingPhone(""); setResponsibleAccess(null); setResponsibleError(""); }} placeholder={newContactMode === "reception" ? "Recepção do Tucxa ou (19) 98904-5150" : "(DDD) 9XXXX-XXXX"} className="min-w-0 rounded-xl border border-[#123D2C]/20 p-3" />
+          <label className="grid gap-1 text-sm font-semibold">Nome ou WhatsApp com DDD
+            <input disabled={responsibleBusy} value={responsibleQuery} onChange={e => { setResponsibleQuery(e.target.value); setNewContact(null); setResponsibleMissingPhone(""); setResponsibleMissing(false); setResponsibleMatches([]); setResponsibleAccess(null); setResponsibleError(""); }} placeholder={newContactMode === "reception" ? "Recepção do Tucxa ou (19) 98904-5150" : "Nome ou (DDD) 9XXXX-XXXX"} className="min-w-0 rounded-xl border border-[#123D2C]/20 p-3" />
           </label>
           <button type="button" disabled={responsibleBusy || !responsibleQuery.trim()} onClick={() => void lookupNewResponsible()} className="rounded-xl bg-[#123D2C] p-3 font-black text-white disabled:opacity-50">Buscar</button>
           {responsibleError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-900">{responsibleError}</p>}
-          {responsibleMissingPhone && <>
-            <p className="text-sm font-semibold text-[#123D2C]">Número não localizado: {displayWhatsapp(responsibleMissingPhone)}. Cadastre o responsável como Consulente antes de fazer o vínculo.</p>
+          {responsibleMatches.map(match => <button key={match.id} type="button" disabled={!match.selectable || responsibleBusy} onClick={() => { setNewContact(match); setResponsibleMatches([]); }} className="rounded-xl border p-3 text-left disabled:opacity-60">{match.fullName} · {match.selectable ? displayWhatsapp(match.whatsapp) : "Cadastro indisponível: revisar na Base Única"}</button>)}
+          {responsibleMissing && <>
+            <p className="text-sm font-semibold text-[#123D2C]">Responsável não localizado. Cadastre-o com WhatsApp próprio antes de fazer o vínculo.</p>
+            <label className="grid gap-1 text-sm font-semibold">WhatsApp próprio com DDD
+              <input inputMode="tel" disabled={responsibleBusy} value={responsibleMissingPhone} onChange={e => setResponsibleMissingPhone(e.target.value)} className="rounded-xl border border-[#123D2C]/20 p-3" />
+            </label>
             <label className="grid gap-1 text-sm font-semibold">Nome completo do responsável
-              <input disabled={responsibleBusy} value={responsibleDraft.fullName} onChange={e => setResponsibleDraft(current => ({ ...current, fullName: e.target.value }))} maxLength={160} className="rounded-xl border border-[#123D2C]/20 p-3" />
+              <input disabled={responsibleBusy} value={responsibleDraft.fullName} onChange={e => setResponsibleDraft(current => ({ ...current, fullName: e.target.value.replace(/\p{N}/gu, "") }))} maxLength={160} className="rounded-xl border border-[#123D2C]/20 p-3" />
             </label>
             <label className="grid gap-1 text-sm font-semibold">Senha temporária individual
               <input disabled={responsibleBusy} value={responsibleDraft.password} onChange={e => setResponsibleDraft(current => ({ ...current, password: e.target.value }))} type="password" minLength={8} className="rounded-xl border border-[#123D2C]/20 p-3" />
