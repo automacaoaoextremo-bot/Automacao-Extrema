@@ -1,5 +1,8 @@
 "use client";
 
+import { ag61Impact } from "@/lib/organizacao-em-harmonia/tucxa-ag61";
+import { useAg61Confirmation } from "@/components/organizacao-em-harmonia/tucxa-ag61-impact";
+
 import { AG57_RECEPTION_PHONE, ag57Name, ag57Phone, type Ag57Mode } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 
 import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
@@ -441,6 +444,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [payload, setPayload] = useState<Payload | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const {ask:askAg61,dialog:ag61Dialog}=useAg61Confirmation();
   const [modal, setModal] = useState<ModalKind>(null);
   const [gestaoView, setGestaoView] = useState<"inicio" | "envios" | "relatorios" | "historico" | "agendamentos">("inicio");
   const [gestaoResetKey, setGestaoResetKey] = useState(0);
@@ -1040,6 +1044,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
       });
       const data = (await response.json().catch(() => ({}))) as Record<string, unknown> & { error?: string; requestId?: string };
       if (response.ok) return data;
+      const impact=ag61Impact(data.ag61Impact);
+      if (response.status===409 && impact && attempt<2) {
+        const accepted=await askAg61(impact);
+        if (!accepted) throw new Error(impact.blocked ? "Inativação não realizada: há consulentes sem alternativa elegível." : "Inativação cancelada. Nenhuma alteração realizada.");
+        requestBody={...body,ag61Confirmation:impact.fingerprint};
+        continue;
+      }
       const confirmation = data.excessConfirmation as { required?: number; capacity?: number; booked?: number; moving?: number; date?: string; role?: string; entityId?: string; appointmentIds?: string[]; challenge?: string } | undefined;
       if (response.status === 409 && confirmation && Number.isSafeInteger(confirmation.required) && Number(confirmation.required) > 0 && typeof confirmation.challenge === "string" && attempt < 2) {
         const destination = payload?.entityCatalog.find((item) => item.id === confirmation.entityId)?.name || "Entidade selecionada";
@@ -3178,10 +3189,10 @@ export default function AgendamentoPilotoRecepcaoPage() {
           {modal === "consultar" && (
             <div className="grid gap-3">
               <div className="sticky top-0 z-20 -mx-1 grid gap-1 bg-white px-1 pb-1">
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
-                  <div className="grid min-w-0 gap-1">
-                    <ServiceDatePicker label="Data da Triagem" value={payload.selectedDate} dates={payload.dates.map(item=>item.date)} disabled={loading || saving} onChange={changeTriageDate} allowClear={false}/>
-                    <div className="grid grid-cols-2 gap-1">
+                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-stretch gap-1.5">
+                  <ServiceDatePicker compact label="Data da Triagem" value={payload.selectedDate} dates={payload.dates.map(item=>item.date)} disabled={loading || saving} onChange={changeTriageDate} allowClear={false}/>
+                  {serviceBookingMode ? <button type="button" onClick={() => setShowConsultStatusFilter(true)} className="min-h-[3.5rem] rounded-xl bg-[#E9F2E7] px-2 py-2 text-xs font-black text-[#123D2C]">Status<span className="block text-[8px] uppercase">TOQUE PARA ABRIR</span></button> : <button type="button" disabled={saving || triageFinalized} onClick={() => void finalizeOperationalStage("triage")} className="rounded-xl bg-amber-800 px-3 py-2.5 text-xs font-black text-white disabled:opacity-55">{triageFinalized ? "Finalizada" : finalizingStage === "triage" ? "Finalizando..." : "FINALIZAR"}</button>}
+                  <div className="grid grid-cols-2 gap-1">
                       {([["Anterior", neighbors.previous], ["Próxima", neighbors.next]] as const).map(([label, date]) => (
                         <button key={label} type="button" aria-label={label + " data de atendimento"} disabled={loading || saving || !date}
                           onClick={() => changeTriageDate(date)}
@@ -3190,8 +3201,6 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         </button>
                       ))}
                     </div>
-                  </div>
-                  {serviceBookingMode ? <button type="button" onClick={() => setShowConsultStatusFilter(true)} className="rounded-xl bg-[#E9F2E7] px-3 py-2 text-xs font-black text-[#123D2C]">Status<span className="block text-[8px] uppercase">TOQUE PARA ABRIR</span></button> : <button type="button" disabled={saving || triageFinalized} onClick={() => void finalizeOperationalStage("triage")} className="rounded-xl bg-amber-800 px-3 py-2.5 text-xs font-black text-white disabled:opacity-55">{triageFinalized ? "Finalizada" : finalizingStage === "triage" ? "Finalizando..." : "FINALIZAR"}</button>}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 rounded-xl bg-[#E9F2E7] px-3 py-2">
@@ -4619,6 +4628,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           </div>
         </Modal>
       )}
+      {ag61Dialog}
     </main>
   );
 }

@@ -18,14 +18,16 @@ export function ag60MapReportRow(item: Record<string, unknown>): Ag60ReportRow {
   }).filter(Boolean).join("; ") : "";
   const categories: Record<string, string> = {
     regular: "Regular",
-    passes: "Passes (se não houver regular)",
+    passes: "Passes (histórico ou contingência)",
+    passes_unavailable: "Passes indisponível (histórico)",
+    regular_unavailable: "Regular indisponível (histórico considerado, não recomendável)",
     first_time: "Primeira Vez (não elegível)",
-    unavailable: "Indisponível / sem cadastro (não elegível)",
+    unavailable: "Entidade sem cadastro (revisar histórico)",
   };
   return {
     "Consulente": reportText(item.full_name),
     "Entidade padrão atual": reportText(item.current_name) || "—",
-    "Entidade mais agendada elegível": reportText(item.recommended_name) || "—",
+    "Entidade recomendada": reportText(item.recommended_name) || "—",
     "Situação do padrão": reportText(item.status),
     "Entidade": reportText(item.entity_name) || "Entidade sem cadastro",
     "Agendamentos válidos": reportCount(item.valid_count),
@@ -34,10 +36,10 @@ export function ag60MapReportRow(item: Record<string, unknown>): Ag60ReportRow {
     "Datas e situação": dates,
     "Critério": categories[reportText(item.kind)] || "Não elegível",
     "Agend. padrão atual": reportCount(item.current_count),
-    "Agend. mais frequente": reportCount(item.recommended_count),
+    "Agend. da recomendada": reportCount(item.recommended_count),
     "Total elegível": reportCount(item.total_count),
     "Empate": reportCount(item.tied_count) > 1 ? "Sim" : "Não",
-    "Último agendamento elegível": ag60DatePtBr(item.last_date),
+    "Último agendamento da recomendada": ag60DatePtBr(item.last_date),
     "ID consulente": reportText(item.person_id),
     "ID entidade": reportText(item.entity_id),
   };
@@ -68,13 +70,13 @@ export function ag60GroupReport(rows: Ag60ReportRow[]): Ag60ReportGroup[] {
     if (!group) {
       group = {
         id, name: reportText(row.Consulente), current: reportText(row["Entidade padrão atual"]),
-        recommended: reportText(row["Entidade mais agendada elegível"]),
+        recommended: reportText(row["Entidade recomendada"]),
         status: reportText(row["Situação do padrão"]), tie: row.Empate === "Sim",
-        currentCount: reportCount(row["Agend. padrão atual"]), recommendedCount: reportCount(row["Agend. mais frequente"]),
+        currentCount: reportCount(row["Agend. padrão atual"]), recommendedCount: reportCount(row["Agend. da recomendada"]),
         eligibleCount: reportCount(row["Total elegível"]), rows: [],
       };
       groups.set(id, group);
-    } else if (group.current !== row["Entidade padrão atual"] || group.recommended !== row["Entidade mais agendada elegível"] || group.status !== row["Situação do padrão"] || group.currentCount !== reportCount(row["Agend. padrão atual"]) || group.recommendedCount !== reportCount(row["Agend. mais frequente"]) || group.eligibleCount !== reportCount(row["Total elegível"])) {
+    } else if (group.current !== row["Entidade padrão atual"] || group.recommended !== row["Entidade recomendada"] || group.status !== row["Situação do padrão"] || group.currentCount !== reportCount(row["Agend. padrão atual"]) || group.recommendedCount !== reportCount(row["Agend. da recomendada"]) || group.eligibleCount !== reportCount(row["Total elegível"])) {
       throw new Error("AG60: resultado mudou durante a consulta. Consulte novamente.");
     }
     group.rows.push(row);
@@ -103,14 +105,14 @@ export function ag60PrintableReport(rows: Ag60ReportRow[]) {
   const differences = ag60Divergences(groups);
   const grouped = groups.map(g => `<section class="ag60-person">
     <h2>${html(g.name)} <small>· ID ${html(g.id)}</small></h2>
-    <div class="ag60-meta"><strong>Padrão atual:</strong> ${html(g.current)} (${g.currentCount}) · <strong>Mais agendada elegível:</strong> ${html(g.recommended)} (${g.recommendedCount}) · <strong>${html(g.status)}</strong>${g.tie ? " · Empate" : ""}</div>
+    <div class="ag60-meta"><strong>Padrão atual:</strong> ${html(g.current)} (${g.currentCount}) · <strong>Entidade recomendada:</strong> ${html(g.recommended)} (${g.recommendedCount}) · <strong>${html(g.status)}</strong>${g.tie ? " · Empate" : ""}</div>
     <table class="ag60-details"><thead><tr><th>Entidade</th><th>Agend.</th><th>Comparec.</th><th>Cancel.</th><th>Datas e situação</th></tr></thead><tbody>
     ${g.rows.map(r => `<tr><td><strong>${html(r.Entidade)}</strong><div class="ag60-criterion">${html(r.Critério)}</div></td><td>${html(r["Agendamentos válidos"])}</td><td>${html(r["Comparecimentos registrados"])}</td><td>${html(r["Cancelamentos"])}</td><td>${html(r["Datas e situação"])}</td></tr>`).join("")}
     </tbody></table></section>`).join("");
   return `<h1>TUCXA · Consulentes x Agendamentos</h1>
     <p class="ag60-summary">Consulentes: ${stats.people} · Corretos: ${stats.correct} · Divergentes: ${stats.divergent} · Sem padrão: ${stats.missing} · Sem histórico elegível: ${stats.ineligible}<br>Agendamentos válidos: ${stats.valid} · Comparecimentos registrados: ${stats.attended}</p>
-    <p class="ag60-summary">Histórico até hoje. Cancelamentos são exibidos, mas não entram na frequência. Passes é elegível quando não existe entidade regular elegível. Primeira Vez e entidades indisponíveis não definem o padrão. Agend. = agendamento válido; Comparec. = presença registrada; Cancel. = cancelado ou cancelamento solicitado.</p>
+    <p class="ag60-summary">Histórico até hoje. Cancelamentos são exibidos, mas não entram na frequência. Entidades regulares ativas e habilitadas do histórico têm prioridade. Passes é recomendado se todos os agendamentos válidos forem de Passes ou se não houver entidade regular ativa no histórico após indisponibilidade da entidade regular. Uma recomendação de Passes com zero agendamentos é contingência sem histórico próprio. Primeira Vez não define padrão permanente; sem identificação de outra entidade, o caso exige revisão. Agend. = agendamento válido; Comparec. = presença registrada; Cancel. = cancelado ou cancelamento solicitado.</p>
     ${grouped}
     <section class="ag60-differences"><h2>Consulentes com padrão divergente ou não definido (${differences.length})</h2>
-    ${differences.length ? `<table class="ag60-details"><thead><tr><th>Consulente</th><th>Entidade padrão atual</th><th>Mais agendada elegível</th><th>Situação</th></tr></thead><tbody>${differences.map(g => `<tr><td>${html(g.name)}<div class="ag60-criterion">${html(g.id)}</div></td><td>${html(g.current)} (${g.currentCount})</td><td>${html(g.recommended)} (${g.recommendedCount})</td><td>${html(g.status)}</td></tr>`).join("")}</tbody></table>` : "<p>Nenhuma divergência nesta consulta.</p>"}</section>`;
+    ${differences.length ? `<table class="ag60-details"><thead><tr><th>Consulente</th><th>Entidade padrão atual</th><th>Entidade recomendada</th><th>Situação</th></tr></thead><tbody>${differences.map(g => `<tr><td>${html(g.name)}<div class="ag60-criterion">${html(g.id)}</div></td><td>${html(g.current)} (${g.currentCount})</td><td>${html(g.recommended)} (${g.recommendedCount})</td><td>${html(g.status)}</td></tr>`).join("")}</tbody></table>` : "<p>Nenhuma divergência nesta consulta.</p>"}</section>`;
 }

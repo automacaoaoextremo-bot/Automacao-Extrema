@@ -1,5 +1,7 @@
 "use client";
 
+import { ag61CompactDateLabel } from "@/lib/organizacao-em-harmonia/tucxa-ag61";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase-browser";
 import { historyStats, historyGroups, historyCsvCell, historyDetails, historyPeriod, type HistoryRow, type HistoryEntity, type HistoryGroup } from "@/lib/organizacao-em-harmonia/tucxa-ag38-history";
@@ -10,7 +12,7 @@ const button = "rounded-xl bg-[#123D2C] px-3 py-2 text-sm font-bold text-white d
 const secondary = "rounded-xl border border-[#123D2C]/20 bg-white px-3 py-2 text-sm font-bold text-[#123D2C] disabled:opacity-50";
 const fmt = (n: number) => n.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
 const dateLabel = (s: string) => s.split("-").reverse().join("/");
-export function ServiceDatePicker({label,value,dates,disabled,onChange,allowClear=true}:{label:string;value:string;dates:string[];disabled:boolean;onChange:(date:string)=>void;allowClear?:boolean}) {
+export function ServiceDatePicker({label,value,dates,disabled,onChange,allowClear=true,compact=false}:{label:string;value:string;dates:string[];disabled:boolean;onChange:(date:string)=>void;allowClear?:boolean;compact?:boolean}) {
   const [open,setOpen]=useState(false);
   const [month,setMonth]=useState("");
   const [page,setPage]=useState(0);
@@ -22,8 +24,12 @@ export function ServiceDatePicker({label,value,dates,disabled,onChange,allowClea
   const changePage=month?setPage:setMonthPage;
   const monthLabel=(m:string)=>new Date(m+"-01T12:00:00Z").toLocaleDateString("pt-BR",{month:"long",year:"numeric",timeZone:"UTC"});
   const fullLabel=(d:string)=>{const date=new Date(d+"T12:00:00Z");return dateLabel(d)+" · "+(Math.floor((date.getUTCDate()-1)/7)+1)+"ª "+date.toLocaleDateString("pt-BR",{weekday:"long",timeZone:"UTC"})+" do mês";};
-  return <div className="grid min-w-0 gap-1 text-sm font-bold"><span>{label}</span>
-    <button type="button" className={field+" text-left"} disabled={disabled} onClick={()=>{setMonth("");setPage(0);setMonthPage(0);setOpen(true);}}>{value?fullLabel(value):"Selecione uma data de atendimento"}</button>
+  return <div className={compact?"grid min-w-0":"grid min-w-0 gap-1 text-sm font-bold"}>{!compact && <span>{label}</span>}
+    <button type="button" aria-label={compact?label+": "+(value?ag61CompactDateLabel(value):"Selecionar data"):undefined}
+      className={compact?"flex h-full min-h-[3.5rem] min-w-0 w-full flex-col items-center justify-center gap-0.5 rounded-xl border border-slate-300 bg-white px-1 py-1.5 text-center disabled:opacity-50":field+" text-left"}
+      disabled={disabled} onClick={()=>{setMonth("");setPage(0);setMonthPage(0);setOpen(true);}}>
+      {compact ? <><span className="block whitespace-nowrap text-[clamp(10px,3.3vw,14px)] font-bold leading-tight">{value?ag61CompactDateLabel(value):"Selecionar data"}</span><span className="block text-[9px] font-medium leading-tight text-slate-600">Toque para abrir ou avance/retroceda nos botões abaixo</span></> : (value?fullLabel(value):"Selecione uma data de atendimento")}
+    </button>
     {open&&<div className="fixed inset-0 z-[250] flex items-center justify-center bg-black/50 p-3" onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();if(month)setMonth("");else setOpen(false);}}}>
       <section role="dialog" aria-modal="true" aria-label={month?monthLabel(month):"Selecionar mês e ano"} className="grid max-h-[85vh] w-full max-w-md gap-2 overflow-y-auto rounded-2xl bg-white p-3 shadow-xl">
         <div className="flex items-center justify-between gap-2"><strong>{month?monthLabel(month):"Selecionar mês e ano"}</strong><button autoFocus type="button" className={secondary} onClick={()=>{if(month)setMonth("");else setOpen(false);}}>Fechar</button></div>

@@ -1,3 +1,4 @@
+import { Ag61Conflict, ag61Apply, ag61ResultMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag61-server";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
 import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
 import { AG57_RECEPTION_PHONE, ag57InstitutionalQuery, ag57Modes, ag57Name, ag57Phone } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
@@ -3720,6 +3721,31 @@ export async function POST(request: Request) {
       }
 
       let entityId = requestedEntityId;
+      if (entityId && !entityActive) {
+        const result = await ag61Apply({
+          organizationId: context.organizationId, entityId, actorId: context.personId, source: "pilot",
+          confirmation: body.ag61Confirmation,
+          patch: {
+            name, appointment_notes: description || null, daily_capacity: capacity,
+            pilot_display_order: displayOrder, pilot_display_order_monday: displayOrderMonday,
+            pilot_display_order_tuesday: displayOrderTuesday,
+            usual_days: [mondayOccurrences.length ? "segunda" : "", tuesdayOccurrences.length ? "terca" : ""].filter(Boolean),
+            appointment_enabled: false, active: false,
+            pilot_cavalinho_whatsapp_enabled: cavalinhoWhatsappEnabled,
+            pilot_accepts_first_time_transfers: acceptsFirstTimeTransfers,
+            pilot_allows_nondefault_booking: allowsNondefaultBooking,
+            pilot_allows_same_day_booking: allowsSameDayBooking,
+          },
+          pilotSync: {
+            schedule: [
+              ...mondayOccurrences.map(occurrence => ({weekday: "segunda", occurrence})),
+              ...tuesdayOccurrences.map(occurrence => ({weekday: "terca", occurrence})),
+            ],
+            cavalinhoPersonId,
+          },
+        });
+        return NextResponse.json({ok:true,entityId,message:"Entidade inativada. O histórico foi preservado." + ag61ResultMessage(result.quantity,result.futureAppointments)});
+      }
       if (entityId) {
         const { data, error } = await supabaseAdmin
           .from("oh_spiritual_entities")
@@ -3925,6 +3951,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: "Ação não reconhecida.", requestId: code }, { status: 400 });
   } catch (error) {
+    if (error instanceof Ag61Conflict) return NextResponse.json({error:error.message,ag61Impact:error.impact,requestId:code},{status:409});
+    if (asText(asRecord(error).message).includes("AG61_UNAVAILABLE_DEFAULT")) return NextResponse.json({error:"A entidade padrão selecionada está indisponível. Atualize o cadastro e escolha uma entidade ativa.",requestId:code},{status:409});
+    if (asText(asRecord(error).message).includes("AG61_PENDING_DEFAULTS")) return NextResponse.json({error:"Existem consulentes vinculados. Reabra a inativação para conferir o impacto.",requestId:code},{status:409});
     const friendly = pilotReservationError(error);
     const info = asRecord(error);
     // AG32: log estruturado apenas no servidor; correlacione pelo requestId.

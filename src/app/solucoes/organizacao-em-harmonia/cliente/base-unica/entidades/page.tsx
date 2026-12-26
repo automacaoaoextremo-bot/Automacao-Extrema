@@ -1,5 +1,8 @@
 "use client";
 
+import { ag61Impact } from "@/lib/organizacao-em-harmonia/tucxa-ag61";
+import { useAg61Confirmation } from "@/components/organizacao-em-harmonia/tucxa-ag61-impact";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { OrganizacaoBaseUnicaSubnav } from "@/components/organizacao-base-unica-subnav";
@@ -245,6 +248,7 @@ export default function EntidadesPage() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [viewEntity, setViewEntity] = useState<Entity | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const {ask:askAg61,dialog:ag61Dialog}=useAg61Confirmation();
 
   const authToken = useCallback(async () => {
     const { data } = await supabaseBrowser.auth.getSession();
@@ -256,14 +260,25 @@ export default function EntidadesPage() {
   const request = useCallback(async (init?: RequestInit) => {
     const token = await authToken();
     if (!token) return null;
-    const response = await fetch("/api/organizacao-em-harmonia/cliente/base-unica", {
-      ...init,
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...(init?.headers ?? {}) },
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "Não foi possível concluir a ação.");
-    return result as Payload;
-  }, [authToken]);
+    let requestInit=init;
+    for (let attempt=0;attempt<3;attempt++) {
+      const response = await fetch("/api/organizacao-em-harmonia/cliente/base-unica", {
+        ...requestInit,
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...(requestInit?.headers ?? {}) },
+      });
+      const result = await response.json();
+      if (response.ok) return result as Payload;
+      const impact=ag61Impact(result.ag61Impact);
+      if (response.status===409 && impact && typeof requestInit?.body==="string" && attempt<2) {
+        const accepted=await askAg61(impact);
+        if (!accepted) throw new Error(impact.blocked ? "Inativação não realizada: há consulentes sem alternativa elegível." : "Inativação cancelada. Nenhuma alteração realizada.");
+        requestInit={...requestInit,body:JSON.stringify({...JSON.parse(requestInit.body),ag61Confirmation:impact.fingerprint})};
+        continue;
+      }
+      throw new Error(result.error || "Não foi possível concluir a ação.");
+    }
+    throw new Error("O impacto mudou. Reabra a operação.");
+  }, [authToken,askAg61]);
 
   const load = useCallback(async () => {
     const result = await request();
@@ -442,7 +457,7 @@ export default function EntidadesPage() {
       if (result) setPayload(result);
       setEditorOpen(false);
       setForm(emptyForm);
-      setMessage("Entidade salva. Ela pode ser usada nos vínculos de cavalinhos, cambonos e atendimentos.");
+      setMessage(result?.message || "Entidade salva. Ela pode ser usada nos vínculos de cavalinhos, cambonos e atendimentos.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao salvar entidade.");
     } finally {
@@ -464,7 +479,7 @@ export default function EntidadesPage() {
     try {
       const result = await request({ method: "POST", body: JSON.stringify({ action: "toggleEntity", entityId: entity.id, active }) });
       if (result) setPayload(result);
-      setMessage(active ? "Entidade ativada." : "Entidade inativada. O histórico foi preservado.");
+      setMessage(result?.message || (active ? "Entidade ativada." : "Entidade inativada. O histórico foi preservado."));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao alterar entidade.");
     } finally {
@@ -510,7 +525,7 @@ export default function EntidadesPage() {
   function askDelete(entity: Entity) {
     setConfirmation({
       title: "Excluir entidade?",
-      message: `O sistema verificará o histórico de ${entity.name}. Se não existir nenhum atendimento ou recomendação vinculada, a Entidade será excluída definitivamente. Se houver histórico, ela será apenas inativada para preservar os registros.`,
+      message: `O sistema verificará o histórico de ${entity.name}. Se não houver nenhum atendimento, recomendação ou entidade padrão vinculada, a Entidade será excluída definitivamente. Se houver histórico ou consulentes com essa entidade padrão, será apenas inativada após a conferência do impacto.`,
       confirmLabel: "Excluir entidade",
       tone: "danger",
       run: () => deleteEntity(entity),
@@ -649,6 +664,7 @@ export default function EntidadesPage() {
         onCancel={() => setConfirmation(null)}
         onConfirm={runConfirmation}
       />
+      {ag61Dialog}
     </OrganizacaoClientShell>
   );
 }
