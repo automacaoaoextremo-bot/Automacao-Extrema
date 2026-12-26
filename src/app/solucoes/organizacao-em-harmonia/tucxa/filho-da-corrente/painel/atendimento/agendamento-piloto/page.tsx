@@ -2729,10 +2729,15 @@ export default function AgendamentoPilotoRecepcaoPage() {
         </> : <>
         <div className="rounded-xl bg-white p-3 text-sm text-[#123D2C]"><strong>{newPerson.fullName}</strong>{newPerson.email.trim() && <p>{newPerson.email.trim()}</p>}</div>
         {newPerson.email.trim() ? <div className="grid gap-2 rounded-xl bg-white p-3 text-sm text-[#123D2C]">
-          <strong>Confirme os canais de comunicação</strong>
-          <p>Os avisos serão destinados ao e-mail informado e ao WhatsApp {canChooseReception ? "da Recepção do Tucxa" : "da pessoa logada"} (conforme o tipo de aviso e as configurações de envio).</p>
-          {newContact ? <p className="font-bold">{newContact.fullName} · {displayWhatsapp(newContact.whatsapp)}</p> : <button type="button" disabled={responsibleBusy} onClick={() => void resolveFixedContact(canChooseReception ? "reception" : "self")} className="rounded-xl border p-2">Validar WhatsApp</button>}
-          <p>O cadastro será vinculado a esse contato, sem WhatsApp próprio e sem acesso individual nesta etapa.</p>
+          <strong>Canais de comunicação</strong>
+          {newContact ? <>
+            <p>Todos os avisos serão encaminhados ao e-mail informado e ao WhatsApp {canChooseReception ? "da Recepção Tucxa" : "da pessoa logada"} · <strong>{displayWhatsapp(newContact.whatsapp)}</strong>.</p>
+            {!canChooseReception && <p className="font-bold">{newContact.fullName}</p>}
+            <p>Futuramente, no cadastro de <strong>{newPerson.fullName.trim()}</strong>, pode-se alterar o WhatsApp para envio das comunicações.</p>
+          </> : <>
+            <p>Valide o WhatsApp {canChooseReception ? "da Recepção Tucxa" : "da pessoa logada"} para confirmar os canais de comunicação.</p>
+            <button type="button" disabled={responsibleBusy} onClick={() => void resolveFixedContact(canChooseReception ? "reception" : "self")} className="rounded-xl border p-2">Validar WhatsApp</button>
+          </>}
         </div> : <>
         <fieldset className="grid gap-2" disabled={saving || responsibleBusy}>
           <legend className="mb-1 text-sm font-black text-amber-950">Qual WhatsApp receberá os avisos?</legend>
