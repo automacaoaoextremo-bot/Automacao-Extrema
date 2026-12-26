@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase-browser";
+import { ag60GroupReport, ag60Divergences, ag60Summary, ag60PrintableReport } from "@/lib/organizacao-em-harmonia/tucxa-ag60-report";
 import { firstTwoPersonNames } from "@/lib/organizacao-em-harmonia/person-display";
 
 type Row = Record<string, string | number | null>;
@@ -270,6 +271,59 @@ function printableTable(rows: Row[], title: string, grouped: boolean, orderMode:
   }).join("");
 }
 
+function Ag60ReportView({ rows }: { rows: Row[] }) {
+  const groups = ag60GroupReport(rows);
+  const stats = ag60Summary(groups);
+  const differences = ag60Divergences(groups);
+  return <div className="grid gap-4">
+    <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#F7FAF2] p-3 text-sm sm:grid-cols-4">
+      <span><strong>{stats.people}</strong> consulentes</span>
+      <span className="text-green-800"><strong>{stats.correct}</strong> corretos</span>
+      <span className="text-red-800"><strong>{stats.divergent}</strong> divergentes</span>
+      <span className="text-amber-800"><strong>{stats.missing}</strong> sem padrão</span>
+      <span><strong>{stats.ineligible}</strong> sem histórico elegível</span>
+      <span><strong>{stats.valid}</strong> agendamentos válidos</span>
+      <span><strong>{stats.attended}</strong> comparecimentos registrados</span>
+    </div>
+    {groups.map(group => <section key={group.id} className="min-w-0 overflow-hidden rounded-xl border border-[#123D2C]/15">
+      <div className="grid gap-1 bg-[#F7FAF2] p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="font-black text-[#123D2C]">{group.name}<div className="break-all text-[10px] font-normal text-slate-500">ID: {group.id}</div></div>
+          <span className={`rounded-full px-2 py-1 text-xs font-bold ${group.status === "Correto" ? "bg-green-100 text-green-800" : group.status === "Sem histórico elegível" ? "bg-slate-100 text-slate-700" : "bg-amber-100 text-amber-900"}`}>{group.status}</span>
+        </div>
+        <div className="grid gap-1 text-sm sm:grid-cols-2">
+          <div><strong>Padrão atual:</strong> {group.current} ({group.currentCount})</div>
+          <div><strong>Mais agendada elegível:</strong> {group.recommended} ({group.recommendedCount}){group.tie ? " · Empate" : ""}</div>
+        </div>
+      </div>
+      <div className="divide-y divide-[#123D2C]/10">
+        {group.rows.map(row => <div key={String(row["ID entidade"] || "sem-entidade")} className="grid gap-2 p-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+          <div className="min-w-0">
+            <strong className="break-words">{row.Entidade}</strong>
+            <p className="text-xs text-slate-600">{row.Critério}</p>
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+              <span><strong>{row["Agendamentos válidos"]}</strong> agend.</span>
+              <span><strong>{row["Comparecimentos registrados"]}</strong> comparec.</span>
+              <span><strong>{row.Cancelamentos}</strong> cancel.</span>
+            </div>
+          </div>
+          <div className="min-w-0 break-words text-sm"><span className="font-semibold">Datas e situação:</span> {row["Datas e situação"] || "—"}</div>
+        </div>)}
+      </div>
+    </section>)}
+    <section className="min-w-0 rounded-xl border border-amber-200 bg-amber-50 p-3">
+      <h3 className="mb-2 font-black text-[#123D2C]">Consulentes com padrão divergente ou não definido ({differences.length})</h3>
+      {!differences.length && <p className="text-sm">Nenhuma divergência nesta consulta.</p>}
+      <div className="grid gap-2">
+        {differences.map(group => <div key={group.id} className="grid gap-1 rounded-lg bg-white p-3 text-sm">
+          <strong>{group.name}</strong><span className="break-all text-[10px] text-slate-500">ID: {group.id}</span>
+          <span>{group.status} · {group.current} ({group.currentCount}) → {group.recommended} ({group.recommendedCount})</span>
+        </div>)}
+      </div>
+    </section>
+  </div>;
+}
+
 export function TucxaPilotReports() {
   const [kind, setKind] = useState("atendimentos");
   const [defaultStatus, setDefaultStatus] = useState("all");
@@ -318,6 +372,7 @@ export function TucxaPilotReports() {
 
   async function load() {
     setError("");
+    setRows([]);
     setLoading(true);
     try {
       const { data } = await supabaseBrowser.auth.getSession();
@@ -345,6 +400,8 @@ export function TucxaPilotReports() {
       const json = await response.json();
       if (!response.ok) return setError(json.error || "Falha ao gerar relatório.");
       setRows(json.rows || []);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Falha ao gerar relatório.");
     } finally {
       setLoading(false);
     }
@@ -394,12 +451,12 @@ export function TucxaPilotReports() {
       <div className="grid gap-3 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10 lg:grid-cols-4">
         <label className="grid gap-1 text-sm font-bold">
           <span>Relatório</span>
-          <select value={kind} onChange={(event) => changeKind(event.target.value)} className="min-w-0 w-full rounded-xl border p-3 font-normal">
+          <select value={kind} disabled={loading} onChange={(event) => changeKind(event.target.value)} className="min-w-0 w-full rounded-xl border p-3 font-normal">
             <option value="atendimentos">Atendimentos</option>
             <option value="caderno">Caderno da Triagem · Data / Entidade / Consulentes</option>
             <option value="sem_whatsapp_terceiros">Consulentes sem WhatsApp · agendados por outra pessoa</option>
             <option value="consulentes">Consulentes</option>
-            <option value="entidade_padrao">Consulentes · Entidade padrão x histórico</option>
+            <option value="entidade_padrao">Consulentes · Entidade padrão x histórico detalhado</option>
             <option value="entidades">Entidades / Cavalinhos</option>
             <option value="disponibilidade">Disponibilidade por data ou período</option>
             <option value="semanas_entidades">Semanas do mês · Entidades e Linhas</option>
@@ -419,7 +476,7 @@ export function TucxaPilotReports() {
         <button onClick={() => void load()} disabled={loading} className="self-end rounded-xl bg-[#123D2C] p-3 font-black text-white disabled:opacity-60">{loading ? "Consultando..." : "Consultar"}</button>
       </div>
 
-      {kind === "entidade_padrao" && <p className="rounded-xl bg-emerald-50 p-3 text-sm">Histórico até hoje: agendamentos elegíveis, inclusive faltas; exclui cancelados, arquivados, testes identificados, Passes e Primeira Vez. Em empate, preserva o padrão atual se estiver entre os mais frequentes. Consulte novamente após regularizar.</p>}
+      {kind === "entidade_padrao" && <p className="rounded-xl bg-emerald-50 p-3 text-sm">Histórico até hoje, por consulente e entidade. Cancelamentos aparecem sem contar na frequência; comparecimentos são aqueles registrados no sistema. Passes define o padrão somente sem entidade regular elegível; Primeira Vez e entidades indisponíveis não definem o padrão. Em empate, preserva o padrão atual se estiver entre as mais frequentes.</p>}
       {kind === "caderno" && <label className="grid gap-1 text-sm font-bold">Ordem de exibição e impressão das Entidades
         <select value={reportOrderMode} onChange={(event) => setReportOrderMode(event.target.value as "alphabetical" | "custom")} className="rounded-xl border p-3 font-normal">
           <option value="alphabetical">Alfabética</option>
@@ -469,7 +526,21 @@ export function TucxaPilotReports() {
             .row-note{margin-top:2px;font-size:8px;color:#555}
             .dual-label{font-size:8px;font-weight:600;color:#234d36;display:inline}
             .cancelled-row .consulente-name{text-decoration:line-through;color:#777}
-          </style></head><body>${printableTable(rows, "TUCXA · Relatório", kind === "caderno", reportOrderMode)}</body></html>`);
+            .ag60-summary{font-size:10px;line-height:1.45;margin:4px 0 8px}
+            .ag60-person{margin:10px 0 12px;break-inside:auto}
+            .ag60-person h2,.ag60-differences h2{font-size:13px;color:#123d2c;margin:0 0 3px;break-after:avoid;page-break-after:avoid}
+            .ag60-person h2 small{font-size:8px;font-weight:normal;color:#555;overflow-wrap:anywhere}
+            .ag60-meta{font-size:10px;background:#f1f6ef;padding:5px;margin-bottom:3px;break-after:avoid;page-break-after:avoid}
+            .ag60-details{table-layout:fixed;width:100%}
+            .ag60-details thead{display:table-header-group}
+            .ag60-details th{background:#f3f6ef}
+            .ag60-details td{vertical-align:top;overflow-wrap:anywhere}
+            .ag60-person .ag60-details th:nth-child(1){width:23%}
+            .ag60-person .ag60-details th:nth-child(2),.ag60-person .ag60-details th:nth-child(3),.ag60-person .ag60-details th:nth-child(4){width:10%}
+            .ag60-criterion{font-size:8px;color:#555;margin-top:2px}
+            .ag60-differences{break-before:page;page-break-before:always}
+
+          </style></head><body>${kind === "entidade_padrao" ? ag60PrintableReport(rows) : printableTable(rows, "TUCXA · Relatório", kind === "caderno", reportOrderMode)}</body></html>`);
           report.document.close(); report.focus(); window.setTimeout(() => report.print(), 250);
         }} className="rounded-xl border bg-white px-4 py-2 font-black">PDF / Imprimir</button>
         <button onClick={exportCsv} className="rounded-xl border bg-white px-4 py-2 font-black">CSV</button>
@@ -477,7 +548,7 @@ export function TucxaPilotReports() {
         <button onClick={async () => {
           if (!rows.length) return setError("Faça uma consulta antes de abrir o Google Sheets.");
           const headers = visibleHeaders(rows[0]);
-          const tsv = [headers.join("\t"), ...rows.map((row) => headers.map((key) => reportValue(key, row[key]).replaceAll("\t", " ")).join("\t"))].join("\n");
+          const tsv = [headers.join("\t"), ...rows.map((row) => headers.map((key) => safeExportCell(reportValue(key, row[key])).replace(/[\t\r\n]/g, " ")).join("\t"))].join("\n");
           await navigator.clipboard?.writeText(tsv); window.open("https://sheets.new", "_blank", "noopener,noreferrer"); setError("");
         }} className="rounded-xl border bg-white px-4 py-2 font-black">Abrir Google Sheets</button>
       </div>
@@ -554,7 +625,9 @@ export function TucxaPilotReports() {
           </div>
         )}
 
-        {rows.length > 0 && kind !== "caderno" && (
+        {rows.length > 0 && kind === "entidade_padrao" && <Ag60ReportView rows={rows} />}
+
+        {rows.length > 0 && kind !== "caderno" && kind !== "entidade_padrao" && (
           <table className="min-w-full text-sm">
             <thead><tr>{visibleHeaders(rows[0]).map((header) => <th key={header} className="border-b p-2 text-left">{header}</th>)}{kind === "sem_whatsapp_terceiros" && <th className="border-b p-2 text-left">Ação</th>}</tr></thead>
             <tbody>{rows.map((row, index) => <tr key={index}>{visibleHeaders(rows[0]).map((header) => <td key={header} className={`border-b p-2 ${header === "Consulente" && ["cancelado", "Trocou de Entidade", "Reagendado"].includes(String(row.Status)) ? "line-through text-slate-500" : ""}`}>{reportValue(header, row[header])}</td>)}{kind === "sem_whatsapp_terceiros" && <td className="border-b p-2"><button type="button" onClick={() => {

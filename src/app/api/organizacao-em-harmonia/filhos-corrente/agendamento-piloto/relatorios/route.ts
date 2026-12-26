@@ -1,3 +1,4 @@
+import { ag60MapReportRow, ag60GroupReport } from "@/lib/organizacao-em-harmonia/tucxa-ag60-report";
 import { AG41_MOVEMENT_SELECT, movementDescription, movementLabel } from "@/lib/organizacao-em-harmonia/tucxa-ag41-history";
 import { isArchived, bookingOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
@@ -187,17 +188,20 @@ export async function GET(request: Request) {
 
     if (kind === "entidade_padrao") {
       const status = text(url.searchParams.get("status"));
-      const source = await reportPages<DbRow>((from,to) => supabaseAdmin.rpc("oh_ag59_entity_defaults", { p_org: context.organizationId }).order("person_id").range(from,to));
-      const rows = source.filter(item => (!person || text(item.full_name).toLocaleLowerCase("pt-BR").includes(person))
-        && (!status || status === "all" || item.status === status))
-        .sort((a,b) => text(a.full_name).localeCompare(text(b.full_name), "pt-BR") || text(a.person_id).localeCompare(text(b.person_id)))
-        .map(item => ({
-          "Consulente": text(item.full_name), "Entidade padrão atual": text(item.current_name) || "—",
-          "Entidade mais agendada": text(item.recommended_name) || "—", "Agend. padrão atual": Number(item.current_count),
-          "Agend. mais frequente": Number(item.recommended_count), "Total elegível": Number(item.total_count),
-          "Empate": Number(item.tied_count) > 1 ? "Sim" : "Não", "Último agendamento": text(item.last_date),
-          "Status": text(item.status), "ID consulente": text(item.person_id),
-        }));
+      const { data, error } = await supabaseAdmin.rpc("oh_ag60_report_snapshot", {
+        p_org: context.organizationId, p_person: person, p_status: status,
+      });
+      if (error) {
+        if (error.message.includes("AG60_REPORT_LIMIT")) return NextResponse.json({ error: "Muitos resultados. Refine a consulta por nome ou situação." }, { status: 400 });
+        throw error;
+      }
+      if (!Array.isArray(data)) throw new Error("AG60: formato de relatório inválido.");
+      const rows = (data as DbRow[]).sort((a,b) => text(a.full_name).localeCompare(text(b.full_name), "pt-BR") || text(a.person_id).localeCompare(text(b.person_id))
+          || Number(b.valid_count) - Number(a.valid_count) || text(a.entity_name).localeCompare(text(b.entity_name), "pt-BR")
+          || text(a.entity_id).localeCompare(text(b.entity_id)))
+        .map(ag60MapReportRow);
+      // Validação defensiva do snapshot completo antes de enviar à tela.
+      ag60GroupReport(rows);
       return NextResponse.json({ ok: true, rows }, { headers: { "Cache-Control": "no-store" } });
     }
 
