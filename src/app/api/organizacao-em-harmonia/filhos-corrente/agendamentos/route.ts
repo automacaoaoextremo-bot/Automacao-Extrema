@@ -1,3 +1,5 @@
+import { currentPilotReception } from "@/lib/organizacao-em-harmonia/tucxa-appointment-pilot";
+import { AG57_RECEPTION_PHONE, ag57Name, ag57Phone } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -699,6 +701,11 @@ function reservationError(error: unknown) {
   if (message.includes("NO_AVAILABILITY")) return { status: 409, message: "A última vaga deste período acabou de ser preenchida." };
   if (message.includes("DUPLICATE_APPOINTMENT")) return { status: 409, message: "Já existe um agendamento ativo para esta pessoa neste dia e período." };
   if (message.includes("APPOINTMENT_NOT_FOUND")) return { status: 404, message: "Agendamento não localizado." };
+  if (message.includes("AG57_PHONE_OCCUPIED")) return { status: 409, message: "WhatsApp já cadastrado, inclusive em cadastro inativo. Pesquise novamente; nenhum cadastro duplicado foi criado." };
+  if (message.includes("AG57_EMAIL_OCCUPIED")) return { status: 409, message: "E-mail já utilizado. Confira o cadastro existente." };
+  if (message.includes("AG57_PHONE_INVALID") || message.includes("AG57_INVALID")) return { status: 400, message: "Informe nome completo e WhatsApp próprio válido, com DDD, diferente do institucional." };
+  if (message.includes("AG57_ACCOUNT_REVIEW")) return { status: 409, message: "Cadastro individual gravado, mas o acesso requer revisão na Base Única. Não crie outro cadastro; pesquise pelo WhatsApp." };
+  if (message.includes("AG57_ACTOR")) return { status: 403, message: "Seu vínculo institucional não está ativo." };
   if (message.includes("PHONE_DDD_REQUIRED")) return { status: 409, message: "Encontramos mais de um cadastro com esse número sem DDD. Informe também o DDD." };
   if (message.includes("RECURRENCE_LIMIT:")) return { status: 409, message: `A configuração permite no máximo ${message.split(":")[1] || "o número definido"} ocorrência(s) por série.` };
   if (message.includes("RECURRENCE_PERIODS_UNAVAILABLE")) return { status: 409, message: "Não existem datas futuras suficientes com o mesmo dia e período para completar a recorrência." };
@@ -1094,6 +1101,7 @@ async function createReceptionPerson(
   canScheduleConsulente: boolean,
 ) {
   if (!canScheduleConsulente) throw new Error("PERMISSION_DENIED");
+  const assisted = body.ag57Assisted === true;
   const fullName = asText(body.fullName);
   const whatsapp = normalizePhone(body.whatsapp);
   const birthDate = asText(body.birthDate);
@@ -1101,14 +1109,15 @@ async function createReceptionPerson(
   const email = rawEmail ? realNotificationEmail(rawEmail) : "";
   const password = asText(body.password);
   const privacyAccepted = body.privacyAccepted === true;
-  if (!fullName || /\p{N}/u.test(fullName)) throw new Error("Informe o nome completo do Consulente, sem números.");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) throw new Error("Informe a data de nascimento do Consulente.");
+  if (!fullName || /\p{N}/u.test(fullName) || (assisted && !ag57Name(fullName))) throw new Error("Informe o nome completo do Consulente, sem números.");
+  if ((!assisted || birthDate) && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) throw new Error("Informe a data de nascimento do Consulente.");
   if (rawEmail && !email) throw new Error("Confira o e-mail informado.");
+  if (whatsapp === AG57_RECEPTION_PHONE || (assisted && !ag57Phone(body.whatsapp))) throw new Error("AG57_PHONE_INVALID");
   if (whatsapp.length !== 11) throw new Error("Informe o WhatsApp próprio com DDD ou utilize o cadastro com responsável.");
   if (whatsapp && password.length < 8) throw new Error("Defina uma senha temporária com pelo menos 8 caracteres.");
   if (!privacyAccepted) throw new Error("Confirme a ciência do Aviso de Privacidade.");
 
-  if (whatsapp) {
+  if (whatsapp && !assisted) {
     const existingLookup = await findPersonByPhone(context.organizationId, whatsapp);
     if (existingLookup.ambiguous) throw new Error("PHONE_DDD_REQUIRED");
     if (existingLookup.person?.id) {
@@ -1116,6 +1125,7 @@ async function createReceptionPerson(
     }
   }
 
+  if (!assisted) {
   const { data: sameIdentity, error: sameIdentityError } = await supabaseAdmin
     .from("oh_people")
     .select("id, full_name, whatsapp, email, notification_email, active, auth_user_id, birth_date")
@@ -1127,10 +1137,17 @@ async function createReceptionPerson(
     .maybeSingle();
   if (sameIdentityError) throw sameIdentityError;
   if (sameIdentity?.id) return { person: sameIdentity, access: null as ReceptionAccountAccess | null };
+  }
 
   const now = new Date().toISOString();
   const authEmail = whatsapp ? (email || syntheticEmailFromPhone(whatsapp)) : (email || null);
-  const { data, error } = await supabaseAdmin
+  const selection = "id, full_name, whatsapp, email, notification_email, active, auth_user_id, birth_date";
+  const createdId = assisted ? await supabaseAdmin.rpc("oh_ag57_create_own", {
+    p_org: context.organizationId, p_actor: context.personId, p_name: fullName, p_phone: whatsapp,
+    p_email: email, p_auth_email: authEmail, p_birth: birthDate || null,
+  }) : null;
+  if (createdId?.error) throw createdId.error;
+  const { data, error } = createdId ? await supabaseAdmin.from("oh_people").select(selection).eq("organization_id", context.organizationId).eq("id", createdId.data).single() : await supabaseAdmin
     .from("oh_people")
     .insert({
       organization_id: context.organizationId,
@@ -1163,6 +1180,14 @@ async function createReceptionPerson(
     whatsapp,
     email,
     password,
+  }).catch(error => {
+    if (assisted) {
+      // A identidade pode ter sido gravada, mas Auth/membership são operações distintas.
+      // Não apagar nem repetir automaticamente: uma conta Auth pode já existir.
+      console.error("[TUCXA AG57 provisionamento]", { personId: data.id, code: asText(asRecord(error).code) });
+      throw new Error("AG57_ACCOUNT_REVIEW");
+    }
+    throw error;
   });
   const login = whatsapp;
   const message = [
@@ -1363,7 +1388,9 @@ export async function POST(request: Request) {
     const currentBundle = await bundle(context);
 
     if (action === "search-consulente") {
-      if (!currentBundle.profile.canScheduleConsulente) return jsonError("Seu perfil não possui função autorizada para agendar Consulentes.", 403, code);
+      const pilot = body.ag57Assisted === true ? await currentPilotReception(request) : null;
+      const pilotAuthorized = pilot?.canManage === true && pilot.organizationId === context.organizationId && pilot.personId === context.personId;
+      if (!currentBundle.profile.canScheduleConsulente && !pilotAuthorized) return jsonError("Seu perfil não possui função autorizada para agendar Consulentes.", 403, code);
       const query = asText(body.query) || asText(body.whatsapp);
       const normalizedPhone = normalizePhone(query);
       // A busca por um telefone local sem DDD não pode selecionar outra identidade
@@ -1373,6 +1400,19 @@ export async function POST(request: Request) {
         return jsonError("Informe o DDD e o número completo do celular para continuar.", 400, code);
       }
 
+      if (pilotAuthorized && onlyPhoneCharacters && normalizedPhone.length >= 10) {
+        const mobile = ag57Phone(query);
+        if (!mobile) return jsonError("Informe um celular válido com DDD.", 400, code);
+        const result = await supabaseAdmin.rpc("oh_ag57_phone_lookup", { p_org: context.organizationId, p_phone: mobile });
+        if (result.error) throw result.error;
+        const matches = Array.isArray(result.data) ? result.data : [];
+        if (matches.length > 1 || (matches.length === 1 && (matches[0].active !== true || matches[0].phone !== mobile))) {
+          return jsonError("WhatsApp duplicado, inativo ou divergente. Revise a Base Única antes de continuar.", 409, code);
+        }
+        if (!matches.length) return NextResponse.json({ ok: true, found: false, people: [] });
+        const person = { id: matches[0].id, fullName: matches[0].full_name, whatsapp: mobile, email: "" };
+        return NextResponse.json({ ok: true, found: true, person, people: [person] });
+      }
       if (normalizedPhone.length >= 10) {
         const lookup = await findPersonByPhone(context.organizationId, query);
         if (lookup.matches.length > 1) {
@@ -1404,7 +1444,19 @@ export async function POST(request: Request) {
     }
 
     if (action === "create-consulente") {
-      const created = await createReceptionPerson(context, body, currentBundle.profile.canScheduleConsulente);
+      const pilot = body.ag57Assisted === true ? await currentPilotReception(request) : null;
+      const pilotAuthorized = pilot?.canManage === true && pilot.organizationId === context.organizationId && pilot.personId === context.personId;
+      if (body.ag57Assisted === true && (!pilotAuthorized || (body.ag57Responsible === true && pilot?.excessRole !== "recepcao"))) {
+        return jsonError("Esta modalidade de cadastro não está disponível para sua função.", 403, code);
+      }
+      if (body.ag57Assisted === true) {
+        if (!ag57Name(body.fullName) || !ag57Phone(body.whatsapp) || ag57Phone(body.whatsapp) === AG57_RECEPTION_PHONE ||
+            (asText(body.email) && !realNotificationEmail(body.email)) ||
+            asText(body.password).length < 8 || body.privacyAccepted !== true) {
+          return jsonError("Confira nome completo sem números, WhatsApp próprio com DDD, senha e ciência do Aviso de Privacidade.", 400, code);
+        }
+      }
+      const created = await createReceptionPerson(context, body, currentBundle.profile.canScheduleConsulente || pilotAuthorized);
       return NextResponse.json({
         ok: true,
         person: {

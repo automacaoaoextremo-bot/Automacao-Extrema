@@ -1,3 +1,4 @@
+import { AG57_RECEPTION_PHONE, ag57InstitutionalQuery, ag57Modes, ag57Name, ag57Phone } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 import {resolveRecipients,recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import {conflict,validSize} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { transferEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag48";
@@ -1941,10 +1942,10 @@ export async function POST(request: Request) {
       const { error: contactUpdateError } = await supabaseAdmin
         .from("oh_consulente_appointments")
         .update({
-          source_contact_person_id: person.id,
+          source_contact_person_id: contactMode === "alternate" ? person.id : (recipient?.recipient_id || person.id),
           notification_contact_type: notificationType,
           notification_contact_name: notificationName,
-          notification_contact_relationship: contactMode === "alternate" ? (alternateContactRelationship || null) : null,
+          notification_contact_relationship: contactMode === "alternate" ? (alternateContactRelationship || null) : (notificationType === "alternate" ? "Responsável" : null),
           notification_contact_whatsapp: notificationPhone || null,
           updated_at: new Date().toISOString(),
         })
@@ -3508,16 +3509,69 @@ export async function POST(request: Request) {
       if(error)return NextResponse.json({error:"Exclusão não realizada. Confira agendamentos, vínculos, conta de acesso e demais dependências."},{status:409});
       return NextResponse.json({ok:true});
     }
-    if(action==="ag50-new"){
-      const email=asText(body.email).toLowerCase();
-      if(email && !/^\S+@\S+\.\S+$/.test(email))return NextResponse.json({error:"E-mail inválido."},{status:400});
-      const name=asText(body.fullName);
-      if(!/^\S+\s+\S+/.test(name)||name.length>160||/\p{N}/u.test(name)||body.privacyAccepted!==true)
-        return NextResponse.json({error:"Confira nome completo e autorização."},{status:400});
-      if(body.contact!=="recepcao")return NextResponse.json({error:"Confirme o responsável Recepção TUCXA."},{status:400});
-      const {data,error}=await supabaseAdmin.rpc("oh_ag54_new",{p_org:context.organizationId,p_actor:context.personId,p_name:name,p_email:email});
-      if(error)throw error;
-      return NextResponse.json({ok:true,person:{id:data,fullName:name,whatsapp:"",email,contact:"recepcao"}});
+    if (action === "ag57-contact-lookup") {
+      const mode = asText(body.mode);
+      const reception = context.excessRole === "recepcao";
+      if (!reception || !["responsible", "reception"].includes(mode)) {
+        return NextResponse.json({ error: "A escolha de responsável ou da Recepção exige a Função Recepção ativa." }, { status: 403 });
+      }
+      const query = asText(body.query);
+      const phone = mode === "reception" && ag57InstitutionalQuery(query) ? AG57_RECEPTION_PHONE : ag57Phone(query);
+      if (!phone || (mode === "reception" && phone !== AG57_RECEPTION_PHONE) || (mode === "responsible" && phone === AG57_RECEPTION_PHONE)) {
+        return NextResponse.json({ error: mode === "reception" ? "Informe Recepção do Tucxa ou (19) 98904-5150." : "Informe o celular do responsável com DDD. Para o número institucional, use a opção Recepção." }, { status: 400 });
+      }
+      const { data, error } = await supabaseAdmin.rpc("oh_ag57_phone_lookup", { p_org: context.organizationId, p_phone: phone });
+      if (error) throw error;
+      const matches = Array.isArray(data) ? data : [];
+      if (matches.length > 1 || (matches.length === 1 && (matches[0].active !== true || matches[0].phone !== phone))) {
+        return NextResponse.json({ error: "WhatsApp duplicado, inativo ou divergente. Revise a Base Única antes de continuar." }, { status: 409 });
+      }
+      if (!matches.length && mode === "reception") return NextResponse.json({ error: "Cadastro institucional da Recepção não encontrado. Revise a Base Única." }, { status: 409 });
+      const person = matches[0];
+      if (person && mode === "reception" && !ag57InstitutionalQuery(asText(person.full_name))) {
+        return NextResponse.json({ error: "O celular institucional está atribuído a outro nome. Revise o cadastro da Recepção na Base Única." }, { status: 409 });
+      }
+      return NextResponse.json({ ok: true, found: !!person, phone, person: person ? { id: person.id, fullName: person.full_name, whatsapp: phone } : null });
+    }
+    if (action === "ag57-create-dependent") {
+      const mode = asText(body.mode);
+      const reception = context.excessRole === "recepcao";
+      if (!ag57Modes(reception).some(value => value === mode) || mode === "own") {
+        return NextResponse.json({ error: "Seu perfil não pode escolher esse tipo de responsável. Atualize a sessão." }, { status: 403 });
+      }
+      const name = asText(body.fullName).replace(/\s+/g, " ");
+      const email = asText(body.email).toLowerCase();
+      const contactId = mode === "self" ? context.personId : asText(body.contactId);
+      const contactPhone = mode === "self" ? "" : ag57Phone(body.contactPhone);
+      const relation = mode === "reception" ? "Responsabilidade da Recepção" : mode === "self" ? "Pessoa sob responsabilidade" : asText(body.relationship);
+      if (!ag57Name(name) || body.privacyAccepted !== true || (email && !/^\S+@\S+\.\S+$/.test(email)) ||
+          !/^[0-9a-f-]{36}$/i.test(contactId) || (mode !== "self" && !contactPhone) || !relation || relation.length > 80) {
+        return NextResponse.json({ error: "Confira nome completo sem números, responsável confirmado, vínculo, e ciência do Aviso de Privacidade." }, { status: 400 });
+      }
+      const { data, error } = await supabaseAdmin.rpc("oh_ag57_create_dependent", {
+        p_org: context.organizationId, p_actor: context.personId, p_name: name, p_email: email,
+        p_mode: mode, p_contact: contactId, p_phone: contactPhone, p_relation: relation,
+      });
+      if (error) {
+        const messages: Record<string, string> = {
+          AG57_ROLE: "Sua função não permite este responsável. Atualize a sessão.",
+          AG57_ACTOR: "Seu cadastro ou vínculo institucional não está ativo.",
+          AG57_CONTACT: "O responsável precisa ter WhatsApp próprio válido e cadastro ativo.",
+          AG57_CONTACT_CHANGED: "O WhatsApp do responsável mudou. Pesquise novamente.",
+          AG57_PHONE_OCCUPIED: "WhatsApp duplicado ou divergente. Revise a Base Única.",
+          AG57_NAME_REVIEW: "Já há uma pessoa com esse nome neste vínculo. Confira o cadastro existente antes de criar outro.",
+          AG57_INVALID: "Confira os dados do consulente.",
+          AG57_RELATION: "Informe o tipo de vínculo.",
+        };
+        const specific = Object.keys(messages).find(key => error.message.includes(key));
+        if (specific) return NextResponse.json({ error: messages[specific] }, { status: specific === "AG57_ROLE" || specific === "AG57_ACTOR" ? 403 : 409 });
+        throw error;
+      }
+      return NextResponse.json({ ok: true, person: { id: data, fullName: name, whatsapp: "", email, contact: contactId } });
+    }
+    if (action === "ag50-new") {
+      // A tela antiga escolhia Recepção implicitamente. Não permitir mais esse atalho.
+      return NextResponse.json({ error: "Atualize a página e escolha um responsável no novo cadastro assistido." }, { status: 409 });
     }
     if (action === "update-consulente") {
       const personId = asText(body.personId);
