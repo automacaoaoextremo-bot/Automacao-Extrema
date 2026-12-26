@@ -1,3 +1,4 @@
+import { Ag61Conflict, ag61Apply, ag61IsTucxa, ag61Preview, ag61ResultMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag61-server";
 import { NextResponse } from "next/server";
 import { hasReceptionFunction, normalizeReceptionSchedule, receptionScheduleIsValid } from "@/lib/organizacao-em-harmonia/tucxa-reception-schedule";
 import nodemailer from "nodemailer";
@@ -494,7 +495,7 @@ async function deleteRole(organizationId: string, body: Record<string, unknown>)
   if (error) throw error;
 }
 
-async function upsertEntity(organizationId: string, body: Record<string, unknown>) {
+async function upsertEntity(organizationId: string, actorId: string, body: Record<string, unknown>): Promise<Record<string,unknown>> {
   const entityId = asText(body.entityId ?? body.id);
   const name = asText(body.name);
   if (!name) throw new Error("Informe o nome da entidade.");
@@ -530,20 +531,25 @@ async function upsertEntity(organizationId: string, body: Record<string, unknown
   };
 
   if (entityId) {
+    if ((!payload.active || !payload.appointment_enabled) && await ag61IsTucxa(organizationId)) {
+      const result=await ag61Apply({organizationId,entityId,actorId,source:"base-unica",patch:payload,confirmation:body.ag61Confirmation});
+      return {message:"Entidade salva como indisponível para agendamentos."+ag61ResultMessage(result.quantity,result.futureAppointments)};
+    }
     const { error } = await supabaseAdmin
       .from("oh_spiritual_entities")
       .update(payload)
       .eq("id", entityId)
       .eq("organization_id", organizationId);
     if (error) throw error;
-    return;
+    return {};
   }
 
   const { error } = await supabaseAdmin.from("oh_spiritual_entities").insert(payload);
   if (error) throw error;
+  return {};
 }
 
-async function toggleEntity(organizationId: string, body: Record<string, unknown>) {
+async function toggleEntity(organizationId: string, actorId: string, body: Record<string, unknown>): Promise<Record<string,unknown>> {
   const entityId = asText(body.entityId);
   const active = asBool(body.active, true);
   if (!entityId) throw new Error("Entidade não informada.");
@@ -562,6 +568,10 @@ async function toggleEntity(organizationId: string, body: Record<string, unknown
     throw new Error("Defina pelo menos um dia de atendimento antes de ativar esta entidade.");
   }
 
+  if (!active && await ag61IsTucxa(organizationId)) {
+    const result=await ag61Apply({organizationId,entityId,actorId,source:"base-unica",patch:{active:false,appointment_enabled:false},confirmation:body.ag61Confirmation});
+    return {message:"Entidade inativada. O histórico foi preservado."+ag61ResultMessage(result.quantity,result.futureAppointments)};
+  }
   const { error } = await supabaseAdmin
     .from("oh_spiritual_entities")
     .update({
@@ -572,9 +582,10 @@ async function toggleEntity(organizationId: string, body: Record<string, unknown
     .eq("id", entityId)
     .eq("organization_id", organizationId);
   if (error) throw error;
+  return {};
 }
 
-async function deleteEntity(organizationId: string, body: Record<string, unknown>) {
+async function deleteEntity(organizationId: string, actorId: string, body: Record<string, unknown>) {
   const entityId = asText(body.entityId);
   if (!entityId) throw new Error("Entidade não informada.");
 
@@ -606,6 +617,13 @@ async function deleteEntity(organizationId: string, body: Record<string, unknown
   if (recommendationError) throw recommendationError;
 
   const historyCount = Number(attendanceCount ?? 0) + Number(recommendationCount ?? 0);
+  const isTucxa=await ag61IsTucxa(organizationId);
+  const impact=isTucxa ? await ag61Preview(organizationId,entityId) : null;
+  if (isTucxa && (historyCount>0 || (impact?.quantity ?? 0)>0 || (impact?.futureAppointments ?? 0)>0)) {
+    const result=await ag61Apply({organizationId,entityId,actorId,source:"base-unica",patch:{active:false,appointment_enabled:false},confirmation:body.ag61Confirmation});
+    return {entityDeleteMode:"inactivated",entityDeleteHistoryCount:historyCount,
+      message:`${asText(entity.name) || "Entidade"} foi apenas inativada para preservar os vínculos e o histórico.`+ag61ResultMessage(result.quantity,result.futureAppointments)};
+  }
   if (historyCount > 0) {
     const { error: deactivateError } = await supabaseAdmin
       .from("oh_spiritual_entities")
@@ -1396,11 +1414,11 @@ export async function POST(request: Request) {
     } else if (action === "deleteRole") {
       await deleteRole(auth.context.organizationId, body);
     } else if (action === "upsertEntity") {
-      await upsertEntity(auth.context.organizationId, body);
+      actionResult = await upsertEntity(auth.context.organizationId, auth.context.user.id, body);
     } else if (action === "toggleEntity") {
-      await toggleEntity(auth.context.organizationId, body);
+      actionResult = await toggleEntity(auth.context.organizationId, auth.context.user.id, body);
     } else if (action === "deleteEntity") {
-      actionResult = await deleteEntity(auth.context.organizationId, body);
+      actionResult = await deleteEntity(auth.context.organizationId, auth.context.user.id, body);
     } else if (action === "upsertLocation") {
       await upsertLocation(auth.context.organizationId, body);
     } else if (action === "deleteLocation") {
@@ -1414,6 +1432,9 @@ export async function POST(request: Request) {
     const payload = await listPayload(auth.context.organizationId);
     return NextResponse.json({ ok: true, ...actionResult, ...payload });
   } catch (error) {
+    if (error instanceof Ag61Conflict) return NextResponse.json({error:error.message,ag61Impact:error.impact},{status:409});
+    if (asText(asRecord(error).message).includes("AG61_PENDING_DEFAULTS")) return NextResponse.json({error:"Existem consulentes vinculados. Reabra a inativação e confira o impacto."},{status:409});
+    if (asText(asRecord(error).message).includes("AG61_ENTITY_HISTORY_PROTECTED")) return NextResponse.json({error:"A entidade possui histórico. Reabra a operação para inativar preservando os registros."},{status:409});
     return NextResponse.json({ error: errorToMessage(error, "Erro ao salvar Base Única.") }, { status: 500 });
   }
 }

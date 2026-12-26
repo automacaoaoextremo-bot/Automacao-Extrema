@@ -293,7 +293,7 @@ function Ag60ReportView({ rows }: { rows: Row[] }) {
         </div>
         <div className="grid gap-1 text-sm sm:grid-cols-2">
           <div><strong>Padrão atual:</strong> {group.current} ({group.currentCount})</div>
-          <div><strong>Mais agendada elegível:</strong> {group.recommended} ({group.recommendedCount}){group.tie ? " · Empate" : ""}</div>
+          <div><strong>Entidade recomendada:</strong> {group.recommended} ({group.recommendedCount}){group.tie ? " · Empate" : ""}</div>
         </div>
       </div>
       <div className="divide-y divide-[#123D2C]/10">
@@ -476,7 +476,7 @@ export function TucxaPilotReports() {
         <button onClick={() => void load()} disabled={loading} className="self-end rounded-xl bg-[#123D2C] p-3 font-black text-white disabled:opacity-60">{loading ? "Consultando..." : "Consultar"}</button>
       </div>
 
-      {kind === "entidade_padrao" && <p className="rounded-xl bg-emerald-50 p-3 text-sm">Histórico até hoje, por consulente e entidade. Cancelamentos aparecem sem contar na frequência; comparecimentos são aqueles registrados no sistema. Passes define o padrão somente sem entidade regular elegível; Primeira Vez e entidades indisponíveis não definem o padrão. Em empate, preserva o padrão atual se estiver entre as mais frequentes.</p>}
+      {kind === "entidade_padrao" && <p className="rounded-xl bg-emerald-50 p-3 text-sm">Histórico até hoje, por consulente e entidade. Cancelamentos aparecem sem contar na frequência; comparecimentos são aqueles registrados no sistema. Entidades regulares ativas e habilitadas do histórico têm prioridade. Passes é recomendado se todos os agendamentos válidos forem de Passes ou se não houver entidade regular ativa no histórico após indisponibilidade da entidade regular. Passes com zero agendamentos indica contingência sem histórico próprio. Primeira Vez não define padrão permanente; casos sem outra entidade identificada exigem revisão. Em empate, preserva o padrão atual se estiver entre as mais frequentes.</p>}
       {kind === "caderno" && <label className="grid gap-1 text-sm font-bold">Ordem de exibição e impressão das Entidades
         <select value={reportOrderMode} onChange={(event) => setReportOrderMode(event.target.value as "alphabetical" | "custom")} className="rounded-xl border p-3 font-normal">
           <option value="alphabetical">Alfabética</option>
