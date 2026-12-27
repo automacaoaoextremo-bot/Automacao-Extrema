@@ -1,3 +1,4 @@
+import { ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { NextResponse } from "next/server";
 import { sendTucxaCancellationReceptionNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -197,19 +198,10 @@ export async function POST(request: Request) {
 
     if (action === "change-default-entity") {
       const newEntityId = asText(body.entityId);
-      if (!newEntityId) return NextResponse.json({ error: "Escolha a nova Entidade padrão.", requestId: code }, { status: 400 });
-      const current = await loadPilotPersonPreferences(context.organizationId, context.personId);
-      if (!current.defaultEntityId) return NextResponse.json({ error: "Sua Entidade padrão ainda não foi definida pela Recepção.", requestId: code }, { status: 409 });
-      if (current.defaultEntityChangedAt) return NextResponse.json({ error: "A troca única da Entidade padrão já foi utilizada.", requestId: code }, { status: 409 });
-      if (newEntityId === current.defaultEntityId) return NextResponse.json({ error: "Escolha uma Entidade diferente da atual.", requestId: code }, { status: 400 });
-      const { data: target, error: targetError } = await supabaseAdmin.from("oh_spiritual_entities").select("id,name").eq("organization_id", context.organizationId).eq("id", newEntityId).eq("active", true).maybeSingle();
-      if (targetError) throw targetError; if (!target?.id) return NextResponse.json({ error: "Entidade não localizada.", requestId: code }, { status: 404 });
-      const now = new Date().toISOString();
-      const { error: prefError } = await supabaseAdmin.from("oh_tucxa_pilot_person_preferences").update({ default_entity_id: newEntityId, default_entity_changed_at: now, default_entity_changed_by_person_id: context.personId, updated_at: now }).eq("organization_id", context.organizationId).eq("person_id", context.personId);
-      if (prefError) throw prefError;
-      const { error: historyError } = await supabaseAdmin.from("oh_tucxa_default_entity_history").insert({ organization_id: context.organizationId, person_id: context.personId, previous_entity_id: current.defaultEntityId, new_entity_id: newEntityId, changed_by_person_id: context.personId, changed_at: now });
-      if (historyError) throw historyError;
-      return NextResponse.json({ ok: true, message: `Entidade padrão alterada para ${asText(target.name)}. Esta troca única ficou registrada.` });
+      if(!/^[0-9a-f-]{36}$/i.test(newEntityId))return NextResponse.json({error:"Escolha a nova Entidade padrão.",requestId:code},{status:400});
+      const {data,error}=await supabaseAdmin.rpc("oh_ag62_change_default",{p_org:context.organizationId,p_id:context.personId,p_entity:newEntityId});
+      if(error)return NextResponse.json({error:ag62Message(error.message)||"Não foi possível alterar a Entidade. Atualize o cadastro.",requestId:code},{status:409});
+      return NextResponse.json({ok:true,message:"Entidade padrão alterada para "+String(data)+". Esta troca única ficou registrada."});
     }
 
     if (action === "save-reminders") {

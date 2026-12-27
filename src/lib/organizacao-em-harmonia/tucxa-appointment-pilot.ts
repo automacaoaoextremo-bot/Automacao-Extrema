@@ -1,3 +1,4 @@
+import { ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { bookingOrder, isArchived } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tucxa-appointment-reception-summary";
 import { createHash, randomBytes } from "node:crypto";
@@ -1284,6 +1285,8 @@ export function pilotReservationError(error: unknown) {
   const info = asRecord(error);
   const message = error instanceof Error ? error.message : asText(info.message);
   const dbCode = asText(info.code);
+  const ag62Error=ag62Message(message);
+  if(ag62Error)return {status:409,message:ag62Error};
   if (message.includes("PILOT_DATE_NOT_ALLOWED")) return { status: 409, message: "O piloto está disponível somente nas segundas e terças previstas no calendário." };
   if (message.includes("PILOT_ENTITY_NOT_SCHEDULED")) return { status: 409, message: "Esta Entidade não está prevista para esta data." };
   if (message.includes("PILOT_ENTITY_SUSPENDED")) return { status: 409, message: "O atendimento desta Entidade está suspenso para a data escolhida." };

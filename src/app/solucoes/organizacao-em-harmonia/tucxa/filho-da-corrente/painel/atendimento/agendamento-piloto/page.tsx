@@ -8,6 +8,8 @@ import { AG57_RECEPTION_PHONE, ag57Name, ag57Phone, type Ag57Mode } from "@/lib/
 import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
 import {firstTimeLabel} from "@/lib/organizacao-em-harmonia/tucxa-ag50";
 import {conflict,totalCapacity,validSize,type Existing} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
+import { Ag62VisitFields } from "@/components/organizacao-em-harmonia/tucxa-ag62-visit";
+import { AG62_EMPTY_VISIT, AG62_VISIT_ERROR, ag62Visit, ag62FirstEntity, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { LinkDirectory } from "@/components/organizacao-em-harmonia/tucxa-ag48-links";
 import { triageMovement, triageNeighbors } from "@/lib/organizacao-em-harmonia/tucxa-ag46-triage";
 import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
@@ -186,7 +188,7 @@ type Payload = {
   receptionPreferences: ReceptionPreferences;
   summary: SummaryCounts;
 };
-type FoundPerson = { contact?:string; recipient?:{recipient_name:string;phone:string;origin:string}; id: string; fullName: string; whatsapp: string; email: string; defaultEntityId?: string; defaultEntityName?: string; allowDifferentEntity?: boolean; allowFilhoCorrenteBooking?: boolean; relatedConsulentes?: RelatedConsulente[] };
+type FoundPerson = { firstTimeOnly?: boolean; contact?:string; recipient?:{recipient_name:string;phone:string;origin:string}; id: string; fullName: string; whatsapp: string; email: string; defaultEntityId?: string; defaultEntityName?: string; allowDifferentEntity?: boolean; allowFilhoCorrenteBooking?: boolean; relatedConsulentes?: RelatedConsulente[] };
 type AccessInfo = { login?: string; temporaryPassword?: string; loginUrl?: string; whatsappUrl?: string; emailSent?: boolean };
 type BookingResult = { notificationName?:string; notificationPhone?:string;
   appointment?: { id: string; personName: string; appointmentDate: string; appointmentTime: string; entityName: string; order: number | null; confirmationDeadline: string };
@@ -494,6 +496,10 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const directoryBack=useRef<()=>boolean>(null);
   const [contactChoice,setContactChoice]=useState("auto");
   const [contactPopup,setContactPopup]=useState(false);
+  const [directoryLinks,setDirectoryLinks]=useState<Array<{id:string;fullName:string;whatsapp:string;relationship?:string}>>([]);
+  const [directoryOwner,setDirectoryOwner]=useState<{id:string;fullName:string;whatsapp:string}|null>(null);
+  const [visit,setVisit]=useState<Ag62Visit>(AG62_EMPTY_VISIT);
+  const [responsibleVisit,setResponsibleVisit]=useState<Ag62Visit>(AG62_EMPTY_VISIT);
   const [directory,setDirectory]=useState<Array<{id:string;fullName:string;whatsapp:string}>|null>(null);
   const [review,setReview]=useState(false);
   const [includeOwner,setIncludeOwner]=useState(true);
@@ -1094,6 +1100,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   function resetAssistedContact() {
+    setVisit(AG62_EMPTY_VISIT);setResponsibleVisit(AG62_EMPTY_VISIT);
     setAssistedStep("identity");
     setResponsibleMatches([]);
     setResponsibleMissing(false);
@@ -1163,6 +1170,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       } else if (newContactMode === "responsible" && result.found === false) {
         setResponsibleMissing(true);
         setResponsibleMissingPhone(typeof result.phone === "string" ? result.phone : "");
+        setResponsibleVisit(AG62_EMPTY_VISIT);
         setResponsibleDraft({ fullName: typeof result.name === "string" ? result.name : "", password: "", privacyAccepted: false });
       }
     } catch (e) {
@@ -1173,6 +1181,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   async function registerNewResponsible() {
+    if (!ag62Visit(responsibleVisit)) { setResponsibleError(AG62_VISIT_ERROR); return; }
     if (!ag57Phone(responsibleMissingPhone) || ag57Phone(responsibleMissingPhone) === AG57_RECEPTION_PHONE || !ag57Name(responsibleDraft.fullName) || responsibleDraft.password.length < 8 || !responsibleDraft.privacyAccepted) {
       setResponsibleError("Informe nome completo sem números, senha temporária e ciência do Aviso de Privacidade do responsável.");
       return;
@@ -1181,7 +1190,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setResponsibleError("");
     try {
       const result = await postLegacy({
-        action: "create-consulente", ag57Assisted: true, ag57Responsible: true,
+        action: "create-consulente", ag57Assisted: true, ag57Responsible: true, ...responsibleVisit,
         fullName: responsibleDraft.fullName.trim(), whatsapp: ag57Phone(responsibleMissingPhone),
         email: "", password: responsibleDraft.password, privacyAccepted: responsibleDraft.privacyAccepted,
       });
@@ -1428,7 +1437,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
         allowFilhoCorrenteBooking: detailedPerson.allowFilhoCorrenteBooking === true,
       });
 
-      if (modal === "agendar" && bookingMode === "date" && !bookingContextLocked) {
+      if (modal === "agendar" && detailedPerson.firstTimeOnly && bookingMode === "date" && !bookingContextLocked) {
+        setEntityId(usableEntities.find(entity=>ag62FirstEntity(entity))?.id || "");
+      } else if (modal === "agendar" && bookingMode === "date" && !bookingContextLocked) {
         const defaultEntityAvailable = defaultEntityId
           ? usableEntities.some((entity) => entity.id === defaultEntityId)
           : false;
@@ -1466,7 +1477,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       setPendingLinksOpen(false);
       setModal("cadastros");
       setCadastroMode("consulentes");
-      setLinkedEditorOpen(true);
+      await openDirectory(owner);
     } catch (e) { setErrorNotice({ title: "Não foi possível abrir o responsável", message: e instanceof Error ? e.message : "Falha na consulta." }); }
     finally { setSaving(false); }
   }
@@ -1480,10 +1491,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
     finally { setSaving(false); }
   }
 
-  async function openDirectory(){
+  async function openDirectory(owner?: {id:string;fullName:string;whatsapp:string}){
     setSaving(true);
     try{
       const data=await postPilot({action:"ag48-directory"});
+      const links=owner?await postPilot({action:"ag48-links",ownerPersonId:owner.id}):null;
+      setDirectoryLinks(links?links.links as typeof directoryLinks:[]);
+      setDirectoryOwner(owner || null);
       setDirectory(data.people as NonNullable<typeof directory>);
     }catch(e){setErrorNotice({title:"Lista indisponível",message:e instanceof Error?e.message:"Tente novamente."});}
     finally{setSaving(false);}
@@ -1841,6 +1855,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
   async function createPerson(event: FormEvent) {
     event.preventDefault();
+    if (!ag62Visit(visit)) { setError(AG62_VISIT_ERROR); return; }
     if (!ag57Name(newPerson.fullName) || !newPerson.privacyAccepted) {
       setError("Informe nome completo sem números e confirme o Aviso de Privacidade.");
       return;
@@ -1880,11 +1895,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setError("");
     try {
       const result = newContactMode === "own" ? await postLegacy({
-        action: "create-consulente", ag57Assisted: true, fullName: newPerson.fullName.trim(),
+        action: "create-consulente", ag57Assisted: true, ...visit, fullName: newPerson.fullName.trim(),
         whatsapp: ownPhone, email: "",
         password: newPerson.password, privacyAccepted: newPerson.privacyAccepted,
       }) : await postPilot({
-        action: "ag59-create-dependent", emailChannelsConfirmed: !!email, mode: newContactMode, fullName: newPerson.fullName.trim(),
+        action: "ag59-create-dependent", ...visit, emailChannelsConfirmed: !!email, mode: newContactMode, fullName: newPerson.fullName.trim(),
         email, privacyAccepted: newPerson.privacyAccepted,
         contactId: newContact?.id || "", contactPhone: newContact?.whatsapp || "", relationship: responsibleRelationship,
       });
@@ -2474,8 +2489,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
       const check=await postPilot({action:"ag54-check",personId:foundPerson.id});
       const mode=check.mode;
       if(mode!=="delete"&&mode!=="retire")throw new Error(String(check.reason||"Cadastro protegido."));
-      if(!window.confirm((mode==="delete"?"Excluir permanentemente ":"Inativar ")+foundPerson.fullName+"? "+String(check.reason||"")))return;
-      await postPilot({action:"ag54-apply",personId:foundPerson.id,mode,confirm:"CONFIRMO"});
+      if(!window.confirm((mode==="delete"?"Excluir definitivamente ":"Inativar ")+foundPerson.fullName+"?\n\n"+String(check.reason||"")+(mode==="delete"?"\n\nEsta ação não pode ser desfeita.":"")))return;
+      const applied=await postPilot({action:"ag54-apply",personId:foundPerson.id,mode,confirm:"CONFIRMO"});
+      if(applied.ok!==true)throw new Error(String(applied.reason||"As dependências mudaram. Consulte novamente."));
       clearPersonSearch();setPhone("");setAlphabetPicker(null);setAlphabetReturnLetter("");
       await loadConsulenteAlphabet();
       setSuccessNotice({title:mode==="delete"?"Cadastro excluído":"Cadastro inativado",message:"Consulente retirado da lista."});
@@ -2736,6 +2752,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
         <label className="grid gap-1 text-sm font-semibold text-amber-950">E-mail opcional do consulente
           <input value={newPerson.email} onChange={e => { setNewPerson(current => ({ ...current, email: e.target.value })); setNewContactMode(""); setNewContact(null); }} type="email" className="rounded-xl border border-amber-200 bg-white p-3" />
         </label>
+        <Ag62VisitFields value={visit} onChange={setVisit} entities={activeEntityCatalog}/>
         <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={e => setNewPerson(current => ({ ...current, privacyAccepted: e.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
         </> : <>
         <div className="rounded-xl bg-white p-3 text-sm text-[#123D2C]"><strong>{newPerson.fullName}</strong>{newPerson.email.trim() && <p>{newPerson.email.trim()}</p>}</div>
@@ -2804,7 +2821,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
             <label className="grid gap-1 text-sm font-semibold">Senha temporária individual
               <input disabled={responsibleBusy} value={responsibleDraft.password} onChange={e => setResponsibleDraft(current => ({ ...current, password: e.target.value }))} type="password" minLength={8} className="rounded-xl border border-[#123D2C]/20 p-3" />
             </label>
-            <label className="flex gap-2 text-sm font-semibold"><input disabled={responsibleBusy} type="checkbox" checked={responsibleDraft.privacyAccepted} onChange={e => setResponsibleDraft(current => ({ ...current, privacyAccepted: e.target.checked }))} /> Ciência do Aviso de Privacidade pelo responsável</label>
+            <Ag62VisitFields value={responsibleVisit} onChange={setResponsibleVisit} entities={activeEntityCatalog}/>
+          <label className="flex gap-2 text-sm font-semibold"><input disabled={responsibleBusy} type="checkbox" checked={responsibleDraft.privacyAccepted} onChange={e => setResponsibleDraft(current => ({ ...current, privacyAccepted: e.target.checked }))} /> Ciência do Aviso de Privacidade pelo responsável</label>
             <button type="button" disabled={responsibleBusy} onClick={() => void registerNewResponsible()} className="rounded-xl bg-[#123D2C] p-3 font-black text-white disabled:opacity-50">Cadastrar responsável</button>
           </>}
           {newContact && <div className="grid gap-2 rounded-xl bg-[#E9F2E7] p-3 text-sm text-[#123D2C]"><strong>{newContact.fullName}</strong><span>{displayWhatsapp(newContact.whatsapp)}</span>
@@ -3123,6 +3141,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
               </>)}
 
               {personNotFound && !phoneWithoutDdd(phone) && !foundPerson && assistedRegistrationForm}
+              {foundPerson?.firstTimeOnly && <p className="rounded-xl bg-emerald-50 p-2 text-sm font-bold">Primeira visita: selecione Primeira Vez. A Recepção definirá a Entidade do atendimento.</p>}
               {foundPerson && (
                 <div className="grid gap-2 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs text-[#123D2C]">
@@ -3148,7 +3167,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         className="rounded-xl border border-[#123D2C]/15 bg-white p-3 font-semibold disabled:bg-slate-100 disabled:text-slate-500"
                       >
                         <option value="">Escolha uma Entidade</option>
-                        {usableEntities.map((entity) => <option key={entity.id} value={entity.id}>{bookingLabel(entity.id)} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
+                        {usableEntities.filter(entity=>contactMode==="alternate" || !foundPerson?.firstTimeOnly || ag62FirstEntity(entity)).map((entity) => <option key={entity.id} value={entity.id}>{bookingLabel(entity.id)} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
                       </select>
                       {contactMode !== "alternate" && foundPerson.defaultEntityId && foundPerson.allowDifferentEntity === false && (
                         <span className="text-xs font-semibold text-slate-500">Entidade definida pelo cadastro deste Consulente.</span>
@@ -3986,13 +4005,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
                        <p className="text-[11px] text-slate-600">Exceção individual desativada por padrão; não libera cadastros vinculados a Entidades/Cavalinhos.</p>
                       <p className="text-[11px] font-semibold leading-4 text-slate-500">Por padrão, o Consulente pode escolher outra Entidade. Marque a opção acima somente para restringir à Entidade padrão.</p>
 
-                      <button type="button" onClick={() => startLinkedEditor()} className="w-full rounded-xl bg-[#E9F2E7] p-3 text-left text-sm font-black text-[#123D2C] ring-1 ring-[#123D2C]/10">
+                      <button type="button" onClick={() => void openDirectory(foundPerson)} className="w-full rounded-xl bg-[#E9F2E7] p-3 text-left text-sm font-black text-[#123D2C] ring-1 ring-[#123D2C]/10">
                         Pessoas vinculadas a este cadastro
                         <span className="block text-[10px] font-black uppercase tracking-wide">TOQUE PARA ABRIR</span>
                       </button>
 
                       <button disabled={saving} className="rounded-xl bg-[#123D2C] px-4 py-2.5 font-black text-white">Salvar Consulente</button>
-                      <button type="button" disabled={saving} onClick={()=>void retirePerson()} className="rounded-lg border border-red-200 p-2 text-xs font-bold text-red-800">Excluir/Inativar Consulente</button>
+                      <button type="button" disabled={saving} onClick={()=>void retirePerson()} className="rounded-lg border border-red-200 p-2 text-xs font-bold text-red-800">{canChooseReception?"Excluir/Inativar Consulente":"Consultar possibilidade de exclusão"}</button>
                     </form>
                   )}
                 </section>
@@ -4329,8 +4348,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
           <button className="rounded-xl bg-[#123D2C] p-3 font-bold text-white" onClick={()=>setContactPopup(false)}>Voltar para salvar o cadastro</button>
         </div>
       </Modal>}
-      {directory && payload && <Modal title="Vincular Consulentes" onClose={()=>{if(!directoryBack.current?.())setDirectory(null);}}>
-        <LinkDirectory back={directoryBack} onRequests={()=>void loadPendingLinkRequests()} size={payload.receptionPreferences.linkPageSize??10} initial={directory} paginate={payload.receptionPreferences.paginateLinks!==false} entities={payload.entityCatalog} post={postPilot}/>
+      {directory && payload && <Modal title="Vincular Consulentes" onClose={()=>{if(!directoryBack.current?.()){setDirectory(null);setDirectoryOwner(null);if(directoryOwner && foundPerson?.id===directoryOwner.id)void selectPerson(foundPerson);}}}>
+        <LinkDirectory key={directoryOwner?.id||"directory"} initialOwner={directoryOwner} initialLinks={directoryLinks} back={directoryBack} onRequests={()=>void loadPendingLinkRequests()} size={payload.receptionPreferences.linkPageSize??10} initial={directory} paginate={payload.receptionPreferences.paginateLinks!==false} entities={activeEntityCatalog} post={postPilot}/>
       </Modal>}
       {pendingLinksOpen && (
         <Modal title="Solicitações de vínculo à Recepção" onClose={() => setPendingLinksOpen(false)}>

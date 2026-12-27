@@ -14,7 +14,7 @@ type IncomingLink = { relationshipId: string; ownerName: string; relationship: s
 type Appointment = { id: string; appointmentDate: string; appointmentTime: string; entityName: string; status: string; confirmationStatus: string; order: number | null; firstTimeIndicatorActive?: boolean };
 type Payload = {
   profile: { personId: string; fullName: string; whatsapp: string; email: string };
-  preferences: { openUpcomingOnLogin: boolean };
+  preferences: { openUpcomingOnLogin: boolean; defaultEntityChangedAt?: string };
   bookingRule: { mode: "first_time_only" | "default_entity" | "awaiting_default_entity"; defaultEntityId: string };
   defaultEntity: { id: string; name: string };
   dates: DateOption[];
@@ -41,6 +41,9 @@ function statusClasses(value: string) {
 }
 
 export default function ConsulenteAgendamentoPilotoPage() {
+  const [changeEntities,setChangeEntities]=useState<{id:string;name:string}[]>([]);
+  const [changeEntity,setChangeEntity]=useState("");
+  const [changeOpen,setChangeOpen]=useState(false);
   const [payload, setPayload] = useState<Payload | null>(null);
   const [modal, setModal] = useState<Modal>(null);
   const [selectedDate, setSelectedDate] = useState("");
@@ -97,6 +100,25 @@ export default function ConsulenteAgendamentoPilotoPage() {
   }, [callApi]);
 
   useEffect(() => { void Promise.resolve().then(() => load(true)); }, [load]);
+
+  async function openDefaultChange(){
+    setError("");setChangeEntity("");setChangeOpen(false);
+    try{
+      const response=await fetch("/api/organizacao-em-harmonia/site-tucxa/consulentes?ag62=entities");
+      const data=await response.json();
+      if(!response.ok||!Array.isArray(data.entities))throw new Error("Não foi possível consultar as Entidades.");
+      setChangeEntities(data.entities);setChangeOpen(true);
+    }catch(e){setError(e instanceof Error?e.message:"Não foi possível consultar as Entidades.");}
+  }
+  async function saveDefaultChange(){
+    if(saving||!changeEntity||!window.confirm("Confirmar a troca única da Entidade padrão? Esta opção não poderá ser utilizada novamente."))return;
+    setSaving(true);setError("");
+    try{
+      const result=await callApi({action:"change-default-entity",entityId:changeEntity});
+      setChangeOpen(false);await load(false);setMessage(result.message||"Entidade padrão atualizada.");
+    }catch(e){setError(e instanceof Error?e.message:"Não foi possível alterar a Entidade.");}
+    finally{setSaving(false);}
+  }
 
   async function chooseTarget(personId: string) {
     const nextPersonId = personId || payload?.profile.personId || "";
@@ -271,7 +293,7 @@ export default function ConsulenteAgendamentoPilotoPage() {
       {loading ? <p className="mt-6 font-bold">Carregando...</p> : <div className="mt-3 grid grid-cols-2 gap-2 sm:mt-5 sm:gap-3">
         <Card title="Agendar" text={`Entidade padrão: ${defaultEntity}.`} compactText="Atendimentos" onClick={() => { setModal("agendar"); setBookingStep("who"); setBookingFor("self"); void chooseTarget(""); }} />
         <Card title="Meus agendamentos" text={`${payload?.appointments.length || 0} próximo(s) agendamento(s).`} compactText={`${payload?.appointments.length || 0} próximo(s)`} onClick={() => setModal("agendamentos")} />
-        <Card title="Cadastro" text="Atualize somente seus dados pessoais." compactText="Dados pessoais" onClick={() => setModal("cadastro")} />
+        <Card title="Cadastro" text="Atualize somente seus dados pessoais." compactText="Dados pessoais" onClick={() => {setChangeOpen(false);setModal("cadastro");void chooseTarget("");}} />
         <Card title="Configurações" text="Escolha se seus próximos agendamentos devem abrir ao entrar." compactText="Preferências" onClick={() => setModal("configuracoes")} />
       </div>}
     </section>
@@ -421,6 +443,17 @@ export default function ConsulenteAgendamentoPilotoPage() {
           </div>)}
         </div>}
         {modal === "cadastro" && <form onSubmit={(e) => void saveProfile(e)} className="mt-5 grid gap-3"><input value={profile.fullName} onChange={(e) => setProfile((v) => ({ ...v, fullName: e.target.value }))} placeholder="Nome completo" className="rounded-xl border p-3" required/><input value={profile.whatsapp} onChange={(e) => setProfile((v) => ({ ...v, whatsapp: e.target.value }))} placeholder="WhatsApp com DDD" className="rounded-xl border p-3" required/><input value={profile.email} onChange={(e) => setProfile((v) => ({ ...v, email: e.target.value }))} placeholder="E-mail (opcional)" type="email" className="rounded-xl border p-3"/><button disabled={saving} className="rounded-xl bg-[#123D2C] p-3 font-black text-white">Salvar dados pessoais</button></form>}
+        {modal==="cadastro" && payload && payload.targetPerson.personId===payload.profile.personId && <section className="mt-4 grid gap-2 rounded-xl border p-3">
+          <strong>Entidade padrão: {payload.defaultEntity.name||"a confirmar pela Recepção"}</strong>
+          {payload.preferences.defaultEntityChangedAt ? <p className="text-sm">A troca única da Entidade padrão já foi utilizada.</p> : payload.defaultEntity.id ? <>
+            <p className="text-sm">A casa permite uma única troca voluntária da Entidade padrão.</p>
+            {!changeOpen?<button type="button" disabled={saving} onClick={()=>void openDefaultChange()} className="rounded-xl bg-emerald-50 p-3 font-bold">Trocar Entidade padrão</button>:<>
+              <select value={changeEntity} onChange={e=>setChangeEntity(e.target.value)} className="min-w-0 rounded-xl border p-3"><option value="">Escolha a nova Entidade</option>{changeEntities.filter(e=>e.id!==payload.defaultEntity.id).map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select>
+              <button type="button" disabled={saving||!changeEntity} onClick={()=>void saveDefaultChange()} className="rounded-xl bg-[#123D2C] p-3 font-bold text-white disabled:opacity-50">Confirmar troca única</button>
+              <button type="button" onClick={()=>setChangeOpen(false)} className="rounded-xl border p-2">Cancelar</button>
+            </>}
+          </>:null}
+        </section>}
         {modal === "configuracoes" && <form onSubmit={(e) => void saveSettings(e)} className="mt-5 grid gap-4"><label className="flex items-start gap-3 rounded-2xl bg-[#F7FAF2] p-4 font-semibold"><input type="checkbox" checked={openUpcoming} onChange={(e) => setOpenUpcoming(e.target.checked)} className="mt-1"/><span>Abrir meus próximos agendamentos automaticamente quando eu entrar no sistema.</span></label><button disabled={saving} className="rounded-xl bg-[#123D2C] p-3 font-black text-white">Salvar configuração</button></form>}
       </section>
     </div>}

@@ -1,4 +1,7 @@
 "use client";
+import { Ag62VisitFields } from "@/components/organizacao-em-harmonia/tucxa-ag62-visit";
+import { ag62Visit, AG62_EMPTY_VISIT, AG62_VISIT_ERROR, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { ag57Name, ag57Phone, AG57_RECEPTION_PHONE } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -25,10 +28,6 @@ const headerActions = [
   },
 ];
 
-function onlyDigits(value: string) {
-  return value.replace(/\D/g, "");
-}
-
 function TouchHint() {
   return (
     <span className="mt-1 block text-[10px] font-black uppercase tracking-[0.18em] text-[#2F6B43]">
@@ -38,6 +37,9 @@ function TouchHint() {
 }
 
 export default function CadastroConsulenteTucxaPage() {
+  const [visit,setVisit]=useState<Ag62Visit>(AG62_EMPTY_VISIT);
+  const [visitEntities,setVisitEntities]=useState<{id:string;name:string}[]>([]);
+  useEffect(()=>{let active=true;void fetch("/api/organizacao-em-harmonia/site-tucxa/consulentes?ag62=entities").then(r=>r.json()).then(r=>{if(active&&Array.isArray(r.entities))setVisitEntities(r.entities);}).catch(()=>undefined);return()=>{active=false;};},[]);
   const [name, setName] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
   const [email, setEmail] = useState("");
@@ -53,7 +55,7 @@ export default function CadastroConsulenteTucxaPage() {
   const [step, setStep] = useState<Step>(1);
   const [returnTo, setReturnTo] = useState("");
 
-  const stepOneValid = name.trim().length > 0 && onlyDigits(whatsapp).length >= 10;
+  const stepOneValid = ag57Name(name) && !!ag57Phone(whatsapp) && ag57Phone(whatsapp)!==AG57_RECEPTION_PHONE && !!ag62Visit(visit);
   const acervoContinuation = returnTo.includes("/tucxa/acervo-vivo");
   const stepTwoValid =
     password.length >= 8 &&
@@ -115,14 +117,15 @@ export default function CadastroConsulenteTucxaPage() {
   function goNext() {
     setError("");
     if (step === 1) {
-      if (!name.trim()) {
+      if (!ag57Name(name)) {
         setError("Informe seu nome completo para continuar.");
         return;
       }
-      if (onlyDigits(whatsapp).length < 10) {
+      if (!ag57Phone(whatsapp) || ag57Phone(whatsapp)===AG57_RECEPTION_PHONE) {
         setError("Informe seu celular com WhatsApp e DDD para continuar.");
         return;
       }
+      if(!ag62Visit(visit)){setError(AG62_VISIT_ERROR);return;}
       setStep(2);
       return;
     }
@@ -172,7 +175,7 @@ export default function CadastroConsulenteTucxaPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "submit-cadastro",
+          action: "submit-cadastro", ...visit,
           requestType: "cadastro-consulente",
           name,
           whatsapp,
@@ -338,7 +341,7 @@ export default function CadastroConsulenteTucxaPage() {
                     <span className="text-sm font-black text-[#123D2C]">Nome completo *</span>
                     <input
                       value={name}
-                      onChange={(event) => setName(event.target.value)}
+                      onChange={(event) => setName(event.target.value.replace(/\p{N}/gu,""))}
                       autoComplete="name"
                       required
                       className="rounded-2xl border border-[#123D2C]/15 bg-white p-3.5 text-base outline-none focus:border-[#2F6B43] focus:ring-4 focus:ring-[#E9F2E7]"
@@ -358,12 +361,13 @@ export default function CadastroConsulenteTucxaPage() {
                       placeholder="(19) 99999-9999"
                     />
                     <span className="text-xs font-semibold leading-5 text-slate-600">
-                      Este será o canal principal para orientações, avisos e confirmação de cadastro.
+                      Este será o canal principal para orientações, avisos e confirmação de cadastro. Sem WhatsApp próprio, procure a Recepção para cadastro com responsável.
                     </span>
                   </label>
                 </div>
               )}
 
+              {step === 1 && <Ag62VisitFields value={visit} onChange={setVisit} entities={visitEntities}/>}
               {step === 2 && (
                 <div className="grid gap-3">
                   <label className="grid gap-1">

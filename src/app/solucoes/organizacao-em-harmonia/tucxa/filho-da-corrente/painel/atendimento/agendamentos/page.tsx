@@ -1,4 +1,6 @@
 "use client";
+import { Ag62VisitFields } from "@/components/organizacao-em-harmonia/tucxa-ag62-visit";
+import { ag62Visit, AG62_EMPTY_VISIT, AG62_VISIT_ERROR, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 
 import { useSearchParams } from "next/navigation";
 import { Suspense, FormEvent, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -255,6 +257,9 @@ function AgendamentosFilhoCorrenteContent() {
   const [lookupWhatsapp, setLookupWhatsapp] = useState("");
   const [lookupDone, setLookupDone] = useState(false);
   const [foundPerson, setFoundPerson] = useState<FoundPerson | null>(null);
+  const [visit,setVisit]=useState<Ag62Visit>(AG62_EMPTY_VISIT);
+  const [visitEntities,setVisitEntities]=useState<{id:string;name:string}[]>([]);
+  useEffect(()=>{let active=true;void fetch("/api/organizacao-em-harmonia/site-tucxa/consulentes?ag62=entities").then(r=>r.json()).then(r=>{if(active&&Array.isArray(r.entities))setVisitEntities(r.entities);}).catch(()=>undefined);return()=>{active=false;};},[]);
   const [newPerson, setNewPerson] = useState({ fullName: "", email: "", password: "", confirmPassword: "", privacyAccepted: false });
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [createdAccess, setCreatedAccess] = useState<AccessDelivery | null>(null);
@@ -542,7 +547,7 @@ function AgendamentosFilhoCorrenteContent() {
   async function searchConsulente(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLookupDone(false);
-    setFoundPerson(null);
+    setFoundPerson(null);setVisit(AG62_EMPTY_VISIT);
     try {
       const result = await post({ action: "search-consulente", whatsapp: lookupWhatsapp });
       setLookupDone(true);
@@ -554,13 +559,14 @@ function AgendamentosFilhoCorrenteContent() {
 
   async function createConsulente(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if(!ag62Visit(visit)){setError(AG62_VISIT_ERROR);return;}
     if (newPerson.password !== newPerson.confirmPassword) {
       setError("As senhas temporárias não conferem.");
       return;
     }
     try {
       const result = await post({
-        action: "create-consulente",
+        action: "create-consulente", ...visit,
         whatsapp: lookupWhatsapp,
         fullName: newPerson.fullName,
         email: newPerson.email,
@@ -885,6 +891,7 @@ function AgendamentosFilhoCorrenteContent() {
             <form onSubmit={createConsulente} className="mt-3 grid gap-2 rounded-xl bg-amber-50 p-3 ring-1 ring-amber-100">
               <p className="text-sm font-black text-amber-900">Cadastro não encontrado. Preencha os dados mínimos.</p>
               <input value={newPerson.fullName} onChange={(event) => setNewPerson((current) => ({ ...current, fullName: event.target.value }))} className="rounded-xl border border-amber-200 bg-white p-3" placeholder="Nome completo" required />
+              <Ag62VisitFields value={visit} onChange={setVisit} entities={visitEntities}/>
               <input value={newPerson.email} onChange={(event) => setNewPerson((current) => ({ ...current, email: event.target.value }))} type="email" className="rounded-xl border border-amber-200 bg-white p-3" placeholder="E-mail opcional" />
               <div className="grid grid-cols-2 gap-2">
                 <input value={newPerson.password} onChange={(event) => setNewPerson((current) => ({ ...current, password: event.target.value }))} type={showNewPassword ? "text" : "password"} minLength={8} autoComplete="new-password" className="rounded-xl border border-amber-200 bg-white p-3" placeholder="Senha temporária" required />

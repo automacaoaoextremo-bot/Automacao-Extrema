@@ -3,8 +3,10 @@ import {initial as firstLetter} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import {useImperativeHandle,useState,type Ref} from "react";
 import {ag48Search, relations} from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 
+import { Ag62VisitFields } from "./tucxa-ag62-visit";
+import { AG62_EMPTY_VISIT, ag62Visit, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 type Person={id:string;fullName:string;whatsapp:string;relationship?:string};
-type Props={onRequests:()=>void;back:Ref<()=>boolean>;size:number;initial:Person[];paginate:boolean;entities:{id:string;name:string}[];
+type Props={initialOwner?:Person|null;initialLinks?:Person[];onRequests:()=>void;back:Ref<()=>boolean>;size:number;initial:Person[];paginate:boolean;entities:{id:string;name:string}[];
   post:(body:Record<string,unknown>)=>Promise<Record<string,unknown>>};
 const btn="rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-bold text-white disabled:opacity-40";
 const field="block w-full min-w-0 rounded-xl border border-emerald-900/20 bg-white p-2";
@@ -13,19 +15,20 @@ function contact(p:Person) {
   return <span className="block min-w-0 [overflow-wrap:anywhere]"><strong>{p.fullName}</strong>
     <small className="ml-1 inline [overflow-wrap:anywhere]">{p.whatsapp || "Sem WhatsApp · "+p.id.slice(0,8)}{p.relationship && " · "+p.relationship}</small></span>;
 }
-export function LinkDirectory({onRequests,back,size,initial,paginate,entities,post}:Props){
+export function LinkDirectory({initialOwner,initialLinks,onRequests,back,size,initial,paginate,entities,post}:Props){
   const [people,setPeople]=useState(initial);
   const [saved,setSaved]=useState({page:0,letter:"",query:""});
-  const [owner,setOwner]=useState<Person|null>(null);
+  const [owner,setOwner]=useState<Person|null>(initialOwner || null);
   const [query,setQuery]=useState("");
   const [find,setFind]=useState("");
   const [page,setPage]=useState(0);
-  const [links,setLinks]=useState<Person[]>([]);
+  const [links,setLinks]=useState<Person[]>(initialLinks || []);
   const [choice,setChoice]=useState<Person|null>(null);
   const [peers,setPeers]=useState<string[]>([]);
   const [relation,setRelation]=useState("");
   const [other,setOther]=useState("");
-  const [usual,setUsual]=useState("");
+  const [visit,setVisit]=useState<Ag62Visit>(AG62_EMPTY_VISIT);
+  const [privacyAccepted,setPrivacyAccepted]=useState(false);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState("");
   const [remove,setRemove]=useState(false);
@@ -37,12 +40,13 @@ export function LinkDirectory({onRequests,back,size,initial,paginate,entities,po
   const visible=paginate?matches.slice(page*size,page*size+size):matches;
   function reset(){
     setSelected([]);setMutual(false);setLetter("");setPage(0);
-    setChoice(null); setPeers([]); setOther(""); setRelation(""); setUsual("");setRemove(false);setFind("");
+    setChoice(null); setPeers([]); setOther(""); setRelation(""); setVisit(AG62_EMPTY_VISIT);setPrivacyAccepted(false);setRemove(false);setFind("");
   }
   useImperativeHandle(back,()=>()=>{
     if(busy)return true;
     if(choice){reset();setNotice("");return true;}
     if(!owner)return false;
+    if(initialOwner){if(selected.length&&!window.confirm("Descartar a seleção ainda não salva?"))return true;return false;}
     if(selected.length && !window.confirm("Descartar a seleção ainda não salva?"))return true;
     reset();setOwner(null);setNotice("");setPage(saved.page);setLetter(saved.letter);setQuery(saved.query);return true;
   });
@@ -67,7 +71,7 @@ export function LinkDirectory({onRequests,back,size,initial,paginate,entities,po
     try{
       await post({action:"manage-linked-person",operation:remove?"ag48-unlink":"ag48-link",ownerPersonId:owner.id,
         relatedPersonId:choice.id,fullName:choice.fullName.trim(),whatsapp:choice.id?"":choice.whatsapp,
-        relationship:remove?"Desvincular":label,peers,firstTime:usual==="first",defaultEntityId:usual==="first"?"":usual});
+        relationship:remove?"Desvincular":label,peers,...visit,privacyAccepted});
       reset();
       const [directory,current]=await Promise.all([post({action:"ag48-directory"}),post({action:"ag48-links",ownerPersonId:owner.id})]);
       setPeople(directory.people as Person[]);setLinks(current.links as Person[]);setPage(0);
@@ -98,9 +102,8 @@ export function LinkDirectory({onRequests,back,size,initial,paginate,entities,po
       {choice.id?contact(choice):<>
         <label>Nome completo<input className={field} value={choice.fullName} maxLength={160} onChange={e=>setChoice({...choice,fullName:e.target.value})}/></label>
         <label>WhatsApp com DDD, se houver<input className={field} inputMode="tel" value={choice.whatsapp} onChange={e=>setChoice({...choice,whatsapp:e.target.value.replace(/\D/g,"")})}/></label>
-        {choice.whatsapp && <label>Atendimento<select value={usual} className={field} onChange={e=>setUsual(e.target.value)}>
-          <option value="">Selecione</option><option value="first">Primeira vez</option>
-          {entities.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select></label>}
+        <Ag62VisitFields value={visit} onChange={setVisit} entities={entities}/>
+        <label className="flex gap-2"><input type="checkbox" checked={privacyAccepted} onChange={e=>setPrivacyAccepted(e.target.checked)}/> Confirme a ciência da pessoa sobre o Aviso de Privacidade.</label>
       </>}
       {!remove && <><label>Relação com {owner?.fullName}<select className={field} value={relation} onChange={e=>setRelation(e.target.value)}>
         <option value="">Selecione o vínculo</option>{relations.map(r=><option key={r}>{r}</option>)}</select></label>
@@ -108,7 +111,7 @@ export function LinkDirectory({onRequests,back,size,initial,paginate,entities,po
       <p className="text-xs">{remove?"Além do par acima, marque outros vínculos que deseja desativar. Os demais permanecem ativos.":"Confira quem também poderá agendar com esta pessoa. Desmarque qualquer par sem autorização. Quem não tem WhatsApp só pode receber agendamentos."}</p>
       {links.filter(p=>p.id!==choice.id).map(p=><label className="flex items-center gap-2" key={p.id}>
         <input type="checkbox" checked={peers.includes(p.id)} onChange={e=>setPeers(e.target.checked?[...peers,p.id]:peers.filter(id=>id!==p.id))}/>{contact(p)}</label>)}
-      <button type="button" className={btn} disabled={!remove&&(!label||!choice.fullName.trim()||(!choice.id&&!!choice.whatsapp&&!usual))} onClick={()=>void persist()}>{remove?"Confirmar desvinculação":"Confirmar vínculo"}</button>
+      <button type="button" className={btn} disabled={!remove&&(!label||!choice.fullName.trim()||(!choice.id&&(!ag62Visit(visit)||!privacyAccepted)))} onClick={()=>void persist()}>{remove?"Confirmar desvinculação":"Confirmar vínculo"}</button>
     </>:<>
       {!owner && <button type="button" className={light} onClick={onRequests}>Solicitações de vínculo pendentes</button>}
     {owner && <><strong>Vínculos ativos ({links.length})</strong>{links.map(p=><div key={p.id} className="flex items-center justify-between gap-2">
