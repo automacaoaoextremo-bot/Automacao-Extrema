@@ -1,3 +1,4 @@
+import { ag62Visit, AG62_VISIT_ERROR, ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { currentPilotReception } from "@/lib/organizacao-em-harmonia/tucxa-appointment-pilot";
 import { AG57_RECEPTION_PHONE, ag57Name, ag57Phone } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 import { NextResponse } from "next/server";
@@ -704,6 +705,8 @@ function reservationError(error: unknown) {
   if (message.includes("AG57_PHONE_OCCUPIED")) return { status: 409, message: "WhatsApp já cadastrado, inclusive em cadastro inativo. Pesquise novamente; nenhum cadastro duplicado foi criado." };
   if (message.includes("AG57_EMAIL_OCCUPIED")) return { status: 409, message: "E-mail já utilizado. Confira o cadastro existente." };
   if (message.includes("AG57_PHONE_INVALID") || message.includes("AG57_INVALID")) return { status: 400, message: "Informe nome completo e WhatsApp próprio válido, com DDD, diferente do institucional." };
+  const ag62Error=ag62Message(message);
+  if(ag62Error||message===AG62_VISIT_ERROR)return {status:409,message:ag62Error||message};
   if (message.includes("AG57_ACCOUNT_REVIEW")) return { status: 409, message: "Cadastro individual gravado, mas o acesso requer revisão na Base Única. Não crie outro cadastro; pesquise pelo WhatsApp." };
   if (message.includes("AG57_ACTOR")) return { status: 403, message: "Seu vínculo institucional não está ativo." };
   if (message.includes("PHONE_DDD_REQUIRED")) return { status: 409, message: "Encontramos mais de um cadastro com esse número sem DDD. Informe também o DDD." };
@@ -1057,44 +1060,6 @@ async function ensureReceptionConsulenteAccount(input: {
   return { authEmail, authUserId };
 }
 
-async function ensureReceptionConsulenteMembership(context: CurrentFilho, personId: string, canReceiveNotifications: boolean) {
-  const roleId = await defaultConsulenteRoleId(context.organizationId);
-  const { data: membership, error: membershipError } = await supabaseAdmin
-    .from("oh_memberships")
-    .select("id")
-    .eq("organization_id", context.organizationId)
-    .eq("person_id", personId)
-    .order("updated_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (membershipError) throw membershipError;
-
-  const membershipPayload = {
-    organization_id: context.organizationId,
-    person_id: personId,
-    role_id: roleId,
-    module_slugs: ["agenda-viva", "atendimento-em-harmonia", "corrente-em-dia"],
-    active: true,
-    status: "ativo",
-    is_main_contact: false,
-    can_receive_notifications: canReceiveNotifications,
-    agenda_viva_profile: {
-      publico: "consulente-filho-de-fora",
-      canScheduleAttendance: true,
-      validationStatus: "ativo",
-      accessReleasedAt: new Date().toISOString(),
-      accessType: "consulente-filho-de-fora",
-      registrationSource: "recepcao",
-    },
-    updated_at: new Date().toISOString(),
-  };
-  const write = membership?.id
-    ? supabaseAdmin.from("oh_memberships").update(membershipPayload).eq("id", membership.id)
-    : supabaseAdmin.from("oh_memberships").insert(membershipPayload);
-  const { error } = await write;
-  if (error) throw error;
-}
-
 async function createReceptionPerson(
   context: CurrentFilho,
   body: Record<string, unknown>,
@@ -1109,10 +1074,10 @@ async function createReceptionPerson(
   const email = rawEmail ? realNotificationEmail(rawEmail) : "";
   const password = asText(body.password);
   const privacyAccepted = body.privacyAccepted === true;
-  if (!fullName || /\p{N}/u.test(fullName) || (assisted && !ag57Name(fullName))) throw new Error("Informe o nome completo do Consulente, sem números.");
-  if ((!assisted || birthDate) && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) throw new Error("Informe a data de nascimento do Consulente.");
+  if (!ag57Name(fullName)) throw new Error("Informe o nome completo do Consulente, sem números.");
+  if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) throw new Error("Informe a data de nascimento do Consulente.");
   if (rawEmail && !email) throw new Error("Confira o e-mail informado.");
-  if (whatsapp === AG57_RECEPTION_PHONE || (assisted && !ag57Phone(body.whatsapp))) throw new Error("AG57_PHONE_INVALID");
+  if (whatsapp === AG57_RECEPTION_PHONE || !ag57Phone(body.whatsapp)) throw new Error("AG57_PHONE_INVALID");
   if (whatsapp.length !== 11) throw new Error("Informe o WhatsApp próprio com DDD ou utilize o cadastro com responsável.");
   if (whatsapp && password.length < 8) throw new Error("Defina uma senha temporária com pelo menos 8 caracteres.");
   if (!privacyAccepted) throw new Error("Confirme a ciência do Aviso de Privacidade.");
@@ -1125,53 +1090,18 @@ async function createReceptionPerson(
     }
   }
 
-  if (!assisted) {
-  const { data: sameIdentity, error: sameIdentityError } = await supabaseAdmin
-    .from("oh_people")
-    .select("id, full_name, whatsapp, email, notification_email, active, auth_user_id, birth_date")
-    .eq("organization_id", context.organizationId)
-    .eq("active", true)
-    .eq("birth_date", birthDate)
-    .ilike("full_name", fullName)
-    .limit(1)
-    .maybeSingle();
-  if (sameIdentityError) throw sameIdentityError;
-  if (sameIdentity?.id) return { person: sameIdentity, access: null as ReceptionAccountAccess | null };
-  }
-
-  const now = new Date().toISOString();
-  const authEmail = whatsapp ? (email || syntheticEmailFromPhone(whatsapp)) : (email || null);
+  const visit=ag62Visit(body);
+  if(!visit)throw new Error(AG62_VISIT_ERROR);
+  const authEmail = email || syntheticEmailFromPhone(whatsapp);
   const selection = "id, full_name, whatsapp, email, notification_email, active, auth_user_id, birth_date";
-  const createdId = assisted ? await supabaseAdmin.rpc("oh_ag57_create_own", {
+  const createdId = await supabaseAdmin.rpc("oh_ag62_create_own", {
     p_org: context.organizationId, p_actor: context.personId, p_name: fullName, p_phone: whatsapp,
     p_email: email, p_auth_email: authEmail, p_birth: birthDate || null,
-  }) : null;
-  if (createdId?.error) throw createdId.error;
-  const { data, error } = createdId ? await supabaseAdmin.from("oh_people").select(selection).eq("organization_id", context.organizationId).eq("id", createdId.data).single() : await supabaseAdmin
-    .from("oh_people")
-    .insert({
-      organization_id: context.organizationId,
-      full_name: fullName,
-      birth_date: birthDate,
-      whatsapp: whatsapp || null,
-      normalized_whatsapp: whatsapp || null,
-      email: authEmail,
-      notification_email: email || null,
-      active: true,
-      privacy_notice_accepted_at: now,
-      privacy_notice_version: "2026-07-20",
-      privacy_notice_source: "recepcao",
-      registration_source: "recepcao",
-      created_by_person_id: context.personId,
-    })
-    .select("id, full_name, whatsapp, email, notification_email, active, auth_user_id, birth_date")
-    .single();
+    p_first: visit.firstTime, p_entity: visit.defaultEntityId,
+  });
+  if (createdId.error) throw new Error(ag62Message(createdId.error.message) || createdId.error.message);
+  const { data, error } = await supabaseAdmin.from("oh_people").select(selection).eq("organization_id",context.organizationId).eq("id",createdId.data).single();
   if (error) throw error;
-
-  if (!whatsapp) {
-    await ensureReceptionConsulenteMembership(context, data.id, Boolean(email));
-    return { person: data, access: null as ReceptionAccountAccess | null };
-  }
 
   const account = await ensureReceptionConsulenteAccount({
     context,

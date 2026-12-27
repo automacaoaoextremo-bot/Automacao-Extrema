@@ -1383,6 +1383,14 @@ export async function POST(request: Request) {
     } else if (action === "deletePerson") {
       const personId = asText(body.personId);
       if (!personId) throw new Error("Pessoa não informada.");
+      if(await ag61IsTucxa(auth.context.organizationId)){
+        const {data:members,error:membershipError}=await supabaseAdmin.from("oh_memberships").select("role_id").eq("organization_id",auth.context.organizationId).eq("person_id",personId);
+        if(membershipError)throw membershipError;
+        const {data:roles,error:roleError}=await supabaseAdmin.from("oh_roles").select("id,slug").eq("organization_id",auth.context.organizationId);
+        if(roleError)throw roleError;
+        const institutional=(members||[]).some(m=>roles?.some(r=>r.id===m.role_id && r.slug!=="consulente"));
+        if(!institutional)return NextResponse.json({error:"Para excluir um consulente do TUCXA, utilize Excluir/Inativar no Atendimento em Harmonia com a função Recepção. A operação será precedida de verificação das dependências."},{status:403});
+      }
       const { error } = await supabaseAdmin.from("oh_people").delete().eq("id", personId).eq("organization_id", auth.context.organizationId);
       if (error) throw error;
     } else if (action === "togglePerson") {

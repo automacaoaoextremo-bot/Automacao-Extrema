@@ -1,3 +1,4 @@
+import { ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
 import {recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import { communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
@@ -265,7 +266,7 @@ export async function GET(request: Request) {
     if (!("target" in data)) return NextResponse.json({ error: "Consulta indisponível." }, { status: 500 });
     return NextResponse.json({
       ok: true, profile: { personId: data.context.personId, fullName: data.context.fullName, whatsapp: data.context.whatsapp, email: data.context.email },
-      preferences: { openUpcomingOnLogin: data.preferences.consulenteOpenUpcomingOnLogin },
+      preferences: { openUpcomingOnLogin: data.preferences.consulenteOpenUpcomingOnLogin, defaultEntityChangedAt:data.preferences.defaultEntityChangedAt },
       bookingRule: data.bookingRule,
       defaultEntity: { id: data.bookingRule.mode === "default_entity" ? data.bookingRule.defaultEntityId : "", name: data.defaultEntityName },
       dates: data.dateOptions,
@@ -290,6 +291,13 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const action = asText(body.action);
 
+    if(action==="change-default-entity"){
+      const id=asText(body.entityId);
+      if(!/^[0-9a-f-]{36}$/i.test(id))return NextResponse.json({error:"Escolha a nova Entidade padrão."},{status:400});
+      const {data,error}=await supabaseAdmin.rpc("oh_ag62_change_default",{p_org:context.organizationId,p_id:context.personId,p_entity:id});
+      if(error)return NextResponse.json({error:ag62Message(error.message)||"Não foi possível alterar a Entidade. Atualize o cadastro."},{status:409});
+      return NextResponse.json({ok:true,message:"Entidade padrão alterada para "+String(data)+". Esta troca única ficou registrada."});
+    }
     if (action === "save-settings") {
       await savePilotPersonPreferences(context.organizationId, context.personId, { consulenteOpenUpcomingOnLogin: body.openUpcomingOnLogin !== false });
       return NextResponse.json({ ok: true, message: "Configuração salva." });

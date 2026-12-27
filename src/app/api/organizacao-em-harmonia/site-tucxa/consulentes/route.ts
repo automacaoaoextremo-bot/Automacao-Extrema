@@ -1,3 +1,5 @@
+import { ag62Visit, AG62_VISIT_ERROR, ag62Message, ag62FirstEntity } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { ag57Name, ag57Phone, AG57_RECEPTION_PHONE } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -13,6 +15,8 @@ const DEFAULT_INTERNAL_EMAIL = "automacao.ao.extremo@gmail.com";
 const CONSULENTE_MODULES = ["agenda-viva", "atendimento-em-harmonia", "corrente-em-dia"];
 
 type ConsulenteBody = {
+  firstTime?: boolean | null;
+  defaultEntityId?: string;
   action?: string;
   requestType?: string;
   identifier?: string;
@@ -419,6 +423,8 @@ async function submitCadastro(body: Required<ConsulenteBody>) {
     communications_opt_out_at: !communicationsOptIn && existing?.communications_opt_in === true ? now : null,
   };
 
+  const visit = ag62Visit(body);
+  if (!existing?.id && !visit) throw new ConsulenteCadastroError(AG62_VISIT_ERROR,400);
   let personId = existing?.id ?? "";
   if (existing?.id) {
     const { error } = await supabaseAdmin
@@ -435,21 +441,14 @@ async function submitCadastro(body: Required<ConsulenteBody>) {
       .eq("id", existing.id);
     if (error) throw error;
   } else {
-    const { data, error } = await supabaseAdmin
-      .from("oh_people")
-      .insert({
-        organization_id: organizationId,
-        full_name: body.name,
-        email: emailForAuth,
-        whatsapp,
-        active: true,
-        ...privacyPayload,
-        notes: "Cadastro de consulente/filho de fora criado pelo site do Tucxa. Acesso liberado automaticamente.",
-      })
-      .select("id")
-      .single();
-    if (error) throw error;
-    personId = data.id as string;
+    if(!visit)throw new ConsulenteCadastroError(AG62_VISIT_ERROR,400);
+    const {data,error}=await supabaseAdmin.rpc("oh_ag62_create_public",{
+      p_org:organizationId,p_name:body.name,p_phone:whatsapp,p_email:email,p_auth_email:emailForAuth,
+      p_privacy_version:body.privacyNoticeVersion,p_opt_in:communicationsOptIn,p_first:visit.firstTime,p_entity:visit.defaultEntityId
+    });
+    if(error)throw new ConsulenteCadastroError(ag62Message(error.message)||(error.message.includes("AG57_PHONE_OCCUPIED")?"WhatsApp ou e-mail já cadastrado. Procure o acesso existente.":"Não foi possível registrar o novo cadastro. Confira os dados."));
+    personId=asText(data);
+    if(!personId)throw new ConsulenteCadastroError("Cadastro sem identificação. Consulte a Recepção antes de repetir.");
   }
 
   const authUserId = await ensureAuthUser({ person: existing, emailForAuth, password: body.password, fullName: body.name, whatsapp, organizationId });
@@ -487,10 +486,17 @@ async function submitCadastro(body: Required<ConsulenteBody>) {
     if (error) throw error;
   }
 
-  return { organizationId, emailForAuth, personId };
+  return { organizationId, emailForAuth, personId, newVisit: existing?.id ? null : visit };
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  if(new URL(request.url).searchParams.get("ag62")==="entities"){
+    const org=await findTucxaOrganizationId();
+    if(!org)return NextResponse.json({error:"TUCXA não localizado."},{status:404});
+    const {data,error}=await supabaseAdmin.from("oh_spiritual_entities").select("id,name,slug").eq("organization_id",org).eq("active",true).eq("appointment_enabled",true).order("name");
+    if(error)return NextResponse.json({error:"Não foi possível consultar as Entidades."},{status:503});
+    return NextResponse.json({entities:(data||[]).filter(e=>!ag62FirstEntity(e)).map(({id,name})=>({id,name}))});
+  }
   return NextResponse.json({ ok: true, service: "organizacao-em-harmonia-site-tucxa-consulentes" });
 }
 
@@ -498,6 +504,8 @@ export async function POST(request: Request) {
   try {
     const raw = (await request.json().catch(() => ({}))) as ConsulenteBody;
     const body: Required<ConsulenteBody> = {
+      firstTime: typeof raw.firstTime==="boolean"?raw.firstTime:null,
+      defaultEntityId: asText(raw.defaultEntityId),
       action: asText(raw.action) || "request",
       requestType: asText(raw.requestType) || "atendimento",
       identifier: asText(raw.identifier),
@@ -524,8 +532,8 @@ export async function POST(request: Request) {
 
     if (body.action === "submit-cadastro") {
       const whatsapp = normalizeBrazilPhone(body.whatsapp);
-      if (!body.name) return NextResponse.json({ error: "Informe seu nome completo." }, { status: 400 });
-      if (whatsapp.length < 10) return NextResponse.json({ error: "Informe o celular com WhatsApp e DDD." }, { status: 400 });
+      if (!ag57Name(body.name)) return NextResponse.json({ error: "Informe seu nome completo, sem números." }, { status: 400 });
+      if (!ag57Phone(body.whatsapp) || whatsapp===AG57_RECEPTION_PHONE) return NextResponse.json({ error: "Informe seu WhatsApp próprio com DDD. Se não possuir, procure a Recepção para cadastrar com responsável." }, { status: 400 });
       if (body.email && !body.email.includes("@")) return NextResponse.json({ error: "Confira o e-mail informado ou deixe em branco." }, { status: 400 });
       if (body.password.length < 8) return NextResponse.json({ error: "Crie uma senha com pelo menos 8 caracteres." }, { status: 400 });
       if (!body.privacyNoticeAccepted) {
@@ -536,6 +544,7 @@ export async function POST(request: Request) {
       const publicStatusUrl = statusUrl(token);
       const publicLoginUrl = consulenteLoginUrl();
       const saved = await submitCadastro(body);
+      const visitMessage=saved.newVisit?.firstTime===true?"No primeiro agendamento, será direcionado para Primeira Vez e a Recepção definirá a Entidade.":saved.newVisit?.firstTime===false?"Entidade habitual registrada. A troca de Entidade padrão é permitida uma única vez.":"Cadastro existente: as preferências de atendimento foram preservadas.";
       await savePublicRequest({ ...body, whatsapp }, { statusToken: token, personId: saved.personId, statusUrl: publicStatusUrl }).catch(() => undefined);
 
       const responsible = await findApprovalResponsible(saved.organizationId, "consulente-cadastro").catch(() => ({ email: internalEmail(), whatsapp: process.env.TUCXA_PUBLIC_WHATSAPP || "", name: "Responsável pelo cadastro" }));
@@ -550,7 +559,7 @@ export async function POST(request: Request) {
         `Comunicações futuras por e-mail: ${body.communicationsOptIn ? "autorizadas" : "não autorizadas"}`,
         "Senha: cadastrada no Supabase Auth e não enviada por e-mail.",
         "Status: acesso liberado automaticamente para Consulente / Filho de Fora.",
-        "Primeiro atendimento: o primeiro agendamento deve ser realizado somente com a Entidade Primeira Vez.",
+        visitMessage,
         `Responsável de acompanhamento: ${responsible.name}`,
         "",
         "Link de login do consulente:",
@@ -568,7 +577,7 @@ export async function POST(request: Request) {
           "",
           "Recebemos seu cadastro como Consulente / Filho de Fora no site do Tucxa.",
           "Seu acesso já está liberado para entrar com o WhatsApp ou e-mail cadastrado e a senha criada no formulário.",
-          "No primeiro agendamento, somente a Entidade Primeira Vez estará disponível.",
+          visitMessage,
           "",
           "Link de login:",
           publicLoginUrl,
@@ -582,7 +591,7 @@ export async function POST(request: Request) {
         "Olá. Fiz meu cadastro como Consulente / Filho de Fora pelo site do Tucxa.",
         `Nome: ${body.name}`,
         "Meu acesso como Consulente / Filho de Fora já foi liberado.",
-        "Meu primeiro agendamento será com a Entidade Primeira Vez.",
+        visitMessage,
         "",
         "Link de login:",
         publicLoginUrl,
@@ -591,7 +600,7 @@ export async function POST(request: Request) {
 
       return NextResponse.json({
         ok: true,
-        message: "Cadastro recebido. Seu acesso já está liberado. No primeiro agendamento, somente a Entidade Primeira Vez estará disponível.",
+        message: "Cadastro recebido. Seu acesso já está liberado. "+visitMessage,
         statusUrl: publicLoginUrl,
         redirectUrl: obrigadoUrl(waUrl),
         whatsappUrl: waUrl,

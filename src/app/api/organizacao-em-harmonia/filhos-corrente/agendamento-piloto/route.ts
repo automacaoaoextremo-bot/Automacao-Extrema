@@ -1,3 +1,4 @@
+import { ag62Visit, AG62_VISIT_ERROR, ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { Ag61Conflict, ag61Apply, ag61ResultMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag61-server";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
 import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
@@ -1451,7 +1452,8 @@ export async function POST(request: Request) {
       const link=(await loadRelatedConsulentes(context.organizationId,owner)).find(p=>p.active && p.relationshipId && p.relatedPersonId===id);
       if(!link || !(await loadPilotDates(context.organizationId,settings.daysAhead)).some(d=>d.date===date))
         return NextResponse.json({error:"Confira o vínculo e a data selecionada."},{status:409});
-      const day=(await loadPilotDay(context.organizationId,date)).filter(e=>e.isAvailable);
+      const bookingRule=await resolvePilotConsulenteBookingRule(context.organizationId,id);
+      const day=(await loadPilotDay(context.organizationId,date)).filter(e=>e.isAvailable && (bookingRule.mode!=="first_time_only"||isPilotFirstTimeEntity(e)));
       if(!day.length)return NextResponse.json({entities:[],prior:[]});
       const {prior,rule}=await checkDay(context.organizationId,id,date,day.map(e=>e.id));
       return NextResponse.json({prior,entities:day.map(e=>({...rule(e.id),available:e.available}))});
@@ -1535,7 +1537,6 @@ export async function POST(request: Request) {
       const personIdInput = asText(body.relatedPersonId);
       let targetId = personIdInput;
       let targetName = requestedName;
-      let createdId = "";
       if (relationshipId) {
         const { data: existing, error: linkLookupError } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
           .select("id,related_person_id,related_name").eq("organization_id", context.organizationId)
@@ -1562,37 +1563,17 @@ export async function POST(request: Request) {
       if(operation==="ag48-unlink" && !targetId) return NextResponse.json({error:"Pessoa obrigatória."},{status:400});
       if(operation==="ag48-link" && !personIdInput && targetId) return NextResponse.json({error:"Celular já cadastrado. Localize e selecione a pessoa."},{status:409});
       if(operation==="ag48-link" && !targetId && !/^\S+\s+\S+/.test(requestedName)) return NextResponse.json({error:"Informe nome e sobrenome."},{status:400});
-      const newlyIdentified = !targetId;
-      const declaredFirstTime = body.firstTime === true;
-      const defaultEntityId = asText(body.defaultEntityId);
-      if (newlyIdentified && phone) {
-        if (typeof body.firstTime !== "boolean") return NextResponse.json({ error: "Informe se e a Primeira Vez." }, { status: 400 });
-        if (!declaredFirstTime && !defaultEntityId) return NextResponse.json({ error: "Selecione a Entidade padrao." }, { status: 400 });
-        if (!declaredFirstTime) {
-          const { data: usualEntity, error: usualError } = await supabaseAdmin.from("oh_spiritual_entities")
-            .select("id").eq("organization_id", context.organizationId).eq("id", defaultEntityId)
-            .eq("active", true).eq("appointment_enabled", true).maybeSingle();
-          if (usualError) throw usualError;
-          if (!usualEntity?.id) return NextResponse.json({ error: "Entidade padrao invalida." }, { status: 409 });
-        }
-      }
       if (!targetId) {
-        const { data: created, error: createError } = await supabaseAdmin.from("oh_people")
-          .insert({ organization_id: context.organizationId, full_name: targetName, whatsapp: phone || null,
-            active: true, notes: "Cadastro individual criado pela Recepção para agendamentos vinculados." }).select("id").single();
-        if (createError) throw createError;
-        createdId = asText(created.id); targetId = createdId;
-        if (phone) {
-          try {
-            await savePilotPersonPreferences(context.organizationId, createdId, {
-              defaultEntityId: declaredFirstTime ? "" : defaultEntityId,
-              declaredFirstTime,
-            });
-          } catch (preferenceError) {
-            await supabaseAdmin.from("oh_people").delete().eq("organization_id", context.organizationId).eq("id", createdId);
-            throw preferenceError;
-          }
-        }
+        const visit=ag62Visit(body);
+        if(!visit)return NextResponse.json({error:AG62_VISIT_ERROR},{status:400});
+        if(body.privacyAccepted!==true)return NextResponse.json({error:"Confirme a ciência do Aviso de Privacidade da pessoa antes de cadastrar."},{status:400});
+        const peers=Array.isArray(body.peers)?[...new Set(body.peers.map(asText))]:[];
+        const {data,error}=await supabaseAdmin.rpc("oh_ag62_create_linked",{
+          p_org:context.organizationId,p_actor:context.personId,p_owner:ownerId,p_name:targetName,p_phone:phone,
+          p_relation:relationship,p_peers:peers,p_first:visit.firstTime,p_entity:visit.defaultEntityId
+        });
+        if(error)return NextResponse.json({error:ag62Message(error.message)||(error.message.includes("AG57_PHONE_OCCUPIED")?"WhatsApp já cadastrado. Localize a pessoa.":error.message.includes("AG57_NAME_REVIEW")?"Já existe pessoa com este nome neste vínculo. Revise antes de cadastrar.":"Não foi possível cadastrar e vincular. Confira os dados e atualize a lista.")},{status:409});
+        return NextResponse.json({ok:true,personId:data,relatedConsulentes:await loadRelatedConsulentes(context.organizationId,ownerId)});
       }
       const { data: person, error: personError } = await supabaseAdmin.from("oh_people")
         .select("id,full_name,whatsapp,active").eq("organization_id", context.organizationId).eq("id", targetId).maybeSingle();
@@ -1620,7 +1601,6 @@ export async function POST(request: Request) {
             organization_id: context.organizationId, owner_person_id: ownerId,
             created_by_person_id: context.personId }).select("id").maybeSingle();
       if (persistError || !persisted?.id) {
-        if (createdId) await supabaseAdmin.from("oh_people").delete().eq("organization_id", context.organizationId).eq("id", createdId);
         return NextResponse.json({ error: "Não foi possível salvar o vínculo. Confirme se já existe um vínculo com esse nome." }, { status: 409 });
       }
       return NextResponse.json({ ok: true, relatedConsulentes: await loadRelatedConsulentes(context.organizationId, ownerId) });
@@ -1630,51 +1610,7 @@ export async function POST(request: Request) {
     // contato existente exclusivamente para notificacoes. O nome nao e chave.
     // A Recepcao confirma a criacao separadamente antes de reservar a vaga.
     if (action === "register-dependent") {
-      const ownerPersonId = asText(body.ownerPersonId);
-      const fullName = asText(body.fullName).replace(/\s+/g, " ");
-      const relationship = asText(body.relationship);
-      if (!ownerPersonId || fullName.length < 3 || /\p{N}/u.test(fullName) || !relationship || fullName.length > 160 || relationship.length > 80) {
-        return NextResponse.json({ error: "Informe o contato responsavel, nome completo e parentesco da pessoa atendida.", requestId: code }, { status: 400 });
-      }
-      const { data: owner, error: ownerError } = await supabaseAdmin.from("oh_people")
-        .select("id,full_name,whatsapp,active").eq("organization_id", context.organizationId)
-        .eq("id", ownerPersonId).eq("active", true).maybeSingle();
-      if (ownerError) throw ownerError;
-      if (!owner?.id || normalizeBrazilPhone(owner.whatsapp).length < 10) {
-        return NextResponse.json({ error: "Contato responsavel com WhatsApp valido nao localizado.", requestId: code }, { status: 409 });
-      }
-      if (normalizeSearchText(owner.full_name) === normalizeSearchText(fullName)) {
-        return NextResponse.json({ error: "O responsavel ja tem cadastro proprio. Selecione a propria pessoa em vez de criar dependente.", requestId: code }, { status: 409 });
-      }
-      const linked = await loadRelatedConsulentes(context.organizationId, ownerPersonId);
-      const sameName = linked.filter((item) => normalizeSearchText(item.fullName) === normalizeSearchText(fullName));
-      if (sameName.length) {
-        return NextResponse.json({
-          error: "Ja existe um vinculo com este nome neste contato. Verifique o cadastro e selecione a pessoa existente antes de criar outra. Homonimos exigem revisao manual.",
-          requestId: code,
-        }, { status: 409 });
-      }
-      const { data: created, error: personError } = await supabaseAdmin.from("oh_people")
-        .insert({ organization_id: context.organizationId, full_name: fullName, whatsapp: null,
-          active: true, notes: "Cadastro individual sem WhatsApp, criado pela Recepcao no piloto; contato responsavel vinculado." })
-        .select("id").single();
-      if (personError) throw personError;
-      const { data: link, error: linkError } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
-        .insert({ organization_id: context.organizationId, owner_person_id: ownerPersonId,
-          related_person_id: created.id, related_name: fullName, relationship,
-          allow_different_entity: true, created_by_person_id: context.personId,
-          updated_at: new Date().toISOString() })
-        .select("id").single();
-      if (linkError) {
-        // Evita deixar cadastros sem vinculo quando a segunda operacao falha.
-        const { error: cleanupError } = await supabaseAdmin.from("oh_people").delete()
-          .eq("organization_id", context.organizationId).eq("id", created.id);
-        if (cleanupError) console.error("[TUCXA dependente cleanup]", { requestId: code, cleanupError });
-        return NextResponse.json({ error: "Nao foi possivel vincular o dependente. Revise o cadastro antes de tentar novamente.", requestId: code }, { status: 500 });
-      }
-      return NextResponse.json({ ok: true, personId: created.id, relationshipId: link.id,
-        relatedConsulentes: await loadRelatedConsulentes(context.organizationId, ownerPersonId),
-        message: "Cadastro individual criado e vinculado ao contato responsavel. Agora confirme o agendamento." });
+      return NextResponse.json({error:"Utilize o cadastro assistido ou Vincular/Desvincular para informar a primeira visita e o responsável."},{status:409});
     }
 
     if (action === "book" || action === "ag48-batch") {
@@ -1784,6 +1720,7 @@ export async function POST(request: Request) {
         : null;
       const personPreferences = await loadPilotPersonPreferences(context.organizationId, person.id);
       const dayEntities = await loadPilotDay(context.organizationId, appointmentDate);
+      if(personBookingRule?.mode==="first_time_only" && !isPilotFirstTimeEntity(dayEntities.find(e=>e.id===entityId)))return NextResponse.json({error:"O primeiro agendamento desta pessoa deve ser com Primeira Vez. A Recepção definirá a Entidade do atendimento."},{status:409});
 
       if (contactMode !== "alternate" && personBookingRule?.mode === "default_entity" && !personPreferences.allowDifferentEntity) {
         const requiredEntity = dayEntities.find((item) => item.id === personBookingRule.defaultEntityId);
@@ -3306,6 +3243,7 @@ export async function POST(request: Request) {
       return NextResponse.json({
         ok: true,
         person: {
+          firstTimeOnly:preferences.declaredFirstTime && !preferences.defaultEntityId && !(await personHasUsedPilotFirstTimeEntity(context.organizationId,person.id)),
           recipient, contact:pref?(pref.contact_id||"recepcao"):"auto",
           id: person.id,
           fullName: asText(person.full_name),
@@ -3510,18 +3448,15 @@ export async function POST(request: Request) {
       const id=asText(body.personId);
       if(!id || !(await loadReceptionConsulentes(context.organizationId)).some(p=>p.id===id)) return NextResponse.json({error:"Selecione um consulente ativo."},{status:409});
       const mode=action==="ag54-check"?"check":asText(body.mode);
+      if(action==="ag54-apply" && context.excessRole!=="recepcao")return NextResponse.json({error:"Somente quem possui a função Recepção pode excluir ou inativar."},{status:403});
       if(action==="ag54-apply" && (body.confirm!=="CONFIRMO" || !["delete","retire"].includes(mode))) return NextResponse.json({error:"Confirmação inválida."},{status:400});
       const {data,error}=await supabaseAdmin.rpc("oh_ag54_remove",{p_org:context.organizationId,p_actor:context.personId,p_id:id,p_mode:mode});
-      if(error)return NextResponse.json({error:error.message.includes("AG54_CHANGED")?"As dependências mudaram. Consulte novamente.":"Operação bloqueada pelo banco. Confira as dependências."},{status:409});
+      if(error)return NextResponse.json({error:ag62Message(error.message)||(error.message.includes("AG54_CHANGED")?"As dependências mudaram. Consulte novamente.":"Operação bloqueada pelo banco; nenhuma exclusão foi confirmada. Consulte novamente.")},{status:409});
+      if(action==="ag54-apply" && data?.ok!==true)return NextResponse.json({error:data?.reason||"Cadastro preservado. Consulte novamente."},{status:409});
       return NextResponse.json(data);
     }
     if(action==="ag50-retire"){
-      const id=asText(body.personId);
-      if(!id || body.confirm!=="EXCLUIR" || !(await loadReceptionConsulentes(context.organizationId)).some(p=>p.id===id))
-        return NextResponse.json({error:"Selecione um consulente ativo."},{status:409});
-      const {error}=await supabaseAdmin.rpc("oh_ag50_edit",{p_org:context.organizationId,p_actor:context.personId,p_id:id,p_op:"retire",p_values:{}});
-      if(error)return NextResponse.json({error:"Exclusão não realizada. Confira agendamentos, vínculos, conta de acesso e demais dependências."},{status:409});
-      return NextResponse.json({ok:true});
+      return NextResponse.json({error:"Atualize a página e utilize a verificação de exclusão/inativação AG62."},{status:409});
     }
     if (action === "ag59-contact-lookup") {
       const mode = asText(body.mode);
@@ -3564,7 +3499,10 @@ export async function POST(request: Request) {
           !/^[0-9a-f-]{36}$/i.test(contactId) || !contactPhone || !relation || relation.length > 80) {
         return NextResponse.json({ error: "Confira nome completo sem números, responsável confirmado, vínculo, e ciência do Aviso de Privacidade." }, { status: 400 });
       }
-      const { data, error } = await supabaseAdmin.rpc("oh_ag59_create_dependent", {
+      const visit=ag62Visit(body);
+      if(!visit)return NextResponse.json({error:AG62_VISIT_ERROR},{status:400});
+      const { data, error } = await supabaseAdmin.rpc("oh_ag62_create_dependent", {
+        p_first:visit.firstTime,p_entity:visit.defaultEntityId,
         p_org: context.organizationId, p_actor: context.personId, p_name: name, p_email: email,
         p_mode: mode, p_contact: contactId, p_phone: contactPhone, p_relation: relation,
       });
@@ -3579,6 +3517,8 @@ export async function POST(request: Request) {
           AG57_INVALID: "Confira os dados do consulente.",
           AG57_RELATION: "Informe o tipo de vínculo.",
         };
+        const visitMessage=ag62Message(error.message);
+        if(visitMessage)return NextResponse.json({error:visitMessage},{status:409});
         const specific = Object.keys(messages).find(key => error.message.includes(key));
         if (specific) return NextResponse.json({ error: messages[specific] }, { status: specific === "AG57_ROLE" || specific === "AG57_ACTOR" ? 403 : 409 });
         throw error;
@@ -3618,13 +3558,16 @@ export async function POST(request: Request) {
       const name = asText(body.fullName).replace(/\s+/g, " ");
       const email = asText(body.email).toLowerCase();
       const contactId = mode === "self" ? context.personId : asText(body.contactId);
-      const contactPhone = mode === "self" ? "" : ag57Phone(body.contactPhone);
+      const contactPhone = mode === "self" ? ag57Phone(context.whatsapp) : ag57Phone(body.contactPhone);
       const relation = mode === "reception" ? "Responsabilidade da Recepção" : mode === "self" ? "Pessoa sob responsabilidade" : asText(body.relationship);
       if (!ag57Name(name) || body.privacyAccepted !== true || (email && !/^\S+@\S+\.\S+$/.test(email)) ||
           !/^[0-9a-f-]{36}$/i.test(contactId) || (mode !== "self" && !contactPhone) || !relation || relation.length > 80) {
         return NextResponse.json({ error: "Confira nome completo sem números, responsável confirmado, vínculo, e ciência do Aviso de Privacidade." }, { status: 400 });
       }
-      const { data, error } = await supabaseAdmin.rpc("oh_ag57_create_dependent", {
+      const visit=ag62Visit(body);
+      if(!visit)return NextResponse.json({error:AG62_VISIT_ERROR},{status:400});
+      const { data, error } = await supabaseAdmin.rpc("oh_ag62_create_dependent", {
+        p_first:visit.firstTime,p_entity:visit.defaultEntityId,
         p_org: context.organizationId, p_actor: context.personId, p_name: name, p_email: email,
         p_mode: mode, p_contact: contactId, p_phone: contactPhone, p_relation: relation,
       });
@@ -3639,6 +3582,8 @@ export async function POST(request: Request) {
           AG57_INVALID: "Confira os dados do consulente.",
           AG57_RELATION: "Informe o tipo de vínculo.",
         };
+        const visitMessage=ag62Message(error.message);
+        if(visitMessage)return NextResponse.json({error:visitMessage},{status:409});
         const specific = Object.keys(messages).find(key => error.message.includes(key));
         if (specific) return NextResponse.json({ error: messages[specific] }, { status: specific === "AG57_ROLE" || specific === "AG57_ACTOR" ? 403 : 409 });
         throw error;
