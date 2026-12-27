@@ -1,3 +1,5 @@
+import { ag63Error, ag63ValidEmail, AG63_EMAIL_INVALID, AG63_EMAIL_OCCUPIED } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
+import { assertAg63EmailAvailable, ag63LoginId } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
 import { NextResponse } from "next/server";
 import { hasReceptionFunction, normalizeReceptionSchedule, receptionScheduleIsValid } from "@/lib/organizacao-em-harmonia/tucxa-reception-schedule";
 import nodemailer from "nodemailer";
@@ -308,19 +310,13 @@ async function findPersonByIdentifier(organizationId: string, identifier: string
   if (!value) return null;
 
   if (value.includes("@")) {
-    const { data, error } = await supabaseAdmin
-      .from("oh_people")
+    const id = await ag63LoginId(organizationId, value);
+    if (!id) return null;
+    const { data, error } = await supabaseAdmin.from("oh_people")
       .select("id, full_name, email, whatsapp, active, notes, auth_user_id")
-      .eq("organization_id", organizationId)
-      .ilike("email", value.toLowerCase())
-      .order("updated_at", { ascending: false })
-      .limit(2);
+      .eq("organization_id", organizationId).eq("id", id).eq("active", true).maybeSingle();
     if (error) throw error;
-    const rows = (data ?? []) as PersonRow[];
-    if (rows.length > 1) {
-      throw new Error("Mais de um cadastro usa este e-mail. Entre com o WhatsApp ou procure a administração do Tucxa.");
-    }
-    return rows[0] ?? null;
+    return (data as PersonRow | null) ?? null;
   }
 
   const targetPhone = canonicalPhone(value);
@@ -421,23 +417,6 @@ async function reviewerEmails(organizationId: string) {
   return Array.from(new Set(emails.map((email) => email.toLowerCase()).filter(Boolean)));
 }
 
-async function findAuthUserByEmail(email: string) {
-  const wanted = email.trim().toLowerCase();
-  if (!wanted) return null;
-
-  for (let page = 1; page <= 100; page += 1) {
-    const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 1000 });
-    if (error) throw error;
-
-    const users = data?.users ?? [];
-    const found = users.find((item) => asText(item.email).toLowerCase() === wanted);
-    if (found) return found;
-    if (users.length < 1000) break;
-  }
-
-  return null;
-}
-
 async function ensureAuthUser(input: {
   person: PersonRow | null;
   emailForAuth: string;
@@ -455,44 +434,7 @@ async function ensureAuthUser(input: {
   };
 
   if (input.person?.auth_user_id) {
-    const { error } = await supabaseAdmin.auth.admin.updateUserById(input.person.auth_user_id, {
-      password: input.password,
-      email_confirm: true,
-      user_metadata: metadata,
-    });
-    if (error) throw error;
-    return input.person.auth_user_id;
-  }
-
-  const existingAuth = await findAuthUserByEmail(input.emailForAuth);
-  if (existingAuth?.id) {
-    const existingMetadata = (existingAuth.user_metadata as Record<string, unknown> | undefined) ?? {};
-    const metadataWhatsapp = canonicalPhone(existingMetadata.whatsapp);
-    const authPhone = canonicalPhone(existingAuth.phone);
-    const metadataOrganizationId = asText(existingMetadata.organization_id);
-    const isSyntheticCredential = input.emailForAuth === syntheticEmailFromPhone(input.whatsapp);
-    const sameWhatsapp =
-      canonicalPhone(input.whatsapp) !== "" &&
-      (metadataWhatsapp === canonicalPhone(input.whatsapp) ||
-        authPhone === canonicalPhone(input.whatsapp));
-    const sameOrganization = metadataOrganizationId === input.organizationId;
-
-    // Recupera com segurança um Auth órfão criado por uma tentativa anterior
-    // deste mesmo Primeiro Acesso (mesmo celular + mesma organização). Nunca
-    // "toma posse" de um Auth real apenas porque o e-mail digitado coincide.
-    if (!(isSyntheticCredential || (sameWhatsapp && sameOrganization))) {
-      throw new Error(
-        "Este e-mail já possui uma credencial de acesso vinculada a outro cadastro. Confira o e-mail informado ou procure a administração do Tucxa.",
-      );
-    }
-
-    const { error: updateError } = await supabaseAdmin.auth.admin.updateUserById(existingAuth.id, {
-      password: input.password,
-      email_confirm: true,
-      user_metadata: metadata,
-    });
-    if (updateError) throw updateError;
-    return existingAuth.id;
+    throw new Error("Este WhatsApp já possui acesso. Entre com sua conta ou procure a Coordenação para revisar o Primeiro Acesso.");
   }
 
   const { data, error } = await supabaseAdmin.auth.admin.createUser({
@@ -502,6 +444,7 @@ async function ensureAuthUser(input: {
     user_metadata: metadata,
   });
 
+  if (error && (ag63Error(error) || /already|registered|exists/i.test(error.message))) throw new Error(AG63_EMAIL_OCCUPIED);
   if (error) throw error;
   if (!data.user?.id) throw new Error("Não foi possível criar a credencial de acesso.");
   return data.user.id;
@@ -928,7 +871,7 @@ async function submitFirstAccess(body: AccessBody) {
   if (!fullName) throw new Error("Informe o nome completo.");
   if (whatsapp.length < 10) throw new Error("Informe o WhatsApp com DDD.");
   if (password.length < 8) throw new Error("Crie uma senha com pelo menos 8 caracteres.");
-  if (email && !email.includes("@")) throw new Error("Confira o e-mail informado.");
+  if (!ag63ValidEmail(email)) throw new Error(AG63_EMAIL_INVALID);
   if (!hasThursdayGroup(selectedAgenda)) {
     throw new Error(
       "Selecione pelo menos um Grupo de quinta-feira para concluir o cadastro.",
@@ -970,21 +913,16 @@ async function submitFirstAccess(body: AccessBody) {
   // O WhatsApp é a chave canônica do cadastro. O e-mail é contato/login,
   // mas nunca deve fundir duas pessoas diferentes.
   const existing = await findPersonByIdentifier(organization.id, whatsapp);
-  if (email) {
-    const byEmail = await findPersonByIdentifier(organization.id, email);
-    if (byEmail?.id && byEmail.id !== existing?.id) {
-      throw new Error(
-        "Este e-mail já está associado a outro celular. Use o WhatsApp correto ou procure a administração do Tucxa.",
-      );
-    }
+  const emailForAuth = email || syntheticEmailFromPhone(whatsapp);
+  await assertAg63EmailAvailable(organization.id, emailForAuth, existing?.id ?? null);
+  if (existing?.auth_user_id) {
+    throw new Error("Este WhatsApp já possui acesso. Entre com sua conta ou procure a Coordenação para revisar o Primeiro Acesso.");
   }
   const selectedFamilyLinks = await validateFamilyLinks({
     organizationId: organization.id,
     personId: existing?.id,
     links: requestedFamilyLinks,
   });
-  const emailForAuth = email || syntheticEmailFromPhone(whatsapp);
-  const authUserId = await ensureAuthUser({ person: existing, emailForAuth, password, fullName, whatsapp, organizationId: organization.id });
 
   let personId = existing?.id ?? "";
   const personPayload = {
@@ -994,18 +932,29 @@ async function submitFirstAccess(body: AccessBody) {
     whatsapp,
     active: false,
     notes: notes || null,
-    auth_user_id: authUserId,
     updated_at: new Date().toISOString(),
   };
 
   if (personId) {
-    const { error } = await supabaseAdmin.from("oh_people").update(personPayload).eq("id", personId).eq("organization_id", organization.id);
+    const { data: updated, error } = await supabaseAdmin.from("oh_people").update(personPayload)
+      .eq("id", personId).eq("organization_id", organization.id).is("auth_user_id", null)
+      .select("id").maybeSingle();
     if (error) throw error;
+    if (!updated?.id) throw new Error("Este cadastro mudou durante a operação. Entre com seu acesso existente ou procure a Coordenação.");
   } else {
     const { data, error } = await supabaseAdmin.from("oh_people").insert(personPayload).select("id").single();
     if (error) throw error;
     personId = data.id as string;
   }
+
+  // Reserve the person and e-mail in the database BEFORE provisioning Auth.
+  // If Auth fails, do not adopt another user's credential or retry blindly.
+  const authUserId = await ensureAuthUser({ person: existing, emailForAuth, password, fullName, whatsapp, organizationId: organization.id });
+  const { data: attached, error: attachError } = await supabaseAdmin.from("oh_people").update({ auth_user_id: authUserId })
+    .eq("id", personId).eq("organization_id", organization.id).eq("email", emailForAuth).is("auth_user_id", null)
+    .select("id").maybeSingle();
+  if (attachError) throw attachError;
+  if (!attached?.id) throw new Error("O cadastro mudou durante a criação do acesso. Procure a Coordenação antes de repetir.");
 
   const roleId = await roleIdForFilhoDaCorrente(organization.id);
   const profile = {
@@ -1229,6 +1178,8 @@ export async function POST(request: Request) {
     const result = await submitFirstAccess(body);
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
+    const emailError = ag63Error(error);
+    if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
     console.error("[TUCXA][filhos-corrente/acesso]", error);
     const friendly = firstAccessErrorResponse(error);
     return NextResponse.json({ error: friendly.message }, { status: friendly.status });

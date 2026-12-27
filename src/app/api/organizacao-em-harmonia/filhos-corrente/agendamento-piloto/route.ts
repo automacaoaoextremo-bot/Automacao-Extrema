@@ -1,3 +1,5 @@
+import { ag63Error, ag63Email, ag63ValidEmail, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
+import { assertAg63EmailAvailable } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
 import { ag62Visit, AG62_VISIT_ERROR, ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { Ag61Conflict, ag61Apply, ag61ResultMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag61-server";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
@@ -1000,6 +1002,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Confirmação excepcional inválida ou expirada. Reabra a operação para confirmar novamente.", requestId: code }, { status: 409 });
     }
     const excessArgs = canAuthorizeExcess ? { p_max_excess: requestedMaxExcess, p_confirmation_nonce: requestedMaxExcess > 0 ? createHash("sha256").update(asText(body.excessChallenge)).digest("hex") : null } : {};
+    // AG63: only an authenticated manager can preflight a new registration.
+    // No personId from the client: do not exempt the currently logged-in user.
+    if (action === "ag63-check-email") {
+      const email = ag63Email(body.email);
+      if (typeof body.email !== "string" || !ag63ValidEmail(email)) {
+        return NextResponse.json({ error: AG63_EMAIL_INVALID }, { status: 400 });
+      }
+      await assertAg63EmailAvailable(context.organizationId, email);
+      return NextResponse.json({ ok: true, available: true });
+    }
     const settings = await loadPilotSettings(context.organizationId);
 
     if (action === "set-service-priority") {
@@ -3501,6 +3513,7 @@ export async function POST(request: Request) {
       }
       const visit=ag62Visit(body);
       if(!visit)return NextResponse.json({error:AG62_VISIT_ERROR},{status:400});
+      await assertAg63EmailAvailable(context.organizationId, email);
       const { data, error } = await supabaseAdmin.rpc("oh_ag62_create_dependent", {
         p_first:visit.firstTime,p_entity:visit.defaultEntityId,
         p_org: context.organizationId, p_actor: context.personId, p_name: name, p_email: email,
@@ -3517,6 +3530,8 @@ export async function POST(request: Request) {
           AG57_INVALID: "Confira os dados do consulente.",
           AG57_RELATION: "Informe o tipo de vínculo.",
         };
+        const emailError = ag63Error(error);
+        if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
         const visitMessage=ag62Message(error.message);
         if(visitMessage)return NextResponse.json({error:visitMessage},{status:409});
         const specific = Object.keys(messages).find(key => error.message.includes(key));
@@ -3560,12 +3575,13 @@ export async function POST(request: Request) {
       const contactId = mode === "self" ? context.personId : asText(body.contactId);
       const contactPhone = mode === "self" ? ag57Phone(context.whatsapp) : ag57Phone(body.contactPhone);
       const relation = mode === "reception" ? "Responsabilidade da Recepção" : mode === "self" ? "Pessoa sob responsabilidade" : asText(body.relationship);
-      if (!ag57Name(name) || body.privacyAccepted !== true || (email && !/^\S+@\S+\.\S+$/.test(email)) ||
+      if (!ag57Name(name) || body.privacyAccepted !== true || !ag63ValidEmail(email) ||
           !/^[0-9a-f-]{36}$/i.test(contactId) || (mode !== "self" && !contactPhone) || !relation || relation.length > 80) {
         return NextResponse.json({ error: "Confira nome completo sem números, responsável confirmado, vínculo, e ciência do Aviso de Privacidade." }, { status: 400 });
       }
       const visit=ag62Visit(body);
       if(!visit)return NextResponse.json({error:AG62_VISIT_ERROR},{status:400});
+      await assertAg63EmailAvailable(context.organizationId, email);
       const { data, error } = await supabaseAdmin.rpc("oh_ag62_create_dependent", {
         p_first:visit.firstTime,p_entity:visit.defaultEntityId,
         p_org: context.organizationId, p_actor: context.personId, p_name: name, p_email: email,
@@ -3582,6 +3598,8 @@ export async function POST(request: Request) {
           AG57_INVALID: "Confira os dados do consulente.",
           AG57_RELATION: "Informe o tipo de vínculo.",
         };
+        const emailError = ag63Error(error);
+        if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
         const visitMessage=ag62Message(error.message);
         if(visitMessage)return NextResponse.json({error:visitMessage},{status:409});
         const specific = Object.keys(messages).find(key => error.message.includes(key));
@@ -3603,7 +3621,7 @@ export async function POST(request: Request) {
       const allowDifferentEntity = asBoolean(body.allowDifferentEntity, true);
       const allowFilhoCorrenteBooking = body.allowFilhoCorrenteBooking === true;
       if (!personId || !fullName || /\p{N}/u.test(fullName) || (asText(body.whatsapp) && whatsapp.length !== 11)) return NextResponse.json({ error: "Informe pessoa, nome e telefone válidos.", requestId: code }, { status: 400 });
-      if (email && !email.includes("@")) return NextResponse.json({ error: "E-mail inválido." }, { status: 400 });
+      if (!ag63ValidEmail(email)) return NextResponse.json({ error: AG63_EMAIL_INVALID }, { status: 400 });
       // A Recepcao pode editar o cadastro de Filho da Corrente, mas somente
       // o parametro individual aprovado permite agendar (default false).
       const eligibilityIndex = await loadPilotConsulenteEligibilityIndex(context.organizationId);
@@ -3632,6 +3650,8 @@ export async function POST(request: Request) {
       const {error:saveError}=await supabaseAdmin.rpc("oh_ag50_edit",{p_org:context.organizationId,p_actor:context.personId,p_id:personId,p_op:"edit",
         p_values:{name:fullName,whatsapp,email,contact:asText(body.contact)||"auto"}});
       if(saveError){
+        const emailError = ag63Error(saveError);
+        if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
         const msg=saveError.message;
         return NextResponse.json({error:msg.includes("AG50_DUPLICATE")?"Este número já pertence a outro cadastro. Use um vínculo para receber avisos.":
           msg.includes("AG50_LOGIN")?"Este número está ligado a uma conta de acesso. Confira a conta antes de remover.":
@@ -3896,6 +3916,8 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: "Ação não reconhecida.", requestId: code }, { status: 400 });
   } catch (error) {
+    const emailError = ag63Error(error);
+    if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
     if (error instanceof Ag61Conflict) return NextResponse.json({error:error.message,ag61Impact:error.impact,requestId:code},{status:409});
     if (asText(asRecord(error).message).includes("AG61_UNAVAILABLE_DEFAULT")) return NextResponse.json({error:"A entidade padrão selecionada está indisponível. Atualize o cadastro e escolha uma entidade ativa.",requestId:code},{status:409});
     if (asText(asRecord(error).message).includes("AG61_PENDING_DEFAULTS")) return NextResponse.json({error:"Existem consulentes vinculados. Reabra a inativação para conferir o impacto.",requestId:code},{status:409});

@@ -1,3 +1,5 @@
+import { ag63Error, ag63ValidEmail, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
+import { assertAg63EmailAvailable } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
 import { Ag61Conflict, ag61Apply, ag61IsTucxa, ag61Preview, ag61ResultMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag61-server";
 import { NextResponse } from "next/server";
 import { hasReceptionFunction, normalizeReceptionSchedule, receptionScheduleIsValid } from "@/lib/organizacao-em-harmonia/tucxa-reception-schedule";
@@ -286,6 +288,14 @@ async function upsertPerson(organizationId: string, body: Record<string, unknown
 
   if (!fullName) throw new Error("Informe o nome completo do envolvido.");
 
+  const { data: organization, error: organizationError } = await supabaseAdmin.from("oh_organizations")
+    .select("slug").eq("id", organizationId).single();
+  if (organizationError) throw organizationError;
+  const isTucxa = organization?.slug === "tucxa";
+  if (isTucxa && !personId) {
+    if (!ag63ValidEmail(email)) throw new Error(AG63_EMAIL_INVALID);
+    await assertAg63EmailAvailable(organizationId, email);
+  }
   let selectedPersonId = personId;
 
   if (selectedPersonId) {
@@ -303,7 +313,7 @@ async function upsertPerson(organizationId: string, body: Record<string, unknown
       .eq("organization_id", organizationId);
     if (error) throw error;
   } else {
-    const { data: existingByEmail } = email
+    const { data: existingByEmail } = email && !isTucxa
       ? await supabaseAdmin
           .from("oh_people")
           .select("id")
@@ -1440,6 +1450,8 @@ export async function POST(request: Request) {
     const payload = await listPayload(auth.context.organizationId);
     return NextResponse.json({ ok: true, ...actionResult, ...payload });
   } catch (error) {
+    const emailError = ag63Error(error);
+    if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
     if (error instanceof Ag61Conflict) return NextResponse.json({error:error.message,ag61Impact:error.impact},{status:409});
     if (asText(asRecord(error).message).includes("AG61_PENDING_DEFAULTS")) return NextResponse.json({error:"Existem consulentes vinculados. Reabra a inativação e confira o impacto."},{status:409});
     if (asText(asRecord(error).message).includes("AG61_ENTITY_HISTORY_PROTECTED")) return NextResponse.json({error:"A entidade possui histórico. Reabra a operação para inativar preservando os registros."},{status:409});

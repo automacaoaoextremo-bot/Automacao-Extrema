@@ -1,3 +1,5 @@
+import { ag63Error, ag63ValidEmail, AG63_EMAIL_INVALID, AG63_EMAIL_OCCUPIED } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
+import { assertAg63EmailAvailable, ag63LoginId } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
 import { ag62Visit, AG62_VISIT_ERROR, ag62Message, ag62FirstEntity } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { ag57Name, ag57Phone, AG57_RECEPTION_PHONE } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 import { NextResponse } from "next/server";
@@ -193,14 +195,11 @@ async function findPersonByIdentifier(organizationId: string, identifier: string
   if (!value) return null;
 
   if (value.includes("@")) {
-    const { data, error } = await supabaseAdmin
-      .from("oh_people")
+    const id = await ag63LoginId(organizationId, value);
+    if (!id) return null;
+    const { data, error } = await supabaseAdmin.from("oh_people")
       .select("id, full_name, email, whatsapp, normalized_whatsapp, active, notes, auth_user_id, communications_opt_in")
-      .eq("organization_id", organizationId)
-      .ilike("email", value.toLowerCase())
-      .order("updated_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .eq("organization_id", organizationId).eq("id", id).eq("active", true).maybeSingle();
     if (error) throw error;
     return (data as PersonRow | null) ?? null;
   }
@@ -247,19 +246,7 @@ async function defaultConsulenteRoleId(organizationId: string) {
 
 async function ensureAuthUser(input: { person: PersonRow | null; emailForAuth: string; password: string; fullName: string; whatsapp: string; organizationId: string }) {
   if (input.person?.auth_user_id) {
-    const { error } = await supabaseAdmin.auth.admin.updateUserById(input.person.auth_user_id, {
-      password: input.password,
-      email_confirm: true,
-      user_metadata: {
-        full_name: input.fullName,
-        whatsapp: input.whatsapp,
-        organization_id: input.organizationId,
-        oh_profile: "consulente",
-        oh_access_status: "active",
-      },
-    });
-    if (error) throw error;
-    return input.person.auth_user_id;
+    throw new ConsulenteCadastroError("Este WhatsApp já possui acesso. Entre com o cadastro existente ou utilize a recuperação de senha.");
   }
 
   const { data, error } = await supabaseAdmin.auth.admin.createUser({
@@ -275,40 +262,10 @@ async function ensureAuthUser(input: { person: PersonRow | null; emailForAuth: s
     },
   });
 
+  // Never adopt or reset an existing Auth user based on a submitted e-mail.
   if (error) {
-    if (error.message.toLowerCase().includes("already")) {
-      const { data: found } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-      const user = found.users.find((item: { email?: string | null; id: string; phone?: string | null; user_metadata?: Record<string, unknown> }) => item.email?.toLowerCase() === input.emailForAuth.toLowerCase());
-      if (user?.id) {
-        const metadataOrganizationId = asText(user.user_metadata?.organization_id);
-        const metadataWhatsapp = normalizeBrazilPhone(user.phone || user.user_metadata?.whatsapp);
-        const submittedWhatsapp = normalizeBrazilPhone(input.whatsapp);
-
-        if (
-          metadataOrganizationId !== input.organizationId
-          || !metadataWhatsapp
-          || metadataWhatsapp !== submittedWhatsapp
-        ) {
-          throw new ConsulenteCadastroError(
-            "Este e-mail já está vinculado a outro acesso. Entre com o WhatsApp já cadastrado ou procure a administração do Tucxa para revisar o vínculo.",
-          );
-        }
-
-        const { error: updateError } = await supabaseAdmin.auth.admin.updateUserById(user.id, {
-          password: input.password,
-          email_confirm: true,
-          user_metadata: {
-            ...(user.user_metadata ?? {}),
-            full_name: input.fullName,
-            whatsapp: input.whatsapp,
-            organization_id: input.organizationId,
-            oh_profile: "consulente",
-            oh_access_status: "active",
-          },
-        });
-        if (updateError) throw updateError;
-        return user.id;
-      }
+    if (ag63Error(error) || /already|registered|exists/i.test(error.message)) {
+      throw new ConsulenteCadastroError(AG63_EMAIL_OCCUPIED);
     }
     throw error;
   }
@@ -369,29 +326,14 @@ async function submitCadastro(body: Required<ConsulenteBody>) {
   const whatsapp = normalizeBrazilPhone(body.whatsapp);
   const email = normalizeEmail(body.email);
   const emailForAuth = email || syntheticEmailFromPhone(whatsapp);
-  const existingByPhone = await findPersonByIdentifier(organizationId, whatsapp);
-  const existingByEmail = email ? await findPersonByIdentifier(organizationId, email) : null;
+  const existing = await findPersonByIdentifier(organizationId, whatsapp);
   const normalizedWhatsapp = normalizeBrazilPhone(whatsapp);
-
-  if (
-    existingByEmail?.id
-    && existingByEmail.id !== existingByPhone?.id
-    && normalizeBrazilPhone(existingByEmail.normalized_whatsapp || existingByEmail.whatsapp) !== normalizedWhatsapp
-  ) {
-    throw new ConsulenteCadastroError(
-      "Este e-mail já pertence a outro cadastro no Tucxa. Use o WhatsApp do cadastro correto ou procure a administração antes de continuar.",
-    );
+  // Existing legacy persons may activate access by their canonical phone only.
+  // No e-mail lookup may select or merge an existing person.
+  await assertAg63EmailAvailable(organizationId, emailForAuth, existing?.id ?? null);
+  if (existing?.auth_user_id) {
+    throw new ConsulenteCadastroError("Este WhatsApp já possui acesso. Entre com o cadastro existente ou utilize a recuperação de senha.");
   }
-
-  // WhatsApp é a chave operacional. O e-mail só pode reutilizar um cadastro
-  // quando aponta inequivocamente para o mesmo número.
-  const existing = existingByPhone
-    ?? (
-      existingByEmail
-      && normalizeBrazilPhone(existingByEmail.normalized_whatsapp || existingByEmail.whatsapp) === normalizedWhatsapp
-        ? existingByEmail
-        : null
-    );
 
   const eligibilityIndex = await loadPilotConsulenteEligibilityIndex(organizationId);
   const eligibilityReason = existing?.id
@@ -427,7 +369,7 @@ async function submitCadastro(body: Required<ConsulenteBody>) {
   if (!existing?.id && !visit) throw new ConsulenteCadastroError(AG62_VISIT_ERROR,400);
   let personId = existing?.id ?? "";
   if (existing?.id) {
-    const { error } = await supabaseAdmin
+    const { data: updated, error } = await supabaseAdmin
       .from("oh_people")
       .update({
         full_name: body.name,
@@ -438,22 +380,28 @@ async function submitCadastro(body: Required<ConsulenteBody>) {
         notes: "Cadastro de consulente/filho de fora atualizado pelo site do Tucxa. Acesso liberado automaticamente.",
         updated_at: now,
       })
-      .eq("id", existing.id);
+      .eq("id", existing.id).eq("organization_id", organizationId).is("auth_user_id", null)
+      .select("id").maybeSingle();
     if (error) throw error;
+    if (!updated?.id) throw new ConsulenteCadastroError("Este cadastro mudou durante a operação. Entre com seu acesso existente ou procure a Recepção.");
   } else {
     if(!visit)throw new ConsulenteCadastroError(AG62_VISIT_ERROR,400);
     const {data,error}=await supabaseAdmin.rpc("oh_ag62_create_public",{
       p_org:organizationId,p_name:body.name,p_phone:whatsapp,p_email:email,p_auth_email:emailForAuth,
       p_privacy_version:body.privacyNoticeVersion,p_opt_in:communicationsOptIn,p_first:visit.firstTime,p_entity:visit.defaultEntityId
     });
-    if(error)throw new ConsulenteCadastroError(ag62Message(error.message)||(error.message.includes("AG57_PHONE_OCCUPIED")?"WhatsApp ou e-mail já cadastrado. Procure o acesso existente.":"Não foi possível registrar o novo cadastro. Confira os dados."));
+    if(error)throw new ConsulenteCadastroError(ag63Error(error)?.message||ag62Message(error.message)||(error.message.includes("AG57_PHONE_OCCUPIED")?"WhatsApp ou e-mail já cadastrado. Procure o acesso existente.":"Não foi possível registrar o novo cadastro. Confira os dados."));
     personId=asText(data);
     if(!personId)throw new ConsulenteCadastroError("Cadastro sem identificação. Consulte a Recepção antes de repetir.");
   }
 
   const authUserId = await ensureAuthUser({ person: existing, emailForAuth, password: body.password, fullName: body.name, whatsapp, organizationId });
-  const { error: personAuthError } = await supabaseAdmin.from("oh_people").update({ auth_user_id: authUserId, updated_at: new Date().toISOString() }).eq("id", personId);
+  const { data: attached, error: personAuthError } = await supabaseAdmin.from("oh_people")
+    .update({ auth_user_id: authUserId, updated_at: new Date().toISOString() })
+    .eq("id", personId).eq("organization_id", organizationId).eq("email", emailForAuth).is("auth_user_id", null)
+    .select("id").maybeSingle();
   if (personAuthError) throw personAuthError;
+  if (!attached?.id) throw new ConsulenteCadastroError("O cadastro mudou durante a criação do acesso. Procure a Recepção antes de repetir.");
 
   const roleId = await defaultConsulenteRoleId(organizationId);
   const membership = await membershipFor(organizationId, personId);
@@ -534,7 +482,7 @@ export async function POST(request: Request) {
       const whatsapp = normalizeBrazilPhone(body.whatsapp);
       if (!ag57Name(body.name)) return NextResponse.json({ error: "Informe seu nome completo, sem números." }, { status: 400 });
       if (!ag57Phone(body.whatsapp) || whatsapp===AG57_RECEPTION_PHONE) return NextResponse.json({ error: "Informe seu WhatsApp próprio com DDD. Se não possuir, procure a Recepção para cadastrar com responsável." }, { status: 400 });
-      if (body.email && !body.email.includes("@")) return NextResponse.json({ error: "Confira o e-mail informado ou deixe em branco." }, { status: 400 });
+      if (!ag63ValidEmail(body.email)) return NextResponse.json({ error: AG63_EMAIL_INVALID }, { status: 400 });
       if (body.password.length < 8) return NextResponse.json({ error: "Crie uma senha com pelo menos 8 caracteres." }, { status: 400 });
       if (!body.privacyNoticeAccepted) {
         return NextResponse.json({ error: "Leia o Aviso de Privacidade e confirme que está ciente do tratamento dos seus dados." }, { status: 400 });
@@ -651,6 +599,8 @@ export async function POST(request: Request) {
       whatsappUrl: whatsappUrl(process.env.TUCXA_PUBLIC_WHATSAPP || body.whatsapp, waMessage),
     });
   } catch (error) {
+    const emailError = ag63Error(error);
+    if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
     const status = error instanceof ConsulenteCadastroError ? error.status : 500;
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Erro ao registrar contato." },

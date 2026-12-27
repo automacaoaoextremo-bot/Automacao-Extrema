@@ -1,3 +1,5 @@
+import { ag63Error, ag63ValidEmail, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
+import { assertAg63EmailAvailable } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
 import { ag62Visit, AG62_VISIT_ERROR, ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { currentPilotReception } from "@/lib/organizacao-em-harmonia/tucxa-appointment-pilot";
 import { AG57_RECEPTION_PHONE, ag57Name, ag57Phone } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
@@ -1076,7 +1078,7 @@ async function createReceptionPerson(
   const privacyAccepted = body.privacyAccepted === true;
   if (!ag57Name(fullName)) throw new Error("Informe o nome completo do Consulente, sem números.");
   if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) throw new Error("Informe a data de nascimento do Consulente.");
-  if (rawEmail && !email) throw new Error("Confira o e-mail informado.");
+  if (rawEmail && (!email || !ag63ValidEmail(email))) throw new Error(AG63_EMAIL_INVALID);
   if (whatsapp === AG57_RECEPTION_PHONE || !ag57Phone(body.whatsapp)) throw new Error("AG57_PHONE_INVALID");
   if (whatsapp.length !== 11) throw new Error("Informe o WhatsApp próprio com DDD ou utilize o cadastro com responsável.");
   if (whatsapp && password.length < 8) throw new Error("Defina uma senha temporária com pelo menos 8 caracteres.");
@@ -1093,6 +1095,7 @@ async function createReceptionPerson(
   const visit=ag62Visit(body);
   if(!visit)throw new Error(AG62_VISIT_ERROR);
   const authEmail = email || syntheticEmailFromPhone(whatsapp);
+  await assertAg63EmailAvailable(context.organizationId, authEmail);
   const selection = "id, full_name, whatsapp, email, notification_email, active, auth_user_id, birth_date";
   const createdId = await supabaseAdmin.rpc("oh_ag62_create_own", {
     p_org: context.organizationId, p_actor: context.personId, p_name: fullName, p_phone: whatsapp,
@@ -1670,7 +1673,7 @@ export async function POST(request: Request) {
 
     return jsonError("Ação não reconhecida.", 400, code);
   } catch (error) {
-    const friendly = reservationError(error);
+    const friendly = ag63Error(error) || reservationError(error);
     if (friendly.status >= 500) logError(code, "POST", error);
     return jsonError(friendly.message, friendly.status, code);
   }

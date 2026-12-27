@@ -1,4 +1,5 @@
 "use client";
+import { ag63ValidEmail, ag63Email, AG63_EMAIL_OCCUPIED, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
 import { Ag62VisitFields } from "@/components/organizacao-em-harmonia/tucxa-ag62-visit";
 import { ag62Visit, AG62_EMPTY_VISIT, AG62_VISIT_ERROR, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { ag57Name, ag57Phone, AG57_RECEPTION_PHONE } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
@@ -135,8 +136,8 @@ export default function CadastroConsulenteTucxaPage() {
         setError("Para empréstimos no Acervo Vivo, informe um e-mail válido para receber a confirmação e os lembretes.");
         return;
       }
-      if (email && !email.includes("@")) {
-        setError("Confira o e-mail informado ou deixe o campo em branco.");
+      if (!ag63ValidEmail(ag63Email(email))) {
+        setError(AG63_EMAIL_INVALID);
         return;
       }
       if (password.length < 8) {
@@ -187,7 +188,10 @@ export default function CadastroConsulenteTucxaPage() {
         }),
       });
       const result = (await response.json()) as ConsulenteResponse;
-      if (!response.ok) throw new Error(result.error || "Não foi possível registrar suas informações.");
+      if (!response.ok) {
+        if (result.error?.includes(AG63_EMAIL_OCCUPIED)) setStep(2);
+        throw new Error(result.error || "Não foi possível registrar suas informações.");
+      }
       if (returnTo) {
         if (!email.includes("@")) {
           throw new Error("Informe um e-mail válido para entrar automaticamente e continuar no Acervo Vivo.");
