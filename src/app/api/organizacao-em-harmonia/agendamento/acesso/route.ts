@@ -1,3 +1,5 @@
+import { ag63Error, ag63ValidEmail, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
+import { ag63LoginId, assertAg63EmailAvailable } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -148,22 +150,12 @@ async function findPersonByIdentifier(organizationId: string, identifier: string
     "id, full_name, email, notification_email, whatsapp, auth_user_id, active, registration_source, privacy_notice_accepted_at";
 
   if (value.includes("@")) {
-    const normalizedEmail = value.toLowerCase();
-    const { data, error } = await supabaseAdmin
-      .from("oh_people")
-      .select(selectColumns)
-      .eq("organization_id", organizationId)
-      .or(`email.ilike.${normalizedEmail},notification_email.ilike.${normalizedEmail}`)
-      .eq("active", true)
-      .order("updated_at", { ascending: false })
-      .limit(5);
+    const id = await ag63LoginId(organizationId, value);
+    if (!id) return null;
+    const { data, error } = await supabaseAdmin.from("oh_people").select(selectColumns)
+      .eq("organization_id", organizationId).eq("id", id).eq("active", true).maybeSingle();
     if (error) throw error;
-
-    const unique = Array.from(new Map((data ?? []).map((item) => [String(item.id), item])).values());
-    if (unique.length > 1) {
-      throw new Error("Mais de um cadastro ativo usa este e-mail. Entre com o WhatsApp ou procure a administração do Tucxa.");
-    }
-    return unique[0] ?? null;
+    return data ?? null;
   }
 
   const wantedPhone = canonicalPhone(value);
@@ -200,7 +192,8 @@ async function findPersonByIdentifier(organizationId: string, identifier: string
 }
 
 async function ensureConsulenteAuth(
-  person: { id: string; full_name?: string | null; auth_user_id?: string | null },
+  organizationId: string,
+  person: { id: string; full_name?: string | null; email?: string | null; notification_email?: string | null; auth_user_id?: string | null },
   membership: { id?: string | null; agenda_viva_profile?: unknown } | null,
 ) {
   if (person.auth_user_id) return person.auth_user_id;
@@ -217,6 +210,9 @@ async function ensureConsulenteAuth(
   if (!isConsulente) return "";
 
   const email = `tucxa-consulente-${person.id}@organizacao-em-harmonia.local`;
+  for (const address of new Set([email, asText(person.email), asText(person.notification_email)])) {
+    await assertAg63EmailAvailable(organizationId, address, person.id);
+  }
   const { data, error } = await supabaseAdmin.auth.admin.createUser({
     email,
     password: "12345678",
@@ -282,7 +278,7 @@ export async function POST(request: Request) {
       }
 
       const membership = await loadMembership(organization.id, person.id as string);
-      const authUserId = person.auth_user_id || await ensureConsulenteAuth(person, membership);
+      const authUserId = person.auth_user_id || await ensureConsulenteAuth(organization.id, person, membership);
       if (!authUserId) {
         return NextResponse.json({ error: "Não foi possível entrar. Confira WhatsApp/e-mail e senha." }, { status: 401 });
       }
@@ -431,7 +427,7 @@ export async function POST(request: Request) {
       const privacyAccepted = body.privacyAccepted === true;
       if (!fullName) return NextResponse.json({ error: "Confirme seu nome." }, { status: 400 });
       if (whatsapp.length < 10) return NextResponse.json({ error: "Confirme seu telefone com DDD." }, { status: 400 });
-      if (email && !email.includes("@")) return NextResponse.json({ error: "Confira o e-mail informado ou deixe em branco." }, { status: 400 });
+      if (!ag63ValidEmail(email)) return NextResponse.json({ error: AG63_EMAIL_INVALID }, { status: 400 });
       if (!privacyAccepted) return NextResponse.json({ error: "É necessário registrar sua ciência do Aviso de Privacidade (LGPD)." }, { status: 400 });
 
       const now = new Date().toISOString();
@@ -496,6 +492,8 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ error: "Ação inválida." }, { status: 400 });
   } catch (error) {
+    const emailError = ag63Error(error);
+    if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
     console.error("[TUCXA agendamento acesso]", error);
     return NextResponse.json({ error: error instanceof Error ? error.message : "Não foi possível concluir o acesso." }, { status: 500 });
   }

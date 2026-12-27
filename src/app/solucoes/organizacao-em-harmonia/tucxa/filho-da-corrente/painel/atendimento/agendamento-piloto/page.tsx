@@ -5,6 +5,7 @@ import { useAg61Confirmation } from "@/components/organizacao-em-harmonia/tucxa-
 
 import { AG57_RECEPTION_PHONE, ag57Name, ag57Phone, type Ag57Mode } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 
+import { ag63Email, AG63_EMAIL_OCCUPIED, AG63_EMAIL_UNAVAILABLE, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
 import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
 import {firstTimeLabel} from "@/lib/organizacao-em-harmonia/tucxa-ag50";
 import {conflict,totalCapacity,validSize,type Existing} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
@@ -596,6 +597,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [showCreateConsulente, setShowCreateConsulente] = useState(false);
   const [newPersonWhatsapp, setNewPersonWhatsapp] = useState("");
   const [assistedStep, setAssistedStep] = useState<"identity" | "contact">("identity");
+  const [assistedEmailError, setAssistedEmailError] = useState("");
+  const assistedEmailCheck = useRef(0);
+  const [assistedEmailBusy, setAssistedEmailBusy] = useState(false);
   const [responsibleMatches, setResponsibleMatches] = useState<Array<{ id: string; fullName: string; whatsapp: string; selectable: boolean }>>([]);
   const [responsibleMissing, setResponsibleMissing] = useState(false);
   const [newContactMode, setNewContactMode] = useState<Ag57Mode | "">("");
@@ -1100,6 +1104,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
   }
 
   function resetAssistedContact() {
+    assistedEmailCheck.current += 1;
+    setAssistedEmailBusy(false);
+    setAssistedEmailError("");
     setVisit(AG62_EMPTY_VISIT);setResponsibleVisit(AG62_EMPTY_VISIT);
     setAssistedStep("identity");
     setResponsibleMatches([]);
@@ -1860,9 +1867,30 @@ export default function AgendamentoPilotoRecepcaoPage() {
       setError("Informe nome completo sem números e confirme o Aviso de Privacidade.");
       return;
     }
-    const email = newPerson.email.trim();
-    if (email && !ag59ValidEmail(email)) { setError("Informe um e-mail válido."); return; }
+    const email = ag63Email(newPerson.email);
+    if (email && !ag59ValidEmail(email)) { setAssistedEmailError(AG63_EMAIL_INVALID); setAssistedStep("identity"); return; }
     if (assistedStep === "identity") {
+      if (saving || assistedEmailBusy) return;
+      setError("");
+      setAssistedEmailError("");
+      // Aguarda resposta explicita; falha de rede ou backend mantem etapa 1.
+      if (email) {
+        const check = ++assistedEmailCheck.current;
+        setAssistedEmailBusy(true);
+        try {
+          const result = await postPilot({ action: "ag63-check-email", email });
+          if (check !== assistedEmailCheck.current) return;
+          if (result.available !== true) throw new Error(AG63_EMAIL_UNAVAILABLE);
+        } catch (validationError) {
+          if (check === assistedEmailCheck.current) {
+            const detail = validationError instanceof Error ? validationError.message : "";
+            setAssistedEmailError(detail.includes(AG63_EMAIL_OCCUPIED) ? AG63_EMAIL_OCCUPIED : AG63_EMAIL_UNAVAILABLE);
+          }
+          return;
+        } finally {
+          if (check === assistedEmailCheck.current) setAssistedEmailBusy(false);
+        }
+      }
       setAssistedStep("contact");
       setError("");
       if (email) {
@@ -1911,7 +1939,15 @@ export default function AgendamentoPilotoRecepcaoPage() {
       setAccessInfo(result.access && typeof result.access === "object" ? result.access as AccessInfo : null);
       resetAssistedContact();
     } catch (createError) {
-      setError((createError instanceof Error ? createError.message : "Não foi possível criar o cadastro.") + " Confira a busca antes de repetir.");
+      const detail = createError instanceof Error ? createError.message : "";
+      if (detail.includes(AG63_EMAIL_OCCUPIED) || detail.includes(AG63_EMAIL_UNAVAILABLE)) {
+        setAssistedStep("identity");
+        setNewContactMode(""); setNewContact(null);
+        setAssistedEmailError(detail.includes(AG63_EMAIL_OCCUPIED) ? AG63_EMAIL_OCCUPIED : AG63_EMAIL_UNAVAILABLE);
+        setError("");
+      } else {
+        setError((detail || "Não foi possível criar o cadastro.") + " Confira a busca antes de repetir.");
+      }
     } finally {
       setSaving(false);
     }
@@ -2745,16 +2781,17 @@ export default function AgendamentoPilotoRecepcaoPage() {
     <div className="grid gap-2">
       <form onSubmit={createPerson} className="grid gap-3 rounded-2xl bg-amber-50 p-3 ring-1 ring-amber-200">
         <p className="font-black text-amber-950">Cadastro assistido de Consulente</p>
-        {assistedStep === "identity" ? <>
+        {assistedStep === "identity" ? <fieldset disabled={saving || assistedEmailBusy} className="grid min-w-0 gap-3">
         <label className="grid gap-1 text-sm font-semibold text-amber-950">Nome completo
           <input value={newPerson.fullName} onChange={(e) => setNewPerson(current => ({ ...current, fullName: e.target.value.replace(/\p{N}/gu, "") }))} required maxLength={160} className="min-w-0 rounded-xl border border-amber-200 bg-white p-3" />
         </label>
         <label className="grid gap-1 text-sm font-semibold text-amber-950">E-mail opcional do consulente
-          <input value={newPerson.email} onChange={e => { setNewPerson(current => ({ ...current, email: e.target.value })); setNewContactMode(""); setNewContact(null); }} type="email" className="rounded-xl border border-amber-200 bg-white p-3" />
+          <input value={newPerson.email} onChange={e => { assistedEmailCheck.current += 1; setAssistedEmailError(""); setNewPerson(current => ({ ...current, email: e.target.value })); setNewContactMode(""); setNewContact(null); }} type="email" maxLength={254} aria-invalid={!!assistedEmailError} aria-describedby={assistedEmailError ? "ag63-email-error" : undefined} className={`min-w-0 rounded-xl border bg-white p-3 ${assistedEmailError ? "border-red-600" : "border-amber-200"}`} />
+          {assistedEmailError && <span id="ag63-email-error" role="alert" className="rounded-lg bg-red-50 p-2 text-sm font-semibold text-red-800">{assistedEmailError}</span>}
         </label>
         <Ag62VisitFields value={visit} onChange={setVisit} entities={activeEntityCatalog}/>
         <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={e => setNewPerson(current => ({ ...current, privacyAccepted: e.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
-        </> : <>
+        </fieldset> : <>
         <div className="rounded-xl bg-white p-3 text-sm text-[#123D2C]"><strong>{newPerson.fullName}</strong>{newPerson.email.trim() && <p>{newPerson.email.trim()}</p>}</div>
         {newPerson.email.trim() ? <div className="grid gap-2 rounded-xl bg-white p-3 text-sm text-[#123D2C]">
           <strong>Canais de comunicação</strong>
@@ -2797,8 +2834,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
         </>}
         </> }
         <div className="grid grid-cols-2 gap-2">
-          <button type="button" disabled={saving || responsibleBusy} onClick={() => { if (assistedStep === "contact") setAssistedStep("identity"); else { clearPersonSearch(); setPhone(""); } }} className="rounded-xl bg-white p-3 font-black text-amber-950 ring-1 ring-amber-200">Voltar</button>
-          <button disabled={saving || responsibleBusy || responsiblePopup || (assistedStep === "contact" && (!newContactMode || (newContactMode !== "own" && !newContact)))} className="rounded-xl bg-amber-900 p-3 font-black text-white disabled:opacity-50">{assistedStep === "identity" ? "Continuar" : "Cadastrar Consulente"}</button>
+          <button type="button" disabled={saving || assistedEmailBusy || responsibleBusy} onClick={() => { if (assistedStep === "contact") setAssistedStep("identity"); else { clearPersonSearch(); setPhone(""); } }} className="rounded-xl bg-white p-3 font-black text-amber-950 ring-1 ring-amber-200">Voltar</button>
+          <button disabled={saving || assistedEmailBusy || responsibleBusy || responsiblePopup || (assistedStep === "contact" && (!newContactMode || (newContactMode !== "own" && !newContact)))} className="rounded-xl bg-amber-900 p-3 font-black text-white disabled:opacity-50">{assistedEmailBusy && assistedStep === "identity" ? "Validando…" : assistedStep === "identity" ? "Continuar" : "Cadastrar Consulente"}</button>
         </div>
       </form>
       {responsiblePopup && <div className="fixed inset-0 z-[270] grid place-items-center bg-[#10251C]/75 p-3" role="dialog" aria-modal="true" aria-label="Localizar responsável">

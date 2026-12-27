@@ -1,3 +1,4 @@
+import { ag63LoginId } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
 import { NextResponse } from "next/server";
 import {
   enrichTitlesWithAcervoReviews,
@@ -160,11 +161,13 @@ async function resolveLogin(organizationId: string, identifier: string) {
 
   let person: { id: string; full_name?: string | null; email?: string | null; whatsapp?: string | null; auth_user_id?: string | null } | null = null;
   if (value.includes("@")) {
+    const id = await ag63LoginId(organizationId, value);
+    if (!id) return null;
     const result = await supabaseAdmin
       .from("oh_people")
       .select("id,full_name,email,whatsapp,auth_user_id")
       .eq("organization_id", organizationId)
-      .ilike("email", value.toLowerCase())
+      .eq("id", id)
       .eq("active", true)
       .limit(1)
       .maybeSingle();

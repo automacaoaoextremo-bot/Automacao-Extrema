@@ -1,3 +1,4 @@
+import { ag63Error, ag63ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
 import { ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
 import {recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
@@ -307,7 +308,7 @@ export async function POST(request: Request) {
       const fullName = asText(body.fullName);
       const whatsapp = normalizeBrazilPhone(body.whatsapp);
       const email = asText(body.email).toLowerCase();
-      if (!fullName || whatsapp.length < 10 || (email && !email.includes("@")))
+      if (!fullName || whatsapp.length < 10 || !ag63ValidEmail(email))
         return NextResponse.json({ error: "Confira nome, WhatsApp e e-mail." }, { status: 400 });
       const { error } = await supabaseAdmin.from("oh_people").update({
         full_name: fullName, whatsapp, notification_email: email || null, updated_at: new Date().toISOString(),
@@ -472,6 +473,8 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ error: "Ação inválida." }, { status: 400 });
   } catch (error) {
+    const emailError = ag63Error(error);
+    if (emailError) return NextResponse.json({ error: emailError.message }, { status: emailError.status });
     console.error("[TUCXA Consulente piloto POST]", error);
     return NextResponse.json({ error: error instanceof Error ? error.message : "Não foi possível concluir a operação." }, { status: 500 });
   }
