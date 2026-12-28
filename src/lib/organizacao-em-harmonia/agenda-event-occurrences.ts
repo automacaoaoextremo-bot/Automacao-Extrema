@@ -64,3 +64,63 @@ export function monthOccurrencesLabel(value: unknown): string {
   if (occurrences.length === ALL_MONTH_OCCURRENCES.length) return "Todas as ocorrências do mês";
   return occurrences.map((item) => `${item}ª`).join(", ");
 }
+
+export type AgendaException = { date: string; reason: string };
+
+export function exceptionsFromMetadata(metadata: unknown): AgendaException[] {
+  const raw = asRecord(metadata).occurrenceExceptions;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is AgendaException =>
+    typeof item?.date === "string" && typeof item?.reason === "string" && !!item.reason.trim());
+}
+
+export function exceptionReason(metadata: unknown, date: string) {
+  return exceptionsFromMetadata(metadata).find(item => item.date === date)?.reason ?? "";
+}
+
+function validDate(value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString().slice(0, 10) === value;
+}
+
+export class AgendaExceptionError extends Error {}
+
+export function validateExceptions(raw: unknown, start: string, end: string, recurrenceRule: string | null, metadata: unknown) {
+  if (!Array.isArray(raw)) throw new AgendaExceptionError("Lista de exceções inválida.");
+  const seen = new Set<string>();
+  const rule = (recurrenceRule ?? "").toUpperCase();
+  const until = rule.match(/UNTIL=(\d{4})(\d{2})(\d{2})/)?.slice(1).join("-");
+  const limit = end && end !== start ? end : start.slice(0, 4) + "-12-31";
+  const interval = Number(rule.match(/INTERVAL=(\d+)/)?.[1] ?? 1);
+  const byDay = rule.match(/BYDAY=([^;]+)/)?.[1].split(",");
+  const weekdays = ["SU","MO","TU","WE","TH","FR","SA"];
+  const first = new Date(start);
+  const week = (date: Date) => (date.getTime() / 86400000 - date.getUTCDay()) / 7;
+  return raw.map(entry => {
+    const { date, reason } = asRecord(entry);
+    if (typeof date !== "string" || !validDate(date)) throw new AgendaExceptionError("Informe uma data válida para cada exceção.");
+    const label = date.split("-").reverse().join("/");
+    if (seen.has(date)) throw new AgendaExceptionError("Data repetida nas exceções de " + label);
+    seen.add(date);
+    if (typeof reason !== "string" || !reason.trim() || reason.trim().length > 240)
+      throw new AgendaExceptionError("Informe um motivo público de até 240 caracteres para " + label);
+    const day = new Date(date);
+    const weekday = day.getUTCDay();
+    let matches = false;
+    if (rule.includes("FREQ=WEEKLY")) {
+      matches = (byDay ? byDay.includes(weekdays[weekday]) : weekday === first.getUTCDay())
+        && Math.round(week(day) - week(first)) % interval === 0;
+    } else if (rule.includes("FREQ=MONTHLY")) {
+      const months = (day.getUTCFullYear() - first.getUTCFullYear()) * 12 + day.getUTCMonth() - first.getUTCMonth();
+      const positions = (rule.match(/BYSETPOS=([^;]+)/)?.[1] ?? "1").split(",").map(Number);
+      const last = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate();
+      matches = months % interval === 0 && (byDay ? byDay.includes(weekdays[weekday])
+        && (positions.includes(monthOccurrenceIndex(date)) || positions.includes(-1 - Math.floor((last - day.getUTCDate()) / 7)))
+        : day.getUTCDate() === first.getUTCDate());
+    }
+    if (!validDate(start) || date < start || date > limit || (until && date > until)
+      || !matches || !isRecurringWeekdayOccurrenceAllowed(metadata, date))
+      throw new AgendaExceptionError(label + " não corresponde à recorrência. Confira período, dia e ocorrências do mês.");
+    return { date, reason: reason.trim() };
+  }).sort((a, b) => a.date.localeCompare(b.date));
+}

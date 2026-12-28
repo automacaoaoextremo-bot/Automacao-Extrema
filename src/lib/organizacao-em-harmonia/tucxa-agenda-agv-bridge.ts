@@ -2,6 +2,7 @@
  * Nao altera status/aprovacoes, nao grava no banco e nao expõe metadados privados.
  * Eventos desta origem sao editados SOMENTE no cadastro original.
  */
+import { exceptionReason } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import { isRecurringWeekdayOccurrenceAllowed } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import type { CalendarEvent2027, Category2027 } from "@/lib/organizacao-em-harmonia/tucxa-agenda-2027";
 
@@ -119,6 +120,7 @@ export function projectOriginalEvents(events: OriginalAgendaEvent[], year: numbe
     const range = !event.recurrence_rule && metadata.recurring !== true && end && end.date > start.date && category === "recesso";
     const dates = occurrenceDates(event, year);
     for (const date of dates) {
+      if (exceptionReason(metadata, date)) continue;
       result.push({
         id: `agv:${event.id}:${date}`, origin: "agenda-viva", source_event_id: event.id,
         title: event.title, description: null, event_date: date,
