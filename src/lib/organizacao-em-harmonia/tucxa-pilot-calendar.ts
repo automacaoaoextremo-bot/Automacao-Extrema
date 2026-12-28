@@ -3,6 +3,7 @@
  * A escala das Entidades continua necessária; o calendário pode bloquear datas.
  * A partir de 2027, o calendário do ano precisa estar efetivamente cadastrado.
  */
+import { exceptionReason } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isRecurringWeekdayOccurrenceAllowed } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 
@@ -62,6 +63,7 @@ function serviceDate(e: CalendarEvent, day: string): boolean {
   if (until && day > `${until[1]}-${until[2]}-${until[3]}`) return false;
   const dow = new Date(`${day}T12:00:00Z`).getUTCDay();
   if (!recur) return from === day;
+  if (exceptionReason(e.metadata, day)) return false;
   if (recur.includes("byday=mo") && dow !== 1 && !recur.includes("tu")) return false;
   if (recur.includes("byday=tu") && dow !== 2 && !recur.includes("mo")) return false;
   if (!isRecurringWeekdayOccurrenceAllowed(e.metadata, day)) return false;

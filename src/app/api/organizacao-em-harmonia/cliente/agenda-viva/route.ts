@@ -1,3 +1,4 @@
+import { AgendaExceptionError, validateExceptions } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import { NextResponse } from "next/server";
 import { getOrganizacaoAuthContext } from "@/lib/organizacao-auth";
 import { sendAgendaVivaApprovalRequestEmail } from "@/lib/mail";
@@ -459,6 +460,7 @@ async function upsertEvent(organizationId: string, personId: string, body: Recor
     requires_approval: requiresApproval,
     notes: notes || null,
     metadata: {
+      occurrenceExceptions: validateExceptions(body.occurrenceExceptions ?? [], localStart.slice(0,10), localEnd.slice(0,10), recurrenceRule, { allowedMonthOccurrences }),
       source: "agenda_viva_cliente",
       requested_by: personId,
       audience,
@@ -533,20 +535,29 @@ async function upsertEvent(organizationId: string, personId: string, body: Recor
   if (eventId) {
     const { data: current, error: currentError } = await supabaseAdmin
       .from("agv_events")
-      .select("id, status, active")
+      .select("id, status, active, metadata, updated_at")
       .eq("id", eventId)
       .eq("organization_id", organizationId)
       .maybeSingle();
     if (currentError) throw currentError;
     if (!current) throw new Error("Atividade não encontrada.");
+    const fields = payload.metadata as Record<string, unknown>;
+    if (body.occurrenceExceptions === undefined && isRecurring) {
+      fields.occurrenceExceptions = validateExceptions(current.metadata?.occurrenceExceptions ?? [], localStart.slice(0,10), localEnd.slice(0,10), recurrenceRule, { allowedMonthOccurrences });
+    }
+    payload.metadata = { ...current.metadata, ...fields };
+    delete payload.created_by_person_id;
     payload.active = requestedActive ?? current.active !== false;
 
-    const { error } = await supabaseAdmin
+    if (body.version && current.updated_at !== body.version) throw new Error("O evento mudou. Recarregue a agenda.");
+    const { data: savedEvent, error } = await supabaseAdmin
       .from("agv_events")
       .update(payload)
       .eq("id", eventId)
-      .eq("organization_id", organizationId);
+      .eq("organization_id", organizationId)
+      .eq("updated_at", current.updated_at).select("id").maybeSingle();
     if (error) throw error;
+    if (!savedEvent) throw new Error("O evento mudou. Recarregue a agenda.");
   } else {
     const { data, error } = await supabaseAdmin
       .from("agv_events")
@@ -884,7 +895,25 @@ export async function POST(request: Request) {
     const action = asText(body.action) || "upsertEvent";
     let approvalWhatsappUrl = "";
 
-    if (action === "upsertEvent") {
+    if (action === "saveExceptions") {
+      const eventId = asText(body.eventId);
+      const { data: row, error } = await supabaseAdmin.from("agv_events")
+        .select("metadata, recurrence_rule, starts_at, ends_at, updated_at")
+        .eq("organization_id", auth.context.organizationId).eq("id", eventId).maybeSingle();
+      if (error) throw error;
+      if (!row || row.updated_at !== body.version)
+        return NextResponse.json({ error: "O evento mudou. Recarregue a agenda antes de editar." }, { status: 409 });
+      const localDate = (value: string | null) => value
+        ? new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date(value)) : "";
+      const occurrenceExceptions = validateExceptions(body.occurrenceExceptions, localDate(row.starts_at),
+        localDate(row.ends_at), row.recurrence_rule, row.metadata);
+      const { data: saved, error: failure } = await supabaseAdmin.from("agv_events")
+        .update({ metadata: { ...row.metadata, occurrenceExceptions }, updated_at: new Date().toISOString() })
+        .eq("organization_id", auth.context.organizationId).eq("id", eventId)
+        .eq("updated_at", row.updated_at).select("id").maybeSingle();
+      if (failure) throw failure;
+      if (!saved) return NextResponse.json({ error: "Recarregue o evento e tente novamente." }, { status: 409 });
+    } else if (action === "upsertEvent") {
       const result = await upsertEvent(
         auth.context.organizationId,
         currentPerson.id,
@@ -917,6 +946,7 @@ export async function POST(request: Request) {
     const payload = await listPayload(auth.context.organizationId);
     return NextResponse.json({ ok: true, approvalWhatsappUrl, ...payload });
   } catch (error) {
+    if (error instanceof AgendaExceptionError) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json({ error: errorToMessage(error, "Erro ao salvar Agenda Viva.") }, { status: 500 });
   }
 }

@@ -1,6 +1,7 @@
 
 "use client";
 
+import { type AgendaException, exceptionsFromMetadata, exceptionReason } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import { ChangeEvent, FormEvent, ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
@@ -161,6 +162,7 @@ type FormState = {
   isRecurring: boolean;
   recurrenceFrequency: string;
   recurrenceWeekday: string;
+  occurrenceExceptions: AgendaException[];
   allowedMonthOccurrences: number[];
   thursdayGroupScope: string[];
   attendanceConfirmationRequired: boolean;
@@ -300,6 +302,7 @@ const emptyForm: FormState = {
   isRecurring: false,
   recurrenceFrequency: "semanal",
   recurrenceWeekday: "",
+  occurrenceExceptions: [],
   allowedMonthOccurrences: [...ALL_MONTH_OCCURRENCES],
   thursdayGroupScope: [],
   attendanceConfirmationRequired: false,
@@ -467,7 +470,7 @@ function isInEventRange(event: AgendaEvent, key: string) {
   const start = toComparableDate(eventLocalStart(event));
   const end = toComparableDate(eventLocalEnd(event));
   if (start && date < new Date(start.getFullYear(), start.getMonth(), start.getDate())) return false;
-  if (end && date > new Date(end.getFullYear(), end.getMonth(), end.getDate())) return false;
+  if (end && key > localDate(end.getFullYear(), end.getMonth(), end.getDate())) return false;
   return true;
 }
 
@@ -1195,6 +1198,30 @@ function AgendaEventForm({
             })}
           </div>
         </fieldset>
+        {(form.isRecurring || form.occurrenceExceptions.length > 0) && (
+          <fieldset className="grid min-w-0 gap-3 rounded-3xl bg-amber-50 p-4 text-sm text-amber-950 ring-1 ring-amber-200 md:col-span-2">
+            <legend className="font-black">Exceções da recorrência</legend>
+            <p>Em cada data abaixo, apenas este evento deixa de ocorrer. O motivo aparece na agenda e no PDF. Evite dados pessoais.</p>
+            {!form.isRecurring && <p role="alert">Remova as exceções antes de tornar o evento pontual.</p>}
+            {form.occurrenceExceptions.map((item, i) => (
+              <div key={i} className="grid min-w-0 gap-2 sm:grid-cols-[10rem_1fr_auto] sm:items-end">
+                <label className="grid min-w-0 gap-1">Data
+                  <input type="date" required value={item.date} min={form.startsAt.slice(0,10)}
+                    className="min-w-0 rounded-xl bg-white p-2 ring-1 ring-amber-300"
+                    onChange={e => update("occurrenceExceptions", form.occurrenceExceptions.map((x,j) => j === i ? {...x, date:e.target.value} : x))} />
+                </label>
+                <label className="grid min-w-0 gap-1">Motivo público
+                  <input required maxLength={240} value={item.reason} placeholder="Ex. Manutenção do salão"
+                    className="min-w-0 rounded-xl bg-white p-2 ring-1 ring-amber-300"
+                    onChange={e => update("occurrenceExceptions", form.occurrenceExceptions.map((x,j) => j === i ? {...x, reason:e.target.value} : x))} />
+                </label>
+                <button type="button" className="p-2 font-bold text-red-800" onClick={() => update("occurrenceExceptions", form.occurrenceExceptions.filter((_,j) => i !== j))}>Remover</button>
+              </div>
+            ))}
+            {form.isRecurring && <button type="button" className="justify-self-start rounded-xl bg-[#123D2C] px-4 py-2 font-bold text-white"
+              onClick={() => update("occurrenceExceptions", [...form.occurrenceExceptions, { date:"", reason:"" }])}>+ Adicionar exceção</button>}
+          </fieldset>
+        )}
         <fieldset className="grid gap-3 rounded-3xl bg-emerald-50 p-4 ring-1 ring-emerald-100 md:col-span-2">
           <div>
             <legend className="text-sm font-black text-[#00334E]">Regras para os grupos de quinta-feira</legend>
@@ -1292,6 +1319,7 @@ function EventDetails({ event, payload }: { event: AgendaEvent; payload: Payload
         <AdminDetailItem label="Local">{locationLabel(event, payload.locations)}</AdminDetailItem>
         <AdminDetailItem label="Responsável">{responsible?.full_name || "Não informado"}</AdminDetailItem>
         <AdminDetailItem label="Recorrência">{recurrenceDisplay(event)}</AdminDetailItem>
+        {exceptionsFromMetadata(event.metadata).map(item => <AdminDetailItem key={item.date} label={item.date.split("-").reverse().join("/")}>Não haverá atividade • {item.reason}</AdminDetailItem>)}
         <AdminDetailItem label="Ocorrências no mês">{monthOccurrencesLabel(allowedMonthOccurrencesFromMetadata(event.metadata))}</AdminDetailItem>
         <AdminDetailItem label="Horário">{agendaTimeLabel(event)}</AdminDetailItem>
         <AdminDetailItem label="Dia inteiro">{event.all_day ? "Sim" : "Não"}</AdminDetailItem>
@@ -1461,7 +1489,7 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
   const [calendarPersonId, setCalendarPersonId] = useState("");
   const [periodStart, setPeriodStart] = useState("");
   const [periodEnd, setPeriodEnd] = useState("");
-  const year = 2026;
+  const [year, setYear] = useState(2027);
   const months = Array.from({ length: 12 }, (_, index) => index);
 
   useEffect(() => {
@@ -1794,17 +1822,22 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
     setError("");
     setApprovalWhatsappUrl("");
     try {
+      const original = payload.events.find(item => item.id === form.eventId);
+      const onlyExceptions = original && form.isRecurring &&
+        JSON.stringify({ ...form, occurrenceExceptions: [] }) === JSON.stringify({ ...eventToForm(original), occurrenceExceptions: [] });
       const selectedType = payload.eventTypes.find((item) => item.id === form.eventTypeId);
       const selectedLocation = payload.locations.find((item) => item.id === form.locationId);
       const result = await authenticatedRequest({
         method: "POST",
-        body: JSON.stringify({ action: "upsertEvent", ...form, eventType: selectedType?.slug || "atividade", locationName: selectedLocation?.name || "" }),
+        body: JSON.stringify(onlyExceptions ? {
+          action: "saveExceptions", eventId: form.eventId, version: original.updated_at, occurrenceExceptions: form.occurrenceExceptions,
+        } : { action: "upsertEvent", version: original?.updated_at, ...form, eventType: selectedType?.slug || "atividade", locationName: selectedLocation?.name || "" }),
       });
       if (result) setPayload(result);
       if (result?.approvalWhatsappUrl) setApprovalWhatsappUrl(result.approvalWhatsappUrl);
       setForm(emptyForm);
       setModalOpen(false);
-      setMessage("Evento salvo. Se exigir aprovação, o responsável receberá a solicitação.");
+      setMessage(onlyExceptions ? "Exceções salvas. Aprovação mantida." : "Evento salvo. Se exigir aprovação, o responsável receberá a solicitação.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao salvar atividade.");
     } finally {
@@ -1912,6 +1945,7 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
       isRecurring: Boolean(event.recurrence_rule) || metadataBoolean(event, "recurring"),
       recurrenceFrequency: metadataText(event, "recurrenceFrequency") || recurrenceFrequencyFromRule(event.recurrence_rule),
       recurrenceWeekday: metadataText(event, "recurrenceWeekday") || recurrenceWeekdayFromRule(event.recurrence_rule),
+      occurrenceExceptions: duplicate ? [] : exceptionsFromMetadata(event.metadata),
       allowedMonthOccurrences: allowedMonthOccurrencesFromMetadata(event.metadata),
       thursdayGroupScope: metadataStringArray(event, ["thursdayGroupScope", "thursday_group_scope"]),
       attendanceConfirmationRequired: metadataBoolean(event, "attendanceConfirmationRequired") || metadataBoolean(event, "attendance_confirmation_required"),
@@ -1941,6 +1975,7 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
   }
 
   function editEvent(event: AgendaEvent) {
+    setError("");
     setForm(eventToForm(event));
     setModalTitle("Editar evento");
     setModalOpen(true);
@@ -2007,11 +2042,16 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
     });
   }, [calendarAudience, calendarClassification, calendarCollection, calendarEventType, calendarPersonId, calendarRange, events, periodEnd, periodStart]);
 
+  const adminExceptions = useMemo(() => calendarEvents.flatMap(event =>
+    exceptionsFromMetadata(event.metadata).filter(item => item.date.startsWith(year + "-"))
+      .map(item => ({ ...item, event }))).sort((a,b) => a.date.localeCompare(b.date)), [calendarEvents, year]);
+
   const eventsByDay = useMemo(() => {
     const map = new Map<string, AgendaEvent[]>();
     const vacationKeys = vacationKeysForYear(events, year);
     for (const event of calendarEvents) {
       for (const key of occurrenceKeysForYear(event, year)) {
+        if (exceptionReason(event.metadata, key)) continue;
         if (!isVacationEvent(event) && isUmbandaEvent(event) && !continuesDuringVacation(event) && vacationKeys.has(key)) continue;
         const list = map.get(key) ?? [];
         list.push(event);
@@ -2125,9 +2165,20 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
               <section className="overflow-hidden rounded-[2.5rem] bg-[#F7FAF2] p-0 shadow ring-1 ring-lime-200">
                 <div className="bg-gradient-to-br from-white via-lime-50 to-[#e6f59b] px-5 py-7 text-center sm:px-8">
                   <p className="text-xs font-black uppercase tracking-[0.35em] text-[#2F6B43]">Agenda Viva</p>
-                  <h2 className="mt-3 text-3xl font-black uppercase tracking-[0.08em] text-[#3B4E16] sm:text-5xl">Calendário Tucxa 2026</h2>
+                  <h2 className="mt-3 text-3xl font-black uppercase tracking-[0.08em] text-[#3B4E16] sm:text-5xl">Calendário Tucxa {year}</h2>
+                  <div className="mt-3 flex justify-center gap-4 font-bold text-[#123D2C]">
+                    <button type="button" onClick={() => setYear(year - 1)}>← {year - 1}</button>
+                    <button type="button" onClick={() => setYear(year + 1)}>{year + 1} →</button>
+                  </div>
                   <p className="mx-auto mt-3 max-w-3xl text-sm font-semibold leading-6 text-[#3B4E16]/80">Visual anual inspirado no calendário oficial do Tucxa, com leitura mobile friendly, filtros e edição rápida ao tocar em um evento.</p>
                 </div>
+                {adminExceptions.length > 0 && <section className="grid gap-2 bg-amber-50 p-4 text-sm text-amber-950">
+                  <h3 className="font-black">Exceções de {year}</h3>
+                  {adminExceptions.map(({ event, date, reason }) => <button type="button" key={event.id + date}
+                    className="text-left [overflow-wrap:anywhere] hover:underline" title={reason} onClick={() => editEvent(event)}>
+                    <strong>{date.split("-").reverse().join("/")} • {event.title}</strong> — {reason}
+                  </button>)}
+                </section>}
                 <div className="bg-[#eef8d6] px-3 pt-3 sm:px-5 sm:pt-5"><TucxaCalendarLegend /></div>
                 <div className="grid gap-4 bg-[#eef8d6] p-3 sm:p-5 xl:grid-cols-2">
                   {months.map((monthIndex) => {
@@ -2405,6 +2456,7 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
           )}
 
           <EventModal open={modalOpen} title={modalTitle} onClose={() => !saving && setModalOpen(false)}>
+            {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-red-800">{error}</p>}
             <AgendaEventForm form={form} payload={payload} saving={saving} onCancel={() => setModalOpen(false)} onImageFile={onImageFile} onSave={saveEvent} update={update} />
           </EventModal>
 

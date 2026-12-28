@@ -15,6 +15,7 @@ import {
 } from "@/components/organizacao-em-harmonia/annual-calendar-modal";
 
 type AgendaEvent = {
+  exceptionReason?: string;
   id: string;
   title: string;
   status: string;
@@ -67,6 +68,7 @@ type AgendaPayload = {
   ok?: boolean;
   events?: AgendaEvent[];
   annualCalendarEvents?: AgendaEvent[];
+  exceptionNotices?: AgendaEvent[];
   agendaPreferences?: AgendaPreferences;
   filters?: {
     eventTypes?: FilterOption[];
@@ -298,6 +300,7 @@ function statusIsDone(status: string) {
 }
 
 function eventTone(event: AgendaEvent) {
+  if (event.exceptionReason) return { background: "#B45309", soft: "#FFF1D8", border: "#B45309", text: "#78350F", label: "Não ocorre" };
   const search = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.classification}`);
   const matched = tucxaLegendTones.find((item) => item.keywords.some((keyword) => search.includes(normalize(keyword))));
   if (matched) return matched.tone;
@@ -494,7 +497,7 @@ function CalendarEventPill({ event, compact = false }: { event: AgendaEvent; com
       style={{ backgroundColor: done ? tone.soft : tone.background, border: `1px solid ${tone.border}`, color: done ? tone.border : tone.text }}
       title={`${event.title} • ${event.timeLabel}`}
     >
-      <span className="block truncate">{compact ? event.title.slice(0, 12) : event.title}</span>
+      <span className="block truncate">{event.exceptionReason ? "Não ocorre • " + event.title : compact ? event.title.slice(0, 12) : event.title}</span>
       {!compact && <span className="block truncate text-[0.68rem] font-bold opacity-90">{event.timeLabel}</span>}
     </div>
   );
@@ -533,6 +536,7 @@ function MonthCalendar({ events, periodStart, onSelectDay, compact = false, filt
             <button
               key={day.isoDate}
               type="button"
+              title={day.events.map(e => e.exceptionReason ? e.title + " • Não ocorre — " + e.exceptionReason : e.title).join("\n")}
               onClick={() => onSelectDay(day)}
               className={`min-h-[3.1rem] border-b border-r border-[#123D2C]/10 p-1 text-left align-top transition hover:bg-[#F7FAF2] sm:min-h-24 sm:p-2 ${day.outsideMonth ? "bg-slate-50 text-slate-400" : "bg-white text-[#123D2C]"}`}
               style={firstTone && day.events.length > 0 ? { backgroundColor: firstTone.soft, border: `2px solid ${firstTone.border}` } : undefined}
@@ -598,7 +602,7 @@ function TimeGridCalendar({ events, view, periodStart, onSelectDay }: { events: 
                 const end = eventEndHour(event);
                 return (
                   <button key={`${iso}-${event.id}`} type="button" onClick={() => onSelectDay(calendarDay)} className="rounded-2xl p-3 text-left shadow-sm" style={{ backgroundColor: tone.soft, border: `1px solid ${tone.border}` }}>
-                    <p className="font-black text-[#123D2C]">{event.title}</p>
+                    <p className="font-black text-[#123D2C]">{event.exceptionReason ? "Não ocorre • " + event.title + " — " + event.exceptionReason : event.title}</p>
                     <p className="mt-1 text-sm font-bold text-slate-700">{event.timeLabel} • {event.locationLabel}</p>
                     {start !== null && <p className="mt-1 text-xs font-black uppercase tracking-[0.12em] text-slate-500">{start}h{end !== null && end !== start ? ` • ${eventDurationHours(event)}h de duração` : ""}</p>}
                   </button>
@@ -639,7 +643,7 @@ function ScheduleCalendar({ events, periodStart, onSelectDay }: { events: Agenda
                     <div className="flex items-start gap-2">
                       <span className="mt-1 h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: eventTone(event).background }} />
                       <div className="min-w-0 flex-1">
-                        <p className="font-black text-[#123D2C]">{event.title}</p>
+                        <p className="font-black text-[#123D2C]">{event.exceptionReason ? "Não ocorre • " + event.title + " — " + event.exceptionReason : event.title}</p>
                         <p className="mt-1 text-sm font-semibold leading-6 text-slate-600">{event.timeLabel} • {event.locationLabel}</p>
                         <p className="text-xs font-black uppercase tracking-[0.14em] text-[#2F6B43]">{event.eventTypeLabel} • {event.classification}</p>
                       </div>
@@ -700,6 +704,22 @@ function YearCalendar({ events, periodStart, onSelectMonth }: { events: AgendaEv
   );
 }
 
+function ExceptionList({ events, year, month }: { events: AgendaEvent[]; year: number; month?: number }) {
+  const prefix = String(year) + (month === undefined ? "-" : "-" + String(month + 1).padStart(2, "0") + "-");
+  const notices = events.filter(event => event.exceptionReason && eventDateOnly(event.startsAt).startsWith(prefix));
+  if (!notices.length) return null;
+  return (
+    <section className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 print:text-[9pt]">
+      <h3 className="break-after-avoid font-black">Exceções • Atividades que não ocorrerão</h3>
+      <ul className="mt-1 divide-y divide-amber-200">
+        {notices.map(item => <li key={item.id} className="break-inside-avoid py-1 [overflow-wrap:anywhere]">
+          <strong>{eventDateOnly(item.startsAt).split("-").reverse().join("/")} • {item.title}</strong> — {item.exceptionReason}
+        </li>)}
+      </ul>
+    </section>
+  );
+}
+
 function EventDetailsList({ events, title = "Detalhes dos eventos" }: { events: AgendaEvent[]; title?: string }) {
   return (
     <section className="grid gap-3">
@@ -707,7 +727,12 @@ function EventDetailsList({ events, title = "Detalhes dos eventos" }: { events: 
         <p className="text-xs font-black uppercase tracking-[0.2em] text-[#2F6B43]">Eventos</p>
         <h2 className="mt-1 text-2xl font-black text-[#123D2C]">{title}</h2>
       </div>
-      {events.map((event) => (
+      {events.map((event) => event.exceptionReason ? (
+        <article key={event.id} className="rounded-2xl bg-amber-50 p-4 text-amber-950 ring-1 ring-amber-300 [overflow-wrap:anywhere]">
+          <h3 className="font-black">{event.title} • Não ocorre nesta data</h3>
+          <p className="mt-1 text-sm">{event.exceptionReason}</p>
+        </article>
+      ) : (
         <article key={event.id} className="rounded-[1.5rem] bg-white p-4 shadow ring-1 ring-[#123D2C]/10">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
@@ -1012,8 +1037,8 @@ export default function AgendaVivaPublicaPage() {
   }, [payload?.filters?.eventTypes]);
 
   const interactiveSourceEvents = useMemo(
-    () => uniqueSortedEvents(payload?.annualCalendarEvents ?? payload?.events ?? []),
-    [payload?.annualCalendarEvents, payload?.events],
+    () => uniqueSortedEvents([...(payload?.annualCalendarEvents ?? payload?.events ?? []), ...(payload?.exceptionNotices ?? [])]),
+    [payload?.exceptionNotices, payload?.annualCalendarEvents, payload?.events],
   );
 
   const filteredEvents = useMemo(() => {
@@ -1046,7 +1071,7 @@ export default function AgendaVivaPublicaPage() {
   const calendarModeEvents = useMemo(() => {
     if (calendarMode === "interactive") return filteredEvents;
 
-    const fixedAnnualEvents = uniqueSortedEvents(payload?.annualCalendarEvents ?? payload?.events ?? []);
+    const fixedAnnualEvents = uniqueSortedEvents([...(payload?.annualCalendarEvents ?? payload?.events ?? []), ...(payload?.exceptionNotices ?? [])]);
     const personalEvents = uniqueSortedEvents(payload?.events ?? []);
 
     if (calendarMode === "all") {
@@ -1072,7 +1097,7 @@ export default function AgendaVivaPublicaPage() {
     }
 
     return [];
-  }, [calendarMode, filteredEvents, payload?.annualCalendarEvents, payload?.events, selectedCalendarClassifications]);
+  }, [calendarMode, filteredEvents, payload?.exceptionNotices, payload?.annualCalendarEvents, payload?.events, selectedCalendarClassifications]);
 
   const printSelection = useMemo(
     () => pdfOptionsOpen ? pdfPrintClassifications : selectedCalendarClassifications,
@@ -1239,9 +1264,9 @@ export default function AgendaVivaPublicaPage() {
   }
 
   function annualEventsForMode(nextMode: CalendarMode) {
-    const fixedAnnualEvents = uniqueSortedEvents(payload?.annualCalendarEvents ?? payload?.events ?? []);
+    const fixedAnnualEvents = uniqueSortedEvents([...(payload?.annualCalendarEvents ?? payload?.events ?? []), ...(payload?.exceptionNotices ?? [])]);
     const interactiveEvents = uniqueSortedEvents(payload?.events ?? []);
-    const events = ["tucxa", "others", "events", "sementinha"].includes(nextMode)
+    const events = ["all", "tucxa", "others", "events", "sementinha"].includes(nextMode)
       ? fixedAnnualEvents
       : interactiveEvents;
 
@@ -1666,6 +1691,8 @@ export default function AgendaVivaPublicaPage() {
               }}
               showTitle={false}
             />
+            <ExceptionList events={calendarModeEvents} year={periodStart.getUTCFullYear()}
+              month={annualDisplay === "monthly" ? annualMonth : undefined} />
           </div>
         </ModalShell>
       )}
@@ -1842,6 +1869,8 @@ export default function AgendaVivaPublicaPage() {
               )}
             </div>
           )}
+          <ExceptionList events={annualGuideOpen ? filteredEvents : printCalendarEvents} year={periodStart.getUTCFullYear()}
+            month={!annualGuideOpen && annualDisplay === "monthly" ? annualMonth : undefined} />
         </section>,
         document.body,
       )}

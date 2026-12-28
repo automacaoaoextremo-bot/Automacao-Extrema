@@ -6,6 +6,7 @@ import { memo, useMemo } from "react";
 export type AnnualCalendarMode = "tucxa" | "others" | "events" | "sementinha" | "mine" | "all";
 
 export type AnnualCalendarEvent = {
+  exceptionReason?: string;
   id: string;
   title: string;
   status: string;
@@ -363,7 +364,7 @@ function buildMonthDays(events: AnnualCalendarEvent[], year: number, month: numb
     const start = eventDateOnly(event.startsAt);
     if (!start) return;
     const end = eventDateOnly(event.endsAt);
-    const vacation = /ferias|recesso/.test(normalize(`${event.title} ${event.eventTypeLabel}`));
+    const vacation = !event.exceptionReason && /ferias|recesso/.test(normalize(`${event.title} ${event.eventTypeLabel}`));
     // Somente ferias/recessos prolongados preenchem todos os dias do intervalo.
     // Eventos comuns e recorrencias ja chegam como ocorrencias da API.
     const current = new Date(`${start}T12:00:00Z`);
@@ -402,6 +403,7 @@ function monthName(month: number, full = false) {
 }
 
 function isInactive(event: AnnualCalendarEvent) {
+  if (event.exceptionReason) return true;
   const status = normalize(event.status);
   return status.includes("cancel") || status.includes("reprov") || status.includes("inativ");
 }
@@ -619,10 +621,15 @@ function MiniMonth({
           if (day.outsideMonth || (minDate && day.isoDate < minDate) || (onlyEventDays && day.events.length === 0)) {
             return <span key={`${day.isoDate}-${index}`} className="block min-w-0" style={dayStyle} />;
           }
-          const firstEvent = prioritizedDayEvents(visibleDayEvents(day.events))[0];
+          const activeEvents = day.events.filter(event => !event.exceptionReason);
+          const hasException = activeEvents.length !== day.events.length;
+          const summary = day.events.map(event => event.exceptionReason
+            ? event.title + " • Não ocorre — " + event.exceptionReason
+            : event.title + " • Responsável — " + (event.responsiblePersonName?.trim() || "A definir")).join("\n");
+          const firstEvent = prioritizedDayEvents(visibleDayEvents(activeEvents))[0];
           const firstTone = firstEvent ? toneFor(firstEvent) : null;
           const jointGroups = showJointGroupDays && isJointGroupDate(day.isoDate, day.events);
-          const background = jointGroups ? jointGroupGradient : dayBackground(day.events, toneFor);
+          const background = jointGroups ? jointGroupGradient : dayBackground(activeEvents, toneFor) ?? (hasException ? "#FFF1D8" : undefined);
           const clickable = Boolean(onSelectDay) && (day.events.length > 0 || allowEmptyDaySelection);
           return (
             <button
@@ -630,8 +637,8 @@ function MiniMonth({
               type="button"
               disabled={!clickable}
               onClick={() => onSelectDay?.(day.isoDate, day.events)}
-              title={day.events.length ? day.events.filter((event) => !isInactive(event)).map((event) => `${event.title} — Responsável: ${event.responsiblePersonName?.trim() || "A definir"}`).join("\n") : "Sem atividades cadastradas"}
-              aria-label={day.events.length ? `${day.dayNumber}: ${day.events.filter((event) => !isInactive(event)).map((event) => `${event.title}, responsável ${event.responsiblePersonName?.trim() || "a definir"}`).join("; ")}` : `${day.dayNumber}: sem atividades cadastradas`}
+              title={summary || "Sem atividades cadastradas"}
+              aria-label={day.isoDate + " " + (summary || "Sem atividades cadastradas")}
               data-joint-groups={jointGroups ? "true" : undefined}
               className={`relative flex min-w-0 items-center justify-center overflow-hidden rounded-[2px] font-bold ${clickable ? "cursor-pointer" : "cursor-default"}`}
               style={{
@@ -643,8 +650,9 @@ function MiniMonth({
               }}
             >
               <span className="block min-w-0">{day.dayNumber}</span>
-              {day.events.length > 1 && <span className="absolute right-0 top-0 h-1 w-1 rounded-full bg-[#123D2C] ring-1 ring-white" />}
-              {day.events.some(isInactive) && <span className="absolute inset-x-0 top-1/2 h-px -rotate-12 bg-[#7A2737]" />}
+              {hasException && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-[2px] bg-[#B45309]" />}
+              {activeEvents.length > 1 && <span className="absolute right-0 top-0 h-1 w-1 rounded-full bg-[#123D2C] ring-1 ring-white" />}
+              {activeEvents.some(isInactive) && <span className="absolute inset-x-0 top-1/2 h-px -rotate-12 bg-[#7A2737]" />}
             </button>
           );
         })}

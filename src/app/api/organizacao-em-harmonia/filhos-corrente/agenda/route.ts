@@ -1,3 +1,4 @@
+import { exceptionReason } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { isRecurringWeekdayOccurrenceAllowed } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
@@ -66,6 +67,7 @@ type LookupRecord = {
 };
 
 type AgendaEvent = {
+  exceptionReason?: string;
   id: string;
   title: string;
   status: string;
@@ -566,7 +568,7 @@ function expandRecurringEvent(event: EventRecord) {
     }
   }
 
-  return occurrences.length > 0 ? occurrences : [event];
+  return rule.FREQ === "WEEKLY" || rule.FREQ === "MONTHLY" ? occurrences : [event];
 }
 
 
@@ -759,6 +761,7 @@ function eventPayload(event: EventRecord, context: { currentPersonId: string; se
       associatedPersonIds.includes(context.currentPersonId) ||
       associatedAgendaSlugs.some((slug) => context.selectedAgendaSlugs.includes(slug)) ||
       associatedFunctionSlugs.some((slug) => context.selectedFunctionSlugs.includes(slug)),
+    exceptionReason: event.active !== false && event.recurrence_rule ? exceptionReason(event.metadata, localDateIso(event.starts_at)) || undefined : undefined,
     startsAt: event.starts_at,
     endsAt: event.ends_at,
     dateLabel: formatDate(event.starts_at),
@@ -808,8 +811,7 @@ export async function GET(request: Request) {
     const calendarEvents = removeUmbandaDuringVacations(expandedEvents);
     const annualCalendarEvents = calendarEvents
       .map((event) => eventPayload(event, { currentPersonId: current.person.id, selectedAgendaSlugs, selectedFunctionSlugs, eventTypes, locations, people }));
-    const agendaEvents = calendarEvents
-      .map((event) => eventPayload(event, { currentPersonId: current.person.id, selectedAgendaSlugs, selectedFunctionSlugs, eventTypes, locations, people }));
+    const agendaEvents = annualCalendarEvents.filter((item: AgendaEvent) => !item.exceptionReason);
     const appointmentEvents = await personalAppointmentEvents(organization.id, current.person.id);
     const events = [...agendaEvents, ...appointmentEvents]
       .sort((a, b) => (a.startsAt ?? "9999").localeCompare(b.startsAt ?? "9999"));
@@ -827,7 +829,8 @@ export async function GET(request: Request) {
       selectedFunctionSlugs,
       agendaPreferences: agendaPreferences(profile),
       events,
-      annualCalendarEvents,
+      annualCalendarEvents: agendaEvents,
+      exceptionNotices: annualCalendarEvents.filter((item: AgendaEvent) => item.exceptionReason),
       filters: {
         eventTypes: Array.from(new Map(annualCalendarEvents.map((event) => [event.eventType, { value: event.eventType, label: event.eventTypeLabel }])).values()),
         classifications: Array.from(new Set(annualCalendarEvents.map((event) => event.classification).filter(Boolean))),
