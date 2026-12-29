@@ -3,7 +3,7 @@ import { assertAg63EmailAvailable } from "@/lib/organizacao-em-harmonia/tucxa-ag
 import { ag62Visit, AG62_VISIT_ERROR, ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { Ag61Conflict, ag61Apply, ag61ResultMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag61-server";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
-import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
+import { ag59Modes, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
 import { AG57_RECEPTION_PHONE, ag57InstitutionalQuery, ag57Modes, ag57Name, ag57Phone } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 import {resolveRecipients,recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import {conflict,validSize} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
@@ -3507,7 +3507,7 @@ export async function POST(request: Request) {
       const contactId = mode === "self" ? context.personId : asText(body.contactId);
       const contactPhone = ag57Phone(body.contactPhone);
       const relation = mode === "reception" ? "Responsabilidade da Recepção" : mode === "self" ? "Pessoa sob responsabilidade" : asText(body.relationship);
-      if (!ag57Name(name) || body.privacyAccepted !== true || (email && (!ag59ValidEmail(email) || mode !== ag59EmailMode(reception) || body.emailChannelsConfirmed !== true)) ||
+      if (!ag57Name(name) || body.privacyAccepted !== true || (email && (!ag59ValidEmail(email) || body.emailChannelsConfirmed !== true)) ||
           !/^[0-9a-f-]{36}$/i.test(contactId) || !contactPhone || !relation || relation.length > 80) {
         return NextResponse.json({ error: "Confira nome completo sem números, responsável confirmado, vínculo, e ciência do Aviso de Privacidade." }, { status: 400 });
       }
