@@ -1526,6 +1526,7 @@ export default function AgendaVivaPublicaPage() {
               <p className="mt-2 text-sm font-semibold leading-6 text-white/95">As atividades do TUCXA em um só lugar: consulte datas, veja o que está programado e confira informações atualizadas, sem depender de um calendário antigo.</p>
             </div>
 
+            <a className="agenda-no-print justify-self-start rounded-xl bg-white px-4 py-2 text-sm font-bold text-[#123D2C]" href="/solucoes/organizacao-em-harmonia/tucxa/agenda-viva/lembretes">Lembretes de quinta • Filhos da Corrente</a>
             {loading && <p className="rounded-3xl bg-[#E9F2E7] p-4 font-bold text-[#123D2C]">Carregando agenda...</p>}
             {error && <p className="rounded-3xl bg-red-50 p-4 font-bold text-red-700 ring-1 ring-red-100">{error}</p>}
             {notice && <p className="rounded-3xl bg-emerald-50 p-4 font-bold text-emerald-800 ring-1 ring-emerald-100">{notice}</p>}
