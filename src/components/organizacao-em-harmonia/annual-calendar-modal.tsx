@@ -948,10 +948,12 @@ function IntegratedCalendar({
           {subtitle && <p className="mt-1 text-xs font-semibold text-slate-600">{subtitle}</p>}
         </div>
       )}
+      <div data-av28-guide>
       {events.some(e => normalize(e.classification) === "umbanda") && <ThursdayKey />}
       <p className="agenda-no-print mb-2 rounded-lg bg-white/80 px-2 py-1.5 text-center text-[0.68rem] font-semibold text-[#355743] ring-1 ring-[#DCE8DF]" role="note">
         Toque na data para detalhes
       </p>
+      </div>
       <AnnualGrid
         events={events}
         year={year}

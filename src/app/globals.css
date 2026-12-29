@@ -377,3 +377,24 @@ button {
   [data-thursday-key] span {padding:2px 12px}
   [data-agenda-print-root] [data-group-code] {display:inline!important;font-size:5.6pt;margin-left:2px}
 }
+
+@media screen {
+  [data-av28-annual] {display:flex;flex-direction:column;height:100%;min-height:0}
+  [data-av28-annual] > :not([data-av28-months]) {flex:none}
+  [data-av28-annual] > [data-av28-months] {
+    flex:1 1 0;min-height:0;display:block;overflow:auto;overscroll-behavior:contain;
+    padding:0 8px 8px;background:linear-gradient(#edf5eb,white);border-radius:16px;
+    scroll-padding-top:7rem;
+  }
+  [data-av28-annual] [data-agenda-calendar="all"] {display:contents}
+  [data-av28-annual] [data-av28-guide] {
+    position:sticky;top:0;z-index:5;background:#edf5eb;padding:8px 1px 1px;
+  }
+}
+@media screen and (max-height:480px) {
+  [data-av28-annual] {gap:4px}
+  [data-av28-annual] [data-av28-guide] {padding-top:2px}
+  [data-av28-annual] [data-thursday-key] {font-size:10px;margin-bottom:2px}
+  [data-av28-annual] [data-thursday-key] span {padding:2px 0}
+  [data-av28-annual] [role="note"] {margin-bottom:3px;padding:2px}
+}

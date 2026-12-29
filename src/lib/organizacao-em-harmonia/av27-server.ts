@@ -36,6 +36,10 @@ export async function roster(org:string){
     return {...m,valid,key,consent:valid && m.accepted && m.contact===key && m.grp>0};
   });
 }
+export async function published(org:string){
+  const {data,error}=await db.from("av28_visibility").select("visible").eq("org",org).maybeSingle();
+  return !error && data?.visible===true;
+}
 export async function config(org:string){
   const {data,error}=await db.from("av27_config").select("*").eq("org",org).maybeSingle();
   if(error)throw Error("config");

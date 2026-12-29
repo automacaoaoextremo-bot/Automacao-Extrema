@@ -5,7 +5,7 @@ import { invitation, preferencePath, hours } from "@/lib/organizacao-em-harmonia
 
 type Person={id:string;name:string;last:string;grp:number;suggestion:number;status:string;valid:boolean};
 type Panel={
- pilot?:boolean;options:number[];admin:boolean;enabled:boolean;live:boolean;writable:boolean;
+ visible:boolean;pilot?:boolean;options:number[];admin:boolean;enabled:boolean;live:boolean;writable:boolean;
  me:{grp:number;last:string;valid:boolean;accepted:boolean;leads:number[]};
  people?:Person[]; slots?:{day:string;time:string;mask:number;counts:number[]}[];
  log?:{day:string;lead:number;state:string;created:string}[];
@@ -67,7 +67,7 @@ export default function Reminders(){
         <section className={box}>
           <h2 className="text-xl font-bold">Meu grupo • {label(me.grp)}</h2>
           <p>Os avisos incluem os encontros do seu grupo e os conjuntos. Se o grupo ou o celular estiver incorreto, fale com a Coordenação antes de aceitar.</p>
-          {!me.grp?<p>Seu grupo precisa ser confirmado pela Coordenação.</p>:!me.valid?
+          {!panel.visible?<p>As adesões estão fechadas. As escolhas anteriores foram preservadas. Você pode cancelar aqui.</p>:!me.grp?<p>Seu grupo precisa ser confirmado pela Coordenação.</p>:!me.valid?
             <p>Peça a revisão do celular e da permissão de notificações na Base Única.</p>:<>
             <strong>WhatsApp final {me.last} • {me.leads.length?"Aceite ativo":"Sem lembretes ativos"}</strong>
             <fieldset><legend>Quando deseja receber? Escolha pelo menos uma opção.</legend>
@@ -80,6 +80,15 @@ export default function Reminders(){
           {me.accepted&&<button className="py-2 font-bold text-red-800 underline" disabled={blocked} onClick={()=>save({action:"preferences",accept:false})}>Cancelar todos os lembretes</button>}
         </section>
         {panel.admin&&<>
+          <section className={box}>
+            <h2 className="text-xl font-bold">Coordenação • Divulgação</h2>
+            <p>Botão na Agenda Viva e adesões <strong>{panel.visible?"liberados":"ocultos ou indisponíveis"}</strong>.</p>
+            <p>Esta opção não inicia nem pausa os envios. Salve outras alterações antes de continuar.</p>
+            <button type="button" className={button} disabled={blocked} onClick={()=>{
+              if(confirm(panel.visible?"Ocultar o botão e fechar adesões? Os envios atuais continuam como estão.":"Exibir o botão e liberar adesões sem alterar os envios?"))
+                save({action:"visibility",visible:!panel.visible});
+            }}>{panel.visible?"Ocultar botão e fechar adesões":"Exibir botão e liberar adesões"}</button>
+          </section>
           <section className={box}>
             <h2 className="text-xl font-bold">Coordenação • Envios</h2>
             {panel.pilot&&<strong>Piloto restrito a um participante. A previsão abaixo considera apenas o piloto.</strong>}
