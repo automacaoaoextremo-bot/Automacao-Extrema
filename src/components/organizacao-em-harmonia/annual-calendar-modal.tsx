@@ -1,5 +1,6 @@
 "use client";
 
+import { groupOf } from "@/lib/organizacao-em-harmonia/av27";
 import Image from "next/image";
 import { memo, useMemo } from "react";
 
@@ -65,25 +66,25 @@ function vacationToneForEvent(event: AnnualCalendarEvent): CalendarTone {
   return Number.isInteger(year) && year > 0 && year < 2027 ? LEGACY_VACATION_TONE : UMBANDA_TONES.vacation;
 }
 
-const JOINT_GROUP_DATES_2027 = new Set(["2027-01-28", "2027-07-29"]);
 const jointGroupGradient = `linear-gradient(to right, ${UMBANDA_TONES.group1.background} 0%, ${UMBANDA_TONES.group1.background} 50%, ${UMBANDA_TONES.group2.background} 50%, ${UMBANDA_TONES.group2.background} 100%)`;
 
-function mentionsBothGroups(event: AnnualCalendarEvent) {
-  const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
-  return (text.includes("cavalinh") && text.includes("cambon")) ||
-    ((text.includes("grupo 1") || text.includes("grupo-1")) && (text.includes("grupo 2") || text.includes("grupo-2")));
+function dayGroups(iso: string, events: AnnualCalendarEvent[]) {
+  if (new Date(iso + "T12:00Z").getUTCDay() !== 4) return 0;
+  return events.reduce((mask, e) => isInactive(e) || normalize(e.classification) !== "umbanda" ? mask :
+    mask | groupOf([e.title,e.eventType,e.eventTypeLabel,e.calendarColorKey].join(" ")), 0);
 }
 
-function isJointGroupDate(isoDate: string, events: AnnualCalendarEvent[]) {
-  if (!JOINT_GROUP_DATES_2027.has(isoDate)) return false;
-  const active = events.filter((event) => !isInactive(event));
-  if (active.some(mentionsBothGroups)) return true;
-  // Também contempla cadastros em que cada grupo aparece como evento separado.
-  const mentionsGroup = (event: AnnualCalendarEvent, group: 1 | 2) => {
-    const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
-    return text.includes(`grupo ${group}`) || text.includes(`grupo-${group}`);
-  };
-  return active.some((event) => mentionsGroup(event, 1)) && active.some((event) => mentionsGroup(event, 2));
+function isJointGroupDate(date: string, events: AnnualCalendarEvent[]) {
+  return dayGroups(date, events) === 3;
+}
+
+function ThursdayKey() {
+  return <aside data-thursday-key aria-label="Quintas dos Filhos da Corrente">
+    <strong>Quintas • Filhos da Corrente</strong>
+    <span style={{background: UMBANDA_TONES.group1.background}}>G1 · Grupo 1</span>
+    <span style={{background: UMBANDA_TONES.group2.background}}>G2 · Grupo 2</span>
+    <span style={{background:jointGroupGradient}}>G1 + G2 · Todos</span>
+  </aside>;
 }
 
 /** Legenda das demais agendas mantida para não alterar as cores já aprovadas. */
@@ -412,12 +413,12 @@ function umbandaTone(event: AnnualCalendarEvent): CalendarTone {
   const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
   // 28/01 e 29/07 são divididos em duas metades no desenho do dia.
   // A cor simples de fallback para eventos conjuntos usa o Grupo 1.
-  if (mentionsBothGroups(event)) return UMBANDA_TONES.group1;
+  if (groupOf(text) === 3) return UMBANDA_TONES.group1;
   if (text.includes("ferias") || text.includes("recesso")) return vacationToneForEvent(event);
   if (text.includes("mutirao") || text.includes("limpeza")) return UMBANDA_TONES.workParties;
   if (text.includes("reuniao") || text.includes("reunioes")) return UMBANDA_TONES.meetings;
-  if (text.includes("grupo 1") || text.includes("grupo-1")) return UMBANDA_TONES.group1;
-  if (text.includes("grupo 2") || text.includes("grupo-2")) return UMBANDA_TONES.group2;
+  if (groupOf(text) === 1) return UMBANDA_TONES.group1;
+  if (groupOf(text) === 2) return UMBANDA_TONES.group2;
   if (text.includes("segunda")) return UMBANDA_TONES.monday;
   if (text.includes("terca")) return UMBANDA_TONES.tuesday;
   if (text.includes("tratamento") || text.includes("quarta")) return UMBANDA_TONES.spiritual;
@@ -628,8 +629,9 @@ function MiniMonth({
             : event.title + " • Responsável — " + (event.responsiblePersonName?.trim() || "A definir")).join("\n");
           const firstEvent = prioritizedDayEvents(visibleDayEvents(activeEvents))[0];
           const firstTone = firstEvent ? toneFor(firstEvent) : null;
-          const jointGroups = showJointGroupDays && isJointGroupDate(day.isoDate, day.events);
-          const background = jointGroups ? jointGroupGradient : dayBackground(activeEvents, toneFor) ?? (hasException ? "#FFF1D8" : undefined);
+          const mask = showJointGroupDays ? dayGroups(day.isoDate, day.events) : 0;
+          const jointGroups = mask === 3;
+          const background = jointGroups ? jointGroupGradient : mask === 1 ? UMBANDA_TONES.group1.background : mask === 2 ? UMBANDA_TONES.group2.background : dayBackground(activeEvents, toneFor) ?? (hasException ? "#FFF1D8" : undefined);
           const clickable = Boolean(onSelectDay) && (day.events.length > 0 || allowEmptyDaySelection);
           return (
             <button
@@ -644,12 +646,13 @@ function MiniMonth({
               style={{
                 ...dayStyle,
                 background,
-                color: jointGroups ? UMBANDA_TONES.group1.text : (firstTone?.text ?? "#26352D"),
+                color: mask ? UMBANDA_TONES.group1.text : (firstTone?.text ?? "#26352D"),
                 border: jointGroups ? `1px solid ${UMBANDA_TONES.group1.border}` :
                   (firstTone ? `1px solid ${firstTone.border}` : "1px solid transparent"),
               }}
             >
               <span className="block min-w-0">{day.dayNumber}</span>
+              {mask > 0 && <span data-group-code className={expanded ? "ml-0.5 text-[9px]" : "hidden"}>{mask === 3 ? "1+2" : "G" + mask}</span>}
               {hasException && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-[2px] bg-[#B45309]" />}
               {activeEvents.length > 1 && <span className="absolute right-0 top-0 h-1 w-1 rounded-full bg-[#123D2C] ring-1 ring-white" />}
               {activeEvents.some(isInactive) && <span className="absolute inset-x-0 top-1/2 h-px -rotate-12 bg-[#7A2737]" />}
@@ -945,6 +948,7 @@ function IntegratedCalendar({
           {subtitle && <p className="mt-1 text-xs font-semibold text-slate-600">{subtitle}</p>}
         </div>
       )}
+      {events.some(e => normalize(e.classification) === "umbanda") && <ThursdayKey />}
       <p className="agenda-no-print mb-2 rounded-lg bg-white/80 px-2 py-1.5 text-center text-[0.68rem] font-semibold text-[#355743] ring-1 ring-[#DCE8DF]" role="note">
         Toque na data para detalhes
       </p>

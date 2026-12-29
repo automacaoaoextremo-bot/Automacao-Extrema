@@ -353,3 +353,27 @@ button {
     border-top: 1px solid #fde68a;
   }
 }
+
+[data-thursday-key] {
+  display:grid;
+  grid-template-columns:1fr 1fr 1.2fr;
+  text-align:center;
+  gap:4px;
+  color:#192132;
+  font:700 clamp(10px,2.85vw,14px)/1.3 Arial,sans-serif;
+  margin:0 auto 6px;
+  max-width:680px;
+}
+[data-thursday-key] strong {grid-column:1/-1;font-size:1.1em}
+[data-thursday-key] span {border-radius:6px;padding:5px 1px}
+@media screen and (max-width:600px) {
+  [data-agenda-calendar="all"]:has([data-thursday-key]) [data-agenda-months-grid]:not(.grid-cols-1) {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+  [data-agenda-calendar="all"]:has([data-thursday-key]) [data-agenda-months-grid]:not(.grid-cols-1) .grid-cols-7 > * {font-size:9px!important}
+}
+@media print {
+  [data-thursday-key] {display:flex;justify-content:center;align-items:center;font-size:8pt;margin:1px auto 4px}
+  [data-thursday-key] span {padding:2px 12px}
+  [data-agenda-print-root] [data-group-code] {display:inline!important;font-size:5.6pt;margin-left:2px}
+}
