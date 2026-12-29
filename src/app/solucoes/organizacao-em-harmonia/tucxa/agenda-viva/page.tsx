@@ -709,7 +709,7 @@ function ExceptionList({ events, year, month }: { events: AgendaEvent[]; year: n
   const notices = events.filter(event => event.exceptionReason && eventDateOnly(event.startsAt).startsWith(prefix));
   if (!notices.length) return null;
   return (
-    <section className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 print:text-[9pt]">
+    <section data-agenda-exceptions className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 print:text-[9pt]">
       <h3 className="break-after-avoid font-black">Exceções • Atividades que não ocorrerão</h3>
       <ul className="mt-1 divide-y divide-amber-200">
         {notices.map(item => <li key={item.id} className="break-inside-avoid py-1 [overflow-wrap:anywhere]">
@@ -1110,6 +1110,10 @@ export default function AgendaVivaPublicaPage() {
       ? source
       : source.filter((event) => matchesClassification(event, printSelection));
   }, [calendarMode, calendarModeEvents, interactiveSourceEvents, printSelection]);
+  // O layout compacto depende da escolha no diálogo, não do filtro da tela.
+  const umbandaAnnualPdf = !annualGuideOpen && calendarMode === "all" && annualDisplay === "annual"
+    && pdfOptionsOpen && pdfPrintClassifications?.length === 1
+    && publicClassificationKey(pdfPrintClassifications[0]) === "umbanda";
   const printClassificationOptions = useMemo(
     () => printSelection === null
       ? classificationOptions
@@ -1834,6 +1838,7 @@ export default function AgendaVivaPublicaPage() {
           sendo a unica fonte dos eventos; evita a segunda pagina fantasma. */}
       {typeof document !== "undefined" && (annualGuideOpen || (calendarOpen && calendarMode !== "interactive")) && createPortal(
         <section data-agenda-print-root
+          data-umbanda-annual={umbandaAnnualPdf ? "true" : undefined}
           data-agenda-print-profile={printCalendarEvents.some((event) => publicClassificationKey(event.classification) === "umbanda")
             ? (printCalendarEvents.some((event) => publicClassificationKey(event.classification) !== "umbanda") ? "mixed" : "umbanda")
             : "others"}
@@ -1844,6 +1849,7 @@ export default function AgendaVivaPublicaPage() {
             <AnnualCalendarView
               mode={calendarMode as AnnualCalendarMode}
               events={printCalendarEvents}
+              title={umbandaAnnualPdf ? `Agenda Viva do TUCXA - Umbanda ${periodStart.getUTCFullYear()}` : undefined}
               year={periodStart.getUTCFullYear()}
               display={annualDisplay}
               month={annualMonth}

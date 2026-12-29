@@ -323,3 +323,33 @@ button {
   /* Nao definir alturas maximas nem overflow hidden: o conteudo deve permanecer completo. */
 
 }
+
+/* AV26: PDF anual com apenas Umbanda selecionada. */
+@media print {
+  [data-agenda-print-root][data-umbanda-annual] [aria-label="Calendários disponíveis"] {
+    display: none !important;
+  }
+  [data-umbanda-annual] [data-agenda-calendar="all"] {
+    padding: 4px !important;
+  }
+  [data-umbanda-annual] [data-agenda-calendar="all"] > div:first-child {
+    margin-bottom: 3px;
+  }
+  [data-umbanda-annual] [data-agenda-exceptions] {
+    margin-top: 5px;
+    padding: 4px 7px;
+    font-size: 8pt;
+    line-height: 1.18;
+  }
+  [data-umbanda-annual] [data-agenda-exceptions] ul {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 12px;
+    margin-top: 2px;
+  }
+  [data-umbanda-annual] [data-agenda-exceptions] li {
+    padding-block: 2px;
+    border: 0;
+    border-top: 1px solid #fde68a;
+  }
+}
