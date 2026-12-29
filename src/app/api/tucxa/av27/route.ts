@@ -1,6 +1,6 @@
 import { supabaseAdmin as db } from "@/lib/supabase-admin";
 import { coordination, groupOf, hours } from "@/lib/organizacao-em-harmonia/av27";
-import { organization, roster, config, agenda, ready } from "@/lib/organizacao-em-harmonia/av27-server";
+import { organization, roster, config, agenda, ready, published } from "@/lib/organizacao-em-harmonia/av27-server";
 
 export const dynamic="force-dynamic";
 function reply(value:object,status=200){
@@ -22,7 +22,7 @@ async function handle(req:Request){
     const me=matches[0],admin=coordination(me.profile||{}),actor=me.person;
     const writable=process.env.VERCEL_ENV==="production" || process.env.AV27_ISOLATED_TEST_DB==="true";
     if(req.method==="GET"){
-      const output={options:cfg.options,admin,writable,enabled:cfg.enabled,live:ready()&&cfg.enabled,
+      const output={visible:await published(org),options:cfg.options,admin,writable,enabled:cfg.enabled,live:ready()&&cfg.enabled,
         me:{grp:me.grp,last:me.key.slice(-4),valid:me.valid,accepted:me.accepted,leads:eligible(me,cfg)}};
       if(!admin)return reply(output);
       const {data:log,error:err}=await db.from("av27_log").select("day,lead,state,created").eq("org",org).order("created",{ascending:false}).limit(20);
@@ -40,6 +40,7 @@ async function handle(req:Request){
     const body=await req.json();
     if(body.action==="preferences"){
       const yes=body.accept===true;
+      if(yes && !await published(org))return reply({error:"Adesões ainda não liberadas pela Coordenação."},403);
       const leads=yes?hours(body.leads,cfg.options):[];
       if(typeof body.accept!=="boolean" || (yes && (!me.valid||!me.grp||me.grp!==body.grp||!leads.length)))return invalid();
       const {data,error}=await db.from("av27_members").update({actor,accepted:yes,leads,contact:yes?me.key:null})
@@ -47,7 +48,11 @@ async function handle(req:Request){
       if(error||!data)return invalid();
     }else{
       if(!admin)return forbidden();
-      if(body.action==="config"){
+      if(body.action==="visibility"){
+        if(typeof body.visible!=="boolean")return invalid();
+        const {error}=await db.from("av28_visibility").upsert({org,actor,visible:body.visible});
+        if(error)return reply({error:"Confira a migração AV28 e tente novamente."},500);
+      }else if(body.action==="config"){
         const options=hours(body.options);
         if(!options.length||typeof body.enabled!=="boolean")return invalid();
         const {error}=await db.from("av27_config").upsert({org,actor,enabled:body.enabled,options});

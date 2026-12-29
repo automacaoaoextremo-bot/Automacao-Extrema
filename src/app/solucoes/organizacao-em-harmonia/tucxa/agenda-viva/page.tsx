@@ -898,6 +898,30 @@ function ViewButtons({ view, onChange }: { view: CalendarView; onChange: (view: 
 }
 
 export default function AgendaVivaPublicaPage() {
+  const [showReminders, setShowReminders] = useState(false);
+  useEffect(() => {
+    let pending: AbortController | undefined;
+    async function refresh() {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      try {
+        const res = await fetch("/api/tucxa/av28", {cache:"no-store", signal:controller.signal});
+        const visible = res.ok && (await res.json()).visible === true;
+        if (!controller.signal.aborted) setShowReminders(visible);
+      } catch {
+        if (!controller.signal.aborted) setShowReminders(false);
+      }
+    }
+    void refresh();
+    window.addEventListener("pageshow", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      pending?.abort();
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+    };
+  }, []);
   const [payload, setPayload] = useState<AgendaPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -1526,7 +1550,7 @@ export default function AgendaVivaPublicaPage() {
               <p className="mt-2 text-sm font-semibold leading-6 text-white/95">As atividades do TUCXA em um só lugar: consulte datas, veja o que está programado e confira informações atualizadas, sem depender de um calendário antigo.</p>
             </div>
 
-            <a className="agenda-no-print justify-self-start rounded-xl bg-white px-4 py-2 text-sm font-bold text-[#123D2C]" href="/solucoes/organizacao-em-harmonia/tucxa/agenda-viva/lembretes">Lembretes de quinta • Filhos da Corrente</a>
+            {showReminders && <a className="agenda-no-print justify-self-start rounded-xl bg-white px-4 py-2 text-sm font-bold text-[#123D2C]" href="/solucoes/organizacao-em-harmonia/tucxa/agenda-viva/lembretes">Lembretes de quinta • Filhos da Corrente</a>}
             {loading && <p className="rounded-3xl bg-[#E9F2E7] p-4 font-bold text-[#123D2C]">Carregando agenda...</p>}
             {error && <p className="rounded-3xl bg-red-50 p-4 font-bold text-red-700 ring-1 ring-red-100">{error}</p>}
             {notice && <p className="rounded-3xl bg-emerald-50 p-4 font-bold text-emerald-800 ring-1 ring-emerald-100">{notice}</p>}
@@ -1647,7 +1671,7 @@ export default function AgendaVivaPublicaPage() {
           title={`Agenda Viva do TUCXA - ${periodStart.getUTCFullYear()}`}
           onClose={() => setCalendarOpen(false)}
         >
-          <div className="grid gap-3">
+          <div className="grid gap-3" data-av28-annual={calendarMode === "all" && annualDisplay === "annual" ? "true" : undefined}>
             <div className="agenda-no-print flex flex-wrap items-center justify-center gap-1.5" aria-label="Visualização e período do calendário">
               <div className="inline-flex items-center gap-1" role="group" aria-label="Tipo de visualização">
                 <button type="button" onClick={() => setAnnualDisplay("monthly")} disabled={annualViewPreparing || annualViewUpdating} aria-pressed={annualDisplay === "monthly"}
@@ -1671,6 +1695,7 @@ export default function AgendaVivaPublicaPage() {
                 {pdfOpening ? "Abrindo as opções do PDF..." : "Preparando os 12 meses do calendário..."}
               </p>
             )}
+            <div data-av28-months className="grid min-w-0 gap-3">
             <AnnualCalendarView
               mode={calendarMode as AnnualCalendarMode}
               events={calendarModeEvents}
@@ -1698,6 +1723,7 @@ export default function AgendaVivaPublicaPage() {
             />
             <ExceptionList events={calendarModeEvents} year={periodStart.getUTCFullYear()}
               month={annualDisplay === "monthly" ? annualMonth : undefined} />
+            </div>
           </div>
         </ModalShell>
       )}
