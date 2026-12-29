@@ -6,7 +6,7 @@ import { useAg61Confirmation } from "@/components/organizacao-em-harmonia/tucxa-
 import { AG57_RECEPTION_PHONE, ag57Name, ag57Phone, type Ag57Mode } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 
 import { ag63Email, AG63_EMAIL_OCCUPIED, AG63_EMAIL_UNAVAILABLE, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
-import { ag59Modes, ag59EmailMode, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
+import { ag59Modes, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
 import {firstTimeLabel} from "@/lib/organizacao-em-harmonia/tucxa-ag50";
 import {conflict,totalCapacity,validSize,type Existing} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { Ag62VisitFields } from "@/components/organizacao-em-harmonia/tucxa-ag62-visit";
@@ -1891,18 +1891,25 @@ export default function AgendamentoPilotoRecepcaoPage() {
           if (check === assistedEmailCheck.current) setAssistedEmailBusy(false);
         }
       }
+      // AG64: e-mail e WhatsApp sao canais independentes. Exigir escolha
+      // explicita mesmo ao voltar da etapa de contato para editar os dados.
+      setNewContactMode("");
+      setNewContact(null);
+      setResponsiblePopup(false);
+      setResponsibleQuery("");
+      setResponsibleMatches([]);
+      setResponsibleMissing(false);
+      setResponsibleMissingPhone("");
+      setResponsibleError("");
+      setResponsibleRelationship("");
+      setResponsibleAccess(null);
+      setNewPersonWhatsapp("");
+      setNewPerson(current => ({ ...current, password: "" }));
       setAssistedStep("contact");
       setError("");
-      if (email) {
-        const mode = ag59EmailMode(canChooseReception);
-        setNewContactMode(mode);
-        if (mode === "self" || mode === "reception") await resolveFixedContact(mode);
-      } else if (newContactMode && !ag59Modes(canChooseReception).includes(newContactMode)) {
-        setNewContactMode(""); setNewContact(null);
-      }
       return;
     }
-    if (!newContactMode || !ag59Modes(canChooseReception).includes(newContactMode) || (email && newContactMode !== ag59EmailMode(canChooseReception))) {
+    if (!newContactMode || !ag59Modes(canChooseReception).includes(newContactMode)) {
       setError("Escolha como o consulente receberá os avisos.");
       return;
     }
@@ -1924,7 +1931,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
     try {
       const result = newContactMode === "own" ? await postLegacy({
         action: "create-consulente", ag57Assisted: true, ...visit, fullName: newPerson.fullName.trim(),
-        whatsapp: ownPhone, email: "",
+        whatsapp: ownPhone, email,
         password: newPerson.password, privacyAccepted: newPerson.privacyAccepted,
       }) : await postPilot({
         action: "ag59-create-dependent", ...visit, emailChannelsConfirmed: !!email, mode: newContactMode, fullName: newPerson.fullName.trim(),
@@ -2793,17 +2800,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
         <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={e => setNewPerson(current => ({ ...current, privacyAccepted: e.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
         </fieldset> : <>
         <div className="rounded-xl bg-white p-3 text-sm text-[#123D2C]"><strong>{newPerson.fullName}</strong>{newPerson.email.trim() && <p>{newPerson.email.trim()}</p>}</div>
-        {newPerson.email.trim() ? <div className="grid gap-2 rounded-xl bg-white p-3 text-sm text-[#123D2C]">
-          <strong>Canais de comunicação</strong>
-          {newContact ? <>
-            <p>Todos os avisos serão encaminhados ao e-mail informado e ao WhatsApp {canChooseReception ? "da Recepção Tucxa" : "da pessoa logada"} · <strong>{displayWhatsapp(newContact.whatsapp)}</strong>.</p>
-            {!canChooseReception && <p className="font-bold">{newContact.fullName}</p>}
-            <p>Futuramente, no cadastro de <strong>{newPerson.fullName.trim()}</strong>, pode-se alterar o WhatsApp para envio das comunicações.</p>
-          </> : <>
-            <p>Valide o WhatsApp {canChooseReception ? "da Recepção Tucxa" : "da pessoa logada"} para confirmar os canais de comunicação.</p>
-            <button type="button" disabled={responsibleBusy} onClick={() => void resolveFixedContact(canChooseReception ? "reception" : "self")} className="rounded-xl border p-2">Validar WhatsApp</button>
-          </>}
-        </div> : <>
+        {newPerson.email.trim() && <p className="rounded-xl bg-white p-3 text-sm text-[#123D2C]">Os avisos também serão encaminhados ao e-mail informado. Escolha abaixo o WhatsApp que receberá as comunicações.</p>}
         <fieldset className="grid gap-2" disabled={saving || responsibleBusy}>
           <legend className="mb-1 text-sm font-black text-amber-950">Qual WhatsApp receberá os avisos?</legend>
           {ag59Modes(canChooseReception).map(mode => (
@@ -2831,7 +2828,6 @@ export default function AgendamentoPilotoRecepcaoPage() {
           </label>}
         </>}
         {(newContactMode === "self" || newContactMode === "reception") && <div className="rounded-xl bg-white p-3 text-sm text-[#123D2C]">{newContact ? <strong>{newContact.fullName} · {displayWhatsapp(newContact.whatsapp)}</strong> : <button type="button" disabled={responsibleBusy} onClick={() => void resolveFixedContact(newContactMode === "reception" ? "reception" : "self")} className="rounded-xl border p-2">Validar WhatsApp</button>}</div>}
-        </>}
         </> }
         <div className="grid grid-cols-2 gap-2">
           <button type="button" disabled={saving || assistedEmailBusy || responsibleBusy} onClick={() => { if (assistedStep === "contact") setAssistedStep("identity"); else { clearPersonSearch(); setPhone(""); } }} className="rounded-xl bg-white p-3 font-black text-amber-950 ring-1 ring-amber-200">Voltar</button>
@@ -3279,7 +3275,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   </button>
                 </div>}
 
-                {payload.receptionPreferences.showViews !== false && consultDisplayMode !== "caderno_amplo" && <button
+                {consultDisplayMode !== "caderno_amplo" && <button
                   type="button"
                   onClick={() => { setConsultDisplayMode("caderno_amplo"); setConsultEntityLetter(""); setConsultPage(1); setOpenAppointmentActions({}); setCadernoOrders(Object.fromEntries((payload.appointments ?? []).map((item) => [item.id, item.arrivalOrder ? String(item.arrivalOrder) : ""]))); }}
                   className="hidden rounded-xl bg-[#E9F2E7] px-3 py-2 text-left text-xs font-black text-[#123D2C] ring-1 ring-[#123D2C]/15 md:block"

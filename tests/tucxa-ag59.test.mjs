@@ -1,12 +1,10 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {ag59Modes,ag59EmailMode,ag59ValidEmail} from "../src/lib/organizacao-em-harmonia/tucxa-ag59.ts";
+import {ag59Modes,ag59ValidEmail} from "../src/lib/organizacao-em-harmonia/tucxa-ag59.ts";
 test("AG59 ordem dos contatos e acesso por função", () => {
   assert.deepEqual(ag59Modes(true),["own","responsible","self","reception"]);
   assert.deepEqual(ag59Modes(false),["own","self"]);
-  assert.equal(ag59EmailMode(true),"reception");
-  assert.equal(ag59EmailMode(false),"self");
 });
 test("AG59 valida destinatário de e-mail",()=>{
   assert.equal(ag59ValidEmail("pessoa@example.com"),true);
