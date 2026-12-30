@@ -57,7 +57,7 @@ async function buildPayload(context: NonNullable<Awaited<ReturnType<typeof curre
   ]);
 
   const filterEntities = (items: Awaited<ReturnType<typeof loadPilotDay>>) => {
-    if (bookingRule.mode === "first_time_only") return items.filter((item) => isPilotFirstTimeEntity(item));
+    if (bookingRule.mode === "first_time_only") return items.filter((item) => isPilotFirstTimeEntity(item) && (!bookingRule.defaultEntityId || item.id === bookingRule.defaultEntityId));
     if (bookingRule.mode === "awaiting_default_entity") return [];
     return items;
   };
@@ -122,7 +122,7 @@ export async function POST(request: Request) {
 
       const dayEntities = await loadPilotDay(context.organizationId, appointmentDate);
       if (bookingRule.mode === "first_time_only") {
-        const firstTimeEntity = dayEntities.find((item) => isPilotFirstTimeEntity(item));
+        const firstTimeEntity = dayEntities.find((item) => isPilotFirstTimeEntity(item) && (!bookingRule.defaultEntityId || item.id === bookingRule.defaultEntityId));
         if (!firstTimeEntity?.id) {
           return NextResponse.json({ error: "A Entidade Primeira Vez não está disponível nesta data.", requestId: code }, { status: 409 });
         }

@@ -248,7 +248,7 @@ async function loadRelatedConsulentes(organizationId: string, ownerPersonId: str
   const { data: entities, error: entityError } = entityIds.length
     ? await supabaseAdmin
         .from("oh_spiritual_entities")
-        .select("id,name")
+        .select("id,name,slug")
         .eq("organization_id", organizationId)
         .in("id", entityIds)
     : { data: [], error: null };
@@ -329,9 +329,9 @@ async function loadRelatedConsulentes(organizationId: string, ownerPersonId: str
 
     const personPreference = relatedPersonId ? preferenceMap.get(relatedPersonId) : null;
     const defaultEntityId = personPreference ? personPreference.defaultEntityId : asText(item.default_entity_id);
-    const allowDifferentEntity = personPreference
+    const allowDifferentEntity = !isPilotFirstTimeEntity((entities ?? []).find(e=>asText(e.id)===defaultEntityId)) && (personPreference
       ? personPreference.allowDifferentEntity
-      : item.allow_different_entity !== false;
+      : item.allow_different_entity !== false);
 
     addOption({
       active: item.active !== false && ["approved","booking_only"].includes(asText(item.approval_status)), whatsapp: currentPerson?.whatsapp || "",
@@ -370,7 +370,7 @@ async function loadRelatedConsulentes(organizationId: string, ownerPersonId: str
       relationship: asText(item.notification_contact_relationship),
       defaultEntityId,
       defaultEntityName: entityMap.get(defaultEntityId) || "",
-      allowDifferentEntity: personPreference?.allowDifferentEntity !== false,
+      allowDifferentEntity: !isPilotFirstTimeEntity((entities ?? []).find(e=>asText(e.id)===defaultEntityId)) && personPreference?.allowDifferentEntity !== false,
       source: "history",
     });
   }
@@ -1465,7 +1465,7 @@ export async function POST(request: Request) {
       if(!link || !(await loadPilotDates(context.organizationId,settings.daysAhead)).some(d=>d.date===date))
         return NextResponse.json({error:"Confira o vínculo e a data selecionada."},{status:409});
       const bookingRule=await resolvePilotConsulenteBookingRule(context.organizationId,id);
-      const day=(await loadPilotDay(context.organizationId,date)).filter(e=>e.isAvailable && (bookingRule.mode!=="first_time_only"||isPilotFirstTimeEntity(e)));
+      const day=(await loadPilotDay(context.organizationId,date)).filter(e=>e.isAvailable && (bookingRule.mode!=="first_time_only"||(isPilotFirstTimeEntity(e) && (!bookingRule.defaultEntityId || e.id===bookingRule.defaultEntityId))));
       if(!day.length)return NextResponse.json({entities:[],prior:[]});
       const {prior,rule}=await checkDay(context.organizationId,id,date,day.map(e=>e.id));
       return NextResponse.json({prior,entities:day.map(e=>({...rule(e.id),available:e.available}))});
@@ -1515,17 +1515,31 @@ export async function POST(request: Request) {
         const { data: deletedCount, error: deleteError } = await supabaseAdmin.rpc("oh_tucxa_ag29_delete_relationship", {
           p_organization_id: context.organizationId, p_owner_person_id: ownerId, p_relationship_id: relationshipId,
         });
-        if (deleteError) throw deleteError;
+        if (deleteError) { const message=ag62Message(deleteError.message); if(message)return NextResponse.json({error:message},{status:409}); throw deleteError; }
         if (!deletedCount) return NextResponse.json({ error: "Vínculo não encontrado." }, { status: 404 });
         return NextResponse.json({ ok: true, relatedConsulentes: await loadRelatedConsulentes(context.organizationId, ownerId) });
       }
       if (operation === "set-active") {
         if (!relationshipId) return NextResponse.json({ error: "Escolha vínculo cadastrado." }, { status: 400 });
+        if (body.active !== true) {
+          const { data: link, error: lookupError } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
+            .select("id,related_person_id").eq("organization_id",context.organizationId).eq("owner_person_id",ownerId).eq("id",relationshipId).maybeSingle();
+          if (lookupError) throw lookupError;
+          if (!link?.id) return NextResponse.json({error:"Vínculo não encontrado."},{status:404});
+          if (link.related_person_id) {
+            const { error: unlinkError }=await supabaseAdmin.rpc("oh_tucxa_ag48_link", {
+              p_org:context.organizationId,p_actor:context.personId,p_owner:ownerId,p_target:link.related_person_id,
+              p_relation:"Desvincular",p_peers:[],p_active:false,
+            });
+            if(unlinkError)return NextResponse.json({error:ag62Message(unlinkError.message)||"Não foi possível desvincular. Atualize a lista."},{status:409});
+            return NextResponse.json({ok:true,relatedConsulentes:await loadRelatedConsulentes(context.organizationId,ownerId)});
+          }
+        }
         const { data: updated, error: updateError } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
           .update({ active: body.active === true, updated_at: new Date().toISOString() })
           .eq("organization_id", context.organizationId).eq("owner_person_id", ownerId).eq("id", relationshipId)
           .select("id").maybeSingle();
-        if (updateError) throw updateError;
+        if (updateError) { const message=ag62Message(updateError.message); if(message)return NextResponse.json({error:message},{status:409}); throw updateError; }
         if (!updated?.id) return NextResponse.json({ error: "Vínculo não encontrado." }, { status: 404 });
         const { data: original, error: originalError } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
           .select("related_person_id").eq("organization_id", context.organizationId).eq("id", relationshipId).maybeSingle();
@@ -1601,7 +1615,7 @@ export async function POST(request: Request) {
           p_org:context.organizationId,p_actor:context.personId,p_owner:ownerId,p_target:targetId,
           p_relation:relationship,p_peers:peers,p_active:operation==="ag48-link",
         });
-        if(linkError) return NextResponse.json({error:"Não foi possível atualizar os vínculos. Atualize a lista antes de repetir. Se cadastrou uma pessoa, procure-a pelo nome."},{status:409});
+        if(linkError) return NextResponse.json({error:ag62Message(linkError.message) || "Não foi possível atualizar os vínculos. Atualize a lista antes de repetir. Se cadastrou uma pessoa, procure-a pelo nome."},{status:409});
         return NextResponse.json({ok:true});
       }
       const updatePayload = { related_person_id: targetId, related_name: targetName, relationship,
@@ -1613,7 +1627,7 @@ export async function POST(request: Request) {
             organization_id: context.organizationId, owner_person_id: ownerId,
             created_by_person_id: context.personId }).select("id").maybeSingle();
       if (persistError || !persisted?.id) {
-        return NextResponse.json({ error: "Não foi possível salvar o vínculo. Confirme se já existe um vínculo com esse nome." }, { status: 409 });
+        return NextResponse.json({ error: ag62Message(persistError?.message || "") || "Não foi possível salvar o vínculo. Confirme se já existe um vínculo com esse nome." }, { status: 409 });
       }
       return NextResponse.json({ ok: true, relatedConsulentes: await loadRelatedConsulentes(context.organizationId, ownerId) });
     }
@@ -1732,7 +1746,7 @@ export async function POST(request: Request) {
         : null;
       const personPreferences = await loadPilotPersonPreferences(context.organizationId, person.id);
       const dayEntities = await loadPilotDay(context.organizationId, appointmentDate);
-      if(personBookingRule?.mode==="first_time_only" && !isPilotFirstTimeEntity(dayEntities.find(e=>e.id===entityId)))return NextResponse.json({error:"O primeiro agendamento desta pessoa deve ser com Primeira Vez. A Recepção definirá a Entidade do atendimento."},{status:409});
+      if(personBookingRule?.mode==="first_time_only" && (!isPilotFirstTimeEntity(dayEntities.find(e=>e.id===entityId)) || (!!personBookingRule.defaultEntityId && entityId!==personBookingRule.defaultEntityId)))return NextResponse.json({error:"O primeiro agendamento desta pessoa deve ser com Primeira Vez. A Recepção definirá a Entidade do atendimento."},{status:409});
 
       if (contactMode !== "alternate" && personBookingRule?.mode === "default_entity" && !personPreferences.allowDifferentEntity) {
         const requiredEntity = dayEntities.find((item) => item.id === personBookingRule.defaultEntityId);
@@ -2823,16 +2837,16 @@ export async function POST(request: Request) {
       if (sourceError) throw sourceError;
       const firstTimeCount = rows.filter((row) => {
         const metadata = asRecord(row.metadata);
-        return metadata.firstTimeClassificationCorrected !== true &&
-          (metadata.firstTimeAppointment === true || metadata.firstTimeIndicatorActive === true || isPilotFirstTimeEntity(sourceEntity));
+        return isPilotFirstTimeEntity(sourceEntity) || (metadata.firstTimeClassificationCorrected !== true &&
+          (metadata.firstTimeAppointment === true || metadata.firstTimeIndicatorActive === true));
       }).length;
       const { data: catalog, error: catalogError } = await supabaseAdmin.from("oh_spiritual_entities")
-        .select("id,pilot_accepts_first_time_transfers")
+        .select("id,name,slug,pilot_accepts_first_time_transfers")
         .eq("organization_id", context.organizationId).eq("active", true).eq("appointment_enabled", true);
       if (catalogError) throw catalogError;
       const permittedIds = new Set((catalog ?? [])
         .filter((entity) => asText(entity.id) !== sourceId &&
-          (firstTimeCount === 0 || entity.pilot_accepts_first_time_transfers === true))
+          (firstTimeCount === 0 || (entity.pilot_accepts_first_time_transfers === true && !isPilotFirstTimeEntity(entity))))
         .map((entity) => asText(entity.id)));
       const dayEntities = await loadPilotDay(context.organizationId, date);
       const scheduled = dayEntities.filter((entity) => permittedIds.has(entity.id) && entity.isAvailable);
@@ -2931,37 +2945,29 @@ export async function POST(request: Request) {
       const transferringFirstTime = appointments.some((appointment) => {
         const metadata = asRecord(appointment.metadata);
         const origin = entityRowsById.get(asText(appointment.entity_id));
-        return metadata.firstTimeClassificationCorrected !== true &&
-          (metadata.firstTimeAppointment === true || metadata.firstTimeIndicatorActive === true || isPilotFirstTimeEntity(origin));
+        return isPilotFirstTimeEntity(origin) || (metadata.firstTimeClassificationCorrected !== true &&
+          (metadata.firstTimeAppointment === true || metadata.firstTimeIndicatorActive === true));
       });
       const targetEntity = entityRowsById.get(entityId);
-      if (transferringFirstTime && targetEntity?.pilot_accepts_first_time_transfers !== true) {
+      if (transferringFirstTime && (targetEntity?.pilot_accepts_first_time_transfers !== true || isPilotFirstTimeEntity(targetEntity))) {
         return NextResponse.json({
           error: "A Entidade de destino não está habilitada para receber troca de Primeira Vez. Ative a opção no cadastro da Entidade.",
           requestId: code,
         }, { status: 409 });
       }
 
-      // Ajuste 69: a obrigação de CRIAR o primeiro agendamento em "Primeira Vez"
-      // não impede a Recepção de realocar esse MESMO atendimento depois. Antes da
-      // RPC, garantimos a marca histórica de Primeira Vez para que ela sobreviva
-      // à mudança de entity_id inclusive em registros legados sem metadata.
+      // AG65: o historico e o padrao sao gravados na transacao da troca.
       const firstTimeAppointmentIds = new Set<string>();
       for (const appointment of appointments) {
         const sourceEntity = entityRowsById.get(asText(appointment.entity_id));
         const metadata = asRecord(appointment.metadata);
-        const wasFirstTime = metadata.firstTimeClassificationCorrected !== true &&
-          (metadata.firstTimeAppointment === true || metadata.firstTimeIndicatorActive === true || isPilotFirstTimeEntity(sourceEntity));
+        const wasFirstTime = isPilotFirstTimeEntity(sourceEntity) || (metadata.firstTimeClassificationCorrected !== true &&
+          (metadata.firstTimeAppointment === true || metadata.firstTimeIndicatorActive === true));
         if (!wasFirstTime) continue;
 
         const appointmentId = asText(appointment.id);
         firstTimeAppointmentIds.add(appointmentId);
-        if (metadata.firstTimeAppointment !== true && !canAuthorizeExcess) {
-          await markPilotFirstTimeAppointment(context.organizationId, appointmentId, {
-            id: asText(appointment.entity_id),
-            name: asText(sourceEntity?.name) || "Primeira Vez",
-          });
-        }
+
       }
 
       let attachmentPath: string | null = null;
@@ -3048,18 +3054,8 @@ export async function POST(request: Request) {
 
       // AG37: the RPC has committed. Ancillary failures must not look like a failed transfer.
       const postChangeWarnings: string[] = [];
-      const preferencePeople = new Set<string>();
-      for (const appointment of appointments) {
-        const personId = asText(appointment.person_id);
-        if (!personId || !firstTimeAppointmentIds.has(asText(appointment.id)) || preferencePeople.has(personId)) continue;
-        preferencePeople.add(personId);
-        try {
-          await savePilotPersonPreferences(context.organizationId, personId, { defaultEntityId: entityId });
-        } catch (error) {
-          console.error("[TUCXA AG37 troca pos-RPC preferencias]", { requestId: code, dbCode: asText(asRecord(error).code) });
-          postChangeWarnings.push("Não foi possível atualizar a Entidade padrão de um cadastro de Primeira Vez.");
-        }
-      }
+      // AG65: a RPC grava a troca e o padrao juntos pelo gatilho do historico.
+      // Nunca sobrescrever uma preferencia por uma chamada posterior separada.
 
       const { data: reorderedAppointments, error: reorderedAppointmentsError } = await supabaseAdmin
         .from("oh_consulente_appointments")
@@ -3237,15 +3233,17 @@ export async function POST(request: Request) {
 
       const preferences = await loadPilotPersonPreferences(context.organizationId, person.id);
       let defaultEntityName = "";
+      let defaultIsFirst = false;
       if (preferences.defaultEntityId) {
         const { data: defaultEntity, error: defaultEntityError } = await supabaseAdmin
           .from("oh_spiritual_entities")
-          .select("id,name")
+          .select("id,name,slug")
           .eq("organization_id", context.organizationId)
           .eq("id", preferences.defaultEntityId)
           .maybeSingle();
         if (defaultEntityError) throw defaultEntityError;
         defaultEntityName = asText(defaultEntity?.name);
+        defaultIsFirst = isPilotFirstTimeEntity(defaultEntity);
       }
 
       const relatedConsulentes = await loadRelatedConsulentes(context.organizationId, person.id, body.purpose==="cadastro");
@@ -3255,7 +3253,7 @@ export async function POST(request: Request) {
       return NextResponse.json({
         ok: true,
         person: {
-          firstTimeOnly:preferences.declaredFirstTime && !preferences.defaultEntityId && !(await personHasUsedPilotFirstTimeEntity(context.organizationId,person.id)),
+          firstTimeOnly:defaultIsFirst || (preferences.declaredFirstTime && !preferences.defaultEntityId && !(await personHasUsedPilotFirstTimeEntity(context.organizationId,person.id))),
           recipient, contact:pref?(pref.contact_id||"recepcao"):"auto",
           id: person.id,
           fullName: asText(person.full_name),
@@ -3263,7 +3261,7 @@ export async function POST(request: Request) {
           email: asText(person.notification_email) || (asText(person.email).endsWith("@organizacao-em-harmonia.local") ? "" : asText(person.email)),
           defaultEntityId: preferences.defaultEntityId,
           defaultEntityName,
-          allowDifferentEntity: preferences.allowDifferentEntity,
+          allowDifferentEntity: !defaultIsFirst && preferences.allowDifferentEntity,
           allowFilhoCorrenteBooking: preferences.allowFilhoCorrenteBooking,
           relatedConsulentes,
           whatsappUrl: whatsappUrl(asText(person.whatsapp)),
@@ -3632,6 +3630,14 @@ export async function POST(request: Request) {
         }
       } else if (eligibilityIndex.entityPersonIds.has(personId)) {
         return NextResponse.json({ error: "Esta excecao nao se aplica a Cavalinhos/Entidades.", requestId: code }, { status: 409 });
+      }
+
+      const previousPreferences = await loadPilotPersonPreferences(context.organizationId, personId);
+      if (previousPreferences.defaultEntityId && previousPreferences.defaultEntityId !== defaultEntityId) {
+        const {data: previousEntity,error: previousError}=await supabaseAdmin.from("oh_spiritual_entities")
+          .select("id,name,slug").eq("organization_id",context.organizationId).eq("id",previousPreferences.defaultEntityId).maybeSingle();
+        if(previousError)throw previousError;
+        if(isPilotFirstTimeEntity(previousEntity))return NextResponse.json({error:ag62Message("AG65_PENDING_TRANSFER"),requestId:code},{status:409});
       }
 
       if(defaultEntityId){

@@ -759,12 +759,11 @@ export async function ensurePilotDefaultEntityFromFirstAppointment(
       .eq("id", current.defaultEntityId)
       .maybeSingle();
     if (currentEntityError) throw currentEntityError;
-    if (currentEntity?.id && !isPilotFirstTimeEntity(currentEntity)) return current.defaultEntityId;
+    if (currentEntity?.id) return current.defaultEntityId;
   }
 
-  // "Primeira Vez" é uma Entidade de acolhimento/triagem e não deve virar a
-  // Entidade padrão permanente. Procuramos o primeiro atendimento posterior
-  // com uma Entidade efetiva e preservamos qualquer preferência já válida.
+  // AG65: preservar o padrao explicito, inclusive Primeira Vez. Inferencia
+  // historica somente quando ainda nao existe preferencia valida.
   const firstEntityId = await firstPilotDefaultEligibleEntityId(organizationId, personId);
   if (!firstEntityId) return "";
 
@@ -786,6 +785,9 @@ export async function resolvePilotConsulenteBookingRule(
 
   const defaultEntityId = await ensurePilotDefaultEntityFromFirstAppointment(organizationId, personId);
   if (defaultEntityId) {
+    const firstTimeEntities = await firstTimeEntityRows(organizationId);
+    if (firstTimeEntities.some(entity => asText(entity.id) === defaultEntityId))
+      return { mode: "first_time_only", defaultEntityId };
     return { mode: "default_entity", defaultEntityId };
   }
 
