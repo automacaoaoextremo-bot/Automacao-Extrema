@@ -10,7 +10,7 @@ import { ag59Modes, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-a
 import {firstTimeLabel} from "@/lib/organizacao-em-harmonia/tucxa-ag50";
 import {conflict,totalCapacity,validSize,type Existing} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { Ag62VisitFields } from "@/components/organizacao-em-harmonia/tucxa-ag62-visit";
-import { AG62_EMPTY_VISIT, AG62_VISIT_ERROR, ag62Visit, ag62FirstEntity, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { AG62_EMPTY_VISIT, AG62_VISIT_ERROR, ag62Visit, ag62FirstEntity, ag66DirectFirstVisit, ag66AssistedVisit, AG66_FIRST_BOOKING, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { LinkDirectory } from "@/components/organizacao-em-harmonia/tucxa-ag48-links";
 import { triageMovement, triageNeighbors } from "@/lib/organizacao-em-harmonia/tucxa-ag46-triage";
 import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
@@ -730,6 +730,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
     () => (payload?.entityCatalog ?? []).filter((entity) => entity.active && entity.appointmentEnabled),
     [payload?.entityCatalog],
   );
+  const directFirstVisit = ag66DirectFirstVisit(
+    activeEntityCatalog.find(entity => entity.id === entityId),
+    modal === "agendar" && (bookingContextLocked || bookingMode === "entity"),
+  );
+  const assistedVisit = ag66AssistedVisit(visit, directFirstVisit);
   const entityDirectoryLetters = useMemo(
     () => Array.from(new Set(
       (payload?.entityCatalog ?? [])
@@ -1410,6 +1415,14 @@ export default function AgendamentoPilotoRecepcaoPage() {
       setContactChoice(detailedPerson.contact||"auto");
       setContactPopup(false);
       const hasLinks = detailedPerson.relatedConsulentes?.some(p=>p.active!==false && p.relationshipId && p.relatedPersonId);
+      // A selected responsible may still book for linked people; the backend validates the actual attended person.
+      if (modal === "agendar" && detailedPerson.firstTimeOnly && !hasLinks &&
+          (bookingContextLocked || bookingMode === "entity") && entityId &&
+          (defaultEntityId ? entityId !== defaultEntityId : !ag62FirstEntity(activeEntityCatalog.find(e => e.id === entityId) || {}))) {
+        setFoundPerson(null);
+        setErrorNotice({ title: "Primeira Vez", message: AG66_FIRST_BOOKING });
+        return;
+      }
       if (modal === "agendar" && defaultEntityId && !allowDifferentEntity && !hasLinks) {
         const defaultEntityAvailable = usableEntities.some((entity) => entity.id === defaultEntityId);
 
@@ -1864,7 +1877,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
   async function createPerson(event: FormEvent) {
     event.preventDefault();
-    if (!ag62Visit(visit)) { setError(AG62_VISIT_ERROR); return; }
+    if (!ag62Visit(assistedVisit)) { setError(AG62_VISIT_ERROR); return; }
     if (!ag57Name(newPerson.fullName) || !newPerson.privacyAccepted) {
       setError("Informe nome completo sem números e confirme o Aviso de Privacidade.");
       return;
@@ -1932,11 +1945,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setError("");
     try {
       const result = newContactMode === "own" ? await postLegacy({
-        action: "create-consulente", ag57Assisted: true, ...visit, fullName: newPerson.fullName.trim(),
+        action: "create-consulente", ag57Assisted: true, ...assistedVisit, fullName: newPerson.fullName.trim(),
         whatsapp: ownPhone, email,
         password: newPerson.password, privacyAccepted: newPerson.privacyAccepted,
       }) : await postPilot({
-        action: "ag59-create-dependent", ...visit, emailChannelsConfirmed: !!email, mode: newContactMode, fullName: newPerson.fullName.trim(),
+        action: "ag59-create-dependent", ...assistedVisit, emailChannelsConfirmed: !!email, mode: newContactMode, fullName: newPerson.fullName.trim(),
         email, privacyAccepted: newPerson.privacyAccepted,
         contactId: newContact?.id || "", contactPhone: newContact?.whatsapp || "", relationship: responsibleRelationship,
       });
@@ -2798,7 +2811,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           <input value={newPerson.email} onChange={e => { assistedEmailCheck.current += 1; setAssistedEmailError(""); setNewPerson(current => ({ ...current, email: e.target.value })); setNewContactMode(""); setNewContact(null); }} type="email" maxLength={254} aria-invalid={!!assistedEmailError} aria-describedby={assistedEmailError ? "ag63-email-error" : undefined} className={`min-w-0 rounded-xl border bg-white p-3 ${assistedEmailError ? "border-red-600" : "border-amber-200"}`} />
           {assistedEmailError && <span id="ag63-email-error" role="alert" className="rounded-lg bg-red-50 p-2 text-sm font-semibold text-red-800">{assistedEmailError}</span>}
         </label>
-        <Ag62VisitFields value={visit} onChange={setVisit} entities={activeEntityCatalog}/>
+        {!directFirstVisit && <Ag62VisitFields value={visit} onChange={setVisit} entities={activeEntityCatalog}/>}
         <label className="flex gap-2 text-sm font-semibold text-amber-950"><input type="checkbox" checked={newPerson.privacyAccepted} onChange={e => setNewPerson(current => ({ ...current, privacyAccepted: e.target.checked }))} required /> Ciência do Aviso de Privacidade (LGPD)</label>
         </fieldset> : <>
         <div className="rounded-xl bg-white p-3 text-sm text-[#123D2C]"><strong>{newPerson.fullName}</strong>{newPerson.email.trim() && <p>{newPerson.email.trim()}</p>}</div>
@@ -4874,7 +4887,7 @@ function EntityChangePopup({
           {options && <p className="text-xs font-semibold text-slate-600">Disponibilidade conferida no servidor para {formatDateInputPtBr(options.appointmentDate)}. {options.entities.length} destino(s) elegíveis.</p>}
           {request.firstTimeCount > 0 && (
             <p className="rounded-xl bg-[#E9F2E7] p-3 text-xs font-semibold text-[#123D2C]">
-              {request.firstTimeCount} atendimento(s) com histórico de Primeira Vez. Somente Entidades autorizadas no cadastro estão disponíveis como destino.
+              {request.firstTimeCount} atendimento(s) com histórico de Primeira Vez. Entidades autorizadas no cadastro e, para a Recepção, Passe podem ser destinos, conforme a disponibilidade.
             </p>
           )}
 

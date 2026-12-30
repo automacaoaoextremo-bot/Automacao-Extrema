@@ -1,6 +1,6 @@
 import { ag63Error, ag63Email, ag63ValidEmail, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
 import { assertAg63EmailAvailable } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
-import { ag62Visit, AG62_VISIT_ERROR, ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { ag62Visit, AG62_VISIT_ERROR, ag62Message, ag66FirstDestination, AG66_FIRST_BOOKING, AG66_FIRST_DESTINATION } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { Ag61Conflict, ag61Apply, ag61ResultMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag61-server";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
 import { ag59Modes, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
@@ -185,6 +185,31 @@ async function loadReceptionConsulentes(organizationId: string) {
     .sort((left, right) => asText(left.full_name).localeCompare(asText(right.full_name), "pt-BR"));
 }
 
+
+// AG66: the institutional contact must be linkable by Recepção even if it
+// is intentionally ineligible for its own appointments. Never change booking eligibility.
+async function loadAg66LinkDirectory(organizationId: string, reception: boolean) {
+  const people = (await loadReceptionConsulentes(organizationId)).map(person => {
+    const { id, fullName, whatsapp } = receptionConsulentePerson(person);
+    return { id, fullName, whatsapp };
+  });
+  if (!reception) return people;
+  const { data, error } = await supabaseAdmin.rpc("oh_ag57_phone_lookup", {
+    p_org: organizationId, p_phone: AG57_RECEPTION_PHONE,
+  });
+  if (error) throw error;
+  const matches = Array.isArray(data) ? data : [];
+  const contact = matches[0];
+  const directory = people.filter(p => p.whatsapp !== AG57_RECEPTION_PHONE);
+  if (matches.length === 1 && contact?.active && contact.phone === AG57_RECEPTION_PHONE &&
+      ag57InstitutionalQuery(asText(contact.full_name))) {
+    const id = asText(contact.id);
+    if (id && !directory.some(p => p.id === id)) {
+      directory.push({ id, fullName: asText(contact.full_name), whatsapp: AG57_RECEPTION_PHONE });
+    }
+  }
+  return directory.sort((a,b) => a.fullName.localeCompare(b.fullName,"pt-BR"));
+}
 
 async function loadRelatedConsulentes(organizationId: string, ownerPersonId: string, directory = false) {
   const [{ data: relationships, error: relationshipError }, { data: appointments, error: appointmentError }] = await Promise.all([
@@ -1473,7 +1498,7 @@ export async function POST(request: Request) {
     if(action==="ag49-links"){
       const owner=asText(body.owner), targets=Array.isArray(body.targets)?body.targets.map(asRecord):[];
       const peers=Array.isArray(body.peers)?[...new Set(body.peers.map(asText))]:[];
-      const eligible=new Set((await loadReceptionConsulentes(context.organizationId)).map(p=>asText(p.id)));
+      const eligible=new Set((await loadAg66LinkDirectory(context.organizationId,context.excessRole === "recepcao")).map(p=>p.id));
       if(!eligible.has(owner)||!targets.length||targets.some(t=>!eligible.has(asText(t.id))||!asText(t.label)||asText(t.label).length>80))
         return NextResponse.json({error:"Confira as pessoas e indique o vínculo de cada uma."},{status:400});
       const {error}=await supabaseAdmin.rpc("oh_tucxa_ag49_links",{p_org:context.organizationId,p_actor:context.personId,p_owner:owner,p_targets:targets,p_peers:peers,p_mutual:body.mutual===true});
@@ -1489,10 +1514,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ok:true});
     }
     if (action === "ag48-directory") {
-      const people = (await loadReceptionConsulentes(context.organizationId)).map(person=>{
-        const {id,fullName,whatsapp}=receptionConsulentePerson(person);
-        return {id,fullName,whatsapp};
-      });
+      const people = await loadAg66LinkDirectory(context.organizationId,context.excessRole === "recepcao");
       return NextResponse.json({ok:true,people});
     }
     if (action === "ag48-links") {
@@ -1515,7 +1537,7 @@ export async function POST(request: Request) {
         const { data: deletedCount, error: deleteError } = await supabaseAdmin.rpc("oh_tucxa_ag29_delete_relationship", {
           p_organization_id: context.organizationId, p_owner_person_id: ownerId, p_relationship_id: relationshipId,
         });
-        if (deleteError) { const message=ag62Message(deleteError.message); if(message)return NextResponse.json({error:message},{status:409}); throw deleteError; }
+        if (deleteError) { const message=ag62Message(deleteError.message, deleteError.details); if(message)return NextResponse.json({error:message},{status:409}); throw deleteError; }
         if (!deletedCount) return NextResponse.json({ error: "Vínculo não encontrado." }, { status: 404 });
         return NextResponse.json({ ok: true, relatedConsulentes: await loadRelatedConsulentes(context.organizationId, ownerId) });
       }
@@ -1531,7 +1553,7 @@ export async function POST(request: Request) {
               p_org:context.organizationId,p_actor:context.personId,p_owner:ownerId,p_target:link.related_person_id,
               p_relation:"Desvincular",p_peers:[],p_active:false,
             });
-            if(unlinkError)return NextResponse.json({error:ag62Message(unlinkError.message)||"Não foi possível desvincular. Atualize a lista."},{status:409});
+            if(unlinkError)return NextResponse.json({error:ag62Message(unlinkError.message, unlinkError.details)||"Não foi possível desvincular. Atualize a lista."},{status:409});
             return NextResponse.json({ok:true,relatedConsulentes:await loadRelatedConsulentes(context.organizationId,ownerId)});
           }
         }
@@ -1539,7 +1561,7 @@ export async function POST(request: Request) {
           .update({ active: body.active === true, updated_at: new Date().toISOString() })
           .eq("organization_id", context.organizationId).eq("owner_person_id", ownerId).eq("id", relationshipId)
           .select("id").maybeSingle();
-        if (updateError) { const message=ag62Message(updateError.message); if(message)return NextResponse.json({error:message},{status:409}); throw updateError; }
+        if (updateError) { const message=ag62Message(updateError.message, updateError.details); if(message)return NextResponse.json({error:message},{status:409}); throw updateError; }
         if (!updated?.id) return NextResponse.json({ error: "Vínculo não encontrado." }, { status: 404 });
         const { data: original, error: originalError } = await supabaseAdmin.from("oh_tucxa_consulente_relationships")
           .select("related_person_id").eq("organization_id", context.organizationId).eq("id", relationshipId).maybeSingle();
@@ -1615,7 +1637,7 @@ export async function POST(request: Request) {
           p_org:context.organizationId,p_actor:context.personId,p_owner:ownerId,p_target:targetId,
           p_relation:relationship,p_peers:peers,p_active:operation==="ag48-link",
         });
-        if(linkError) return NextResponse.json({error:ag62Message(linkError.message) || "Não foi possível atualizar os vínculos. Atualize a lista antes de repetir. Se cadastrou uma pessoa, procure-a pelo nome."},{status:409});
+        if(linkError) return NextResponse.json({error:ag62Message(linkError.message, linkError.details || targetName) || "Não foi possível atualizar os vínculos. Atualize a lista antes de repetir. Se cadastrou uma pessoa, procure-a pelo nome."},{status:409});
         return NextResponse.json({ok:true});
       }
       const updatePayload = { related_person_id: targetId, related_name: targetName, relationship,
@@ -1746,7 +1768,7 @@ export async function POST(request: Request) {
         : null;
       const personPreferences = await loadPilotPersonPreferences(context.organizationId, person.id);
       const dayEntities = await loadPilotDay(context.organizationId, appointmentDate);
-      if(personBookingRule?.mode==="first_time_only" && (!isPilotFirstTimeEntity(dayEntities.find(e=>e.id===entityId)) || (!!personBookingRule.defaultEntityId && entityId!==personBookingRule.defaultEntityId)))return NextResponse.json({error:"O primeiro agendamento desta pessoa deve ser com Primeira Vez. A Recepção definirá a Entidade do atendimento."},{status:409});
+      if(personBookingRule?.mode==="first_time_only" && (!isPilotFirstTimeEntity(dayEntities.find(e=>e.id===entityId)) || (!!personBookingRule.defaultEntityId && entityId!==personBookingRule.defaultEntityId)))return NextResponse.json({error:AG66_FIRST_BOOKING},{status:409});
 
       if (contactMode !== "alternate" && personBookingRule?.mode === "default_entity" && !personPreferences.allowDifferentEntity) {
         const requiredEntity = dayEntities.find((item) => item.id === personBookingRule.defaultEntityId);
@@ -2846,7 +2868,7 @@ export async function POST(request: Request) {
       if (catalogError) throw catalogError;
       const permittedIds = new Set((catalog ?? [])
         .filter((entity) => asText(entity.id) !== sourceId &&
-          (firstTimeCount === 0 || (entity.pilot_accepts_first_time_transfers === true && !isPilotFirstTimeEntity(entity))))
+          (firstTimeCount === 0 || ag66FirstDestination(entity, context.excessRole)))
         .map((entity) => asText(entity.id)));
       const dayEntities = await loadPilotDay(context.organizationId, date);
       const scheduled = dayEntities.filter((entity) => permittedIds.has(entity.id) && entity.isAvailable);
@@ -2949,9 +2971,9 @@ export async function POST(request: Request) {
           (metadata.firstTimeAppointment === true || metadata.firstTimeIndicatorActive === true));
       });
       const targetEntity = entityRowsById.get(entityId);
-      if (transferringFirstTime && (targetEntity?.pilot_accepts_first_time_transfers !== true || isPilotFirstTimeEntity(targetEntity))) {
+      if (transferringFirstTime && !ag66FirstDestination(targetEntity, context.excessRole)) {
         return NextResponse.json({
-          error: "A Entidade de destino não está habilitada para receber troca de Primeira Vez. Ative a opção no cadastro da Entidade.",
+          error: AG66_FIRST_DESTINATION,
           requestId: code,
         }, { status: 409 });
       }
@@ -3011,7 +3033,7 @@ export async function POST(request: Request) {
         const confirmation = ag36bConfirmationResponse(changeError, code, context, body, appointmentIds);
         if (confirmation) return confirmation;
         const message = asText(changeError.message);
-        if (message.includes("AG36B_FIRST_TIME_DESTINATION_FORBIDDEN")) return NextResponse.json({ error: "A Entidade de destino não está habilitada para Primeira Vez.", requestId: code }, { status: 409 });
+        if (message.includes("AG36B_FIRST_TIME_DESTINATION_FORBIDDEN")) return NextResponse.json({ error: AG66_FIRST_DESTINATION, requestId: code }, { status: 409 });
         if (message.includes("PILOT_NO_AVAILABILITY")) {
           return NextResponse.json({ error: "A Entidade de destino não possui vagas suficientes para esta troca.", requestId: code }, { status: 409 });
         }

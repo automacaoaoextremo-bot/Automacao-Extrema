@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { ag59Modes, ag59ValidEmail } from "../src/lib/organizacao-em-harmonia/tucxa-ag59.ts";
 import { ag57Name, ag57Phone, AG57_RECEPTION_PHONE } from "../src/lib/organizacao-em-harmonia/tucxa-ag57.ts";
-import { ag62Visit, AG62_VISIT_ERROR } from "../src/lib/organizacao-em-harmonia/tucxa-ag62.ts";
+import { ag62Visit, AG62_VISIT_ERROR, ag66AssistedVisit } from "../src/lib/organizacao-em-harmonia/tucxa-ag62.ts";
 import { ag63Email, AG63_EMAIL_INVALID, AG63_EMAIL_OCCUPIED, AG63_EMAIL_UNAVAILABLE } from "../src/lib/organizacao-em-harmonia/tucxa-ag63.ts";
 
 const read = path => readFileSync(new URL("../" + path, import.meta.url), "utf8");
@@ -30,7 +30,7 @@ const stub = async (overrides = {}) => {
   const env = {
     ag59Modes, ag59ValidEmail, ag57Name, ag57Phone, AG57_RECEPTION_PHONE,
     ag62Visit, AG62_VISIT_ERROR, ag63Email, AG63_EMAIL_INVALID, AG63_EMAIL_OCCUPIED, AG63_EMAIL_UNAVAILABLE,
-    visit: { firstTime: true, defaultEntityId: "" },
+    assistedVisit: { firstTime: true, defaultEntityId: "" },
     newPerson: { fullName: "Consulente Teste", email, password: "senha-teste", privacyAccepted: true },
     newPersonWhatsapp: "19988888888", newContactMode: "responsible", newContact: contact,
     responsibleRelationship: "Amigo", canChooseReception: true, assistedStep: "identity",
@@ -67,6 +67,8 @@ test("AG64 todos os contatos autorizados preservam o e-mail", async () => {
           newPerson: { fullName: "Consulente Teste", email: value, privacyAccepted: true, password: "senha-teste" } });
         assert.equal(calls.length, 1);
         assert.equal(calls[0].email, value);
+        assert.equal(calls[0].firstTime, true);
+        assert.equal(calls[0].defaultEntityId, "");
         if (mode === "own") {
           assert.equal(calls[0].action, "create-consulente");
           assert.equal(calls[0].whatsapp, "19988888888");
@@ -79,6 +81,20 @@ test("AG64 todos os contatos autorizados preservam o e-mail", async () => {
       }
     }
   }
+});
+test("AG64/AG66: cadastro direto Primeira Vez envia declaracao sem radio e conserva canal e privacidade", async () => {
+  const selected = ag66AssistedVisit({ firstTime: null, defaultEntityId: "" }, true);
+  for (const mode of ["own", "responsible", "reception"]) {
+    const { calls } = await stub({ assistedStep: "contact", assistedVisit: selected, newContactMode: mode });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].firstTime, true);
+    assert.equal(calls[0].defaultEntityId, "");
+    assert.equal(calls[0].privacyAccepted, true);
+    assert.equal(calls[0].email, email);
+  }
+  const noChoice = await stub({ assistedStep: "contact", assistedVisit: ag66AssistedVisit({ firstTime: null, defaultEntityId: "" }, false) });
+  assert.equal(noChoice.calls.length, 0);
+  assert.equal(noChoice.state.setError, AG62_VISIT_ERROR);
 });
 test("AG64 sem escolha, sem contato, sem vinculo ou sem permissao nao grava", async () => {
   for (const overrides of [

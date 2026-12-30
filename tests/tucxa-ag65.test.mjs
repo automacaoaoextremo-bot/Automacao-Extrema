@@ -57,9 +57,9 @@ test("AG65 bloqueia outra entidade por UUID mesmo com allowDifferentEntity e cob
  assert.match(oldPerson,/!bookingRule.defaultEntityId \|\| item.id === bookingRule.defaultEntityId/);
  assert.match(page,/foundPerson.defaultEntityId \|\| entity.id===foundPerson.defaultEntityId/);
 });
-test("AG65 somente destino habilitado, e padrao gravado atomicamente sem consumir a troca unica",()=>{
- assert.match(pilot,/firstTimeCount === 0 \|\| \(entity.pilot_accepts_first_time_transfers === true && !isPilotFirstTimeEntity\(entity\)\)/);
- assert.match(pilot,/transferringFirstTime && \(targetEntity\?\.pilot_accepts_first_time_transfers !== true/);
+test("AG65/AG66 destino validado, e padrao gravado atomicamente sem consumir a troca unica",()=>{
+ assert.match(pilot,/firstTimeCount === 0 \|\| ag66FirstDestination\(entity, context.excessRole\)/);
+ assert.match(pilot,/transferringFirstTime && !ag66FirstDestination\(targetEntity, context.excessRole\)/);
  assert.match(sql,/and e.pilot_accepts_first_time_transfers is true and not oh_ag62_is_first/);
  assert.match(sql,/create trigger ag65_transfer_default after insert on public.oh_tucxa_appointment_entity_changes/);
  const transfer=sql.slice(sql.indexOf("function public.oh_ag65_transfer_default"),sql.indexOf("drop trigger if exists ag65_transfer_default"));
@@ -75,7 +75,7 @@ test("AG65 ultima relacao valida protegida nos dois lados e operacoes legadas; e
  assert.match(sql,/ag65_link_guard after update or delete[\s\S]*?deferrable initially deferred/);
  assert.match(sql,/p_removed and organization_id=p_org and active/);
  assert.match(sql,/on conflict\(organization_id\) do update set revision=oh_tucxa_ag65_link_revision.revision\+1/);
- assert.match(pilot,/if\(linkError\) return NextResponse.json\(\{error:ag62Message\(linkError.message\)/);
+ assert.match(pilot,/if\(linkError\) return NextResponse.json\(\{error:ag62Message\(linkError.message, linkError.details \|\| targetName\)/);
  assert.match(links,/lastKnownContact/);
 });
 test("AG65 destinatario alternativo valido preservado, ou unico contato reassociado com auditoria; ambiguidade impede troca silenciosa",()=>{
