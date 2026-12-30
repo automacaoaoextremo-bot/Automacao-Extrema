@@ -1,4 +1,4 @@
-import { ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { ag62Message, AG66_FIRST_BOOKING } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { NextResponse } from "next/server";
 import { sendTucxaCancellationReceptionNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -127,7 +127,7 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: "A Entidade Primeira Vez não está disponível nesta data.", requestId: code }, { status: 409 });
         }
         if (entityId && entityId !== firstTimeEntity.id) {
-          return NextResponse.json({ error: "Seu primeiro agendamento deve ser realizado somente com a Entidade Primeira Vez.", requestId: code }, { status: 409 });
+          return NextResponse.json({ error: AG66_FIRST_BOOKING, requestId: code }, { status: 409 });
         }
         entityId = firstTimeEntity.id;
       }

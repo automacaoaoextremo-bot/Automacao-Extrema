@@ -1,5 +1,5 @@
 import { ag63Error, ag63ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
-import { ag62Message } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { ag62Message, AG66_FIRST_BOOKING } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
 import {recipientFor} from "@/lib/organizacao-em-harmonia/tucxa-ag50-server";
 import { communicationOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
@@ -368,7 +368,7 @@ export async function POST(request: Request) {
       const entity = entities.find((item) => item.id === entityId && item.isAvailable && item.available > 0);
       if (!entity) return NextResponse.json({ error: "Esta Entidade não possui vaga na data selecionada." }, { status: 409 });
       if (rule.mode === "first_time_only") {
-        if (!isPilotFirstTimeEntity(entity) || (rule.defaultEntityId && entity.id !== rule.defaultEntityId)) return NextResponse.json({ error: "O primeiro atendimento deve ser feito com Primeira Vez." }, { status: 409 });
+        if (!isPilotFirstTimeEntity(entity) || (rule.defaultEntityId && entity.id !== rule.defaultEntityId)) return NextResponse.json({ error: AG66_FIRST_BOOKING }, { status: 409 });
       } else {
         if (isPilotFirstTimeEntity(entity)) return NextResponse.json({ error: "Primeira Vez não pode ser escolhida neste atendimento." }, { status: 409 });
         if (entity.id !== rule.defaultEntityId) {

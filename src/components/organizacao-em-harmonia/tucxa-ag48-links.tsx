@@ -4,7 +4,7 @@ import {useImperativeHandle,useState,type Ref} from "react";
 import {ag48Search, relations} from "@/lib/organizacao-em-harmonia/tucxa-ag48";
 
 import { Ag62VisitFields } from "./tucxa-ag62-visit";
-import { AG65_LAST_CONTACT, AG62_EMPTY_VISIT, ag62Visit, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { ag66LastContactMessage, AG62_EMPTY_VISIT, ag62Visit, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { ag57Phone } from "@/lib/organizacao-em-harmonia/tucxa-ag57";
 type Person={id:string;fullName:string;whatsapp:string;relationship?:string};
 type Props={initialOwner?:Person|null;initialLinks?:Person[];onRequests:()=>void;back:Ref<()=>boolean>;size:number;initial:Person[];paginate:boolean;entities:{id:string;name:string}[];
@@ -68,7 +68,7 @@ export function LinkDirectory({initialOwner,initialLinks,onRequests,back,size,in
     && !links.some(p=>p.id!==choice.id&&ag57Phone(p.whatsapp)));
   async function persist(){
     if(!owner||!choice||busy)return;
-    if(lastKnownContact){setNotice(AG65_LAST_CONTACT);return;}
+    if(lastKnownContact){setNotice(ag66LastContactMessage(choice.fullName));return;}
     const names=[owner.fullName,...links.filter(l=>peers.includes(l.id)).map(l=>l.fullName)];
     if(!window.confirm((remove?"Desvincular ":"Autorizar agendamentos entre ")+choice.fullName+" e "+names.join(", ")+"?"))return;
     setBusy(true);setNotice("");
@@ -98,8 +98,7 @@ export function LinkDirectory({initialOwner,initialLinks,onRequests,back,size,in
     finally{setBusy(false);}
   }
   return <fieldset disabled={busy} className="grid min-w-0 gap-2 text-sm text-[#123D2C]">
-    {owner && <>{choice && <button className={light} type="button" onClick={()=>{reset();setNotice("");}}>← Voltar aos vínculos</button>}
-      <div className="rounded-xl bg-[#F7FAF2] p-2">{contact(owner)}</div></>}
+    {owner && <div className="rounded-xl bg-[#F7FAF2] p-2">{contact(owner)}</div>}
     {notice && <p role="status" className="rounded-xl bg-amber-50 p-2">{notice}</p>}
     {busy && <p role="status">Aguarde…</p>}
     {choice ? <>
@@ -115,7 +114,7 @@ export function LinkDirectory({initialOwner,initialLinks,onRequests,back,size,in
       <p className="text-xs">{remove?"Além do par acima, marque outros vínculos que deseja desativar. Os demais permanecem ativos.":"Confira quem também poderá agendar com esta pessoa. Desmarque qualquer par sem autorização. Quem não tem WhatsApp só pode receber agendamentos."}</p>
       {links.filter(p=>p.id!==choice.id).map(p=><label className="flex items-center gap-2" key={p.id}>
         <input type="checkbox" checked={peers.includes(p.id)} onChange={e=>setPeers(e.target.checked?[...peers,p.id]:peers.filter(id=>id!==p.id))}/>{contact(p)}</label>)}
-      {lastKnownContact && <p role="alert" className="rounded-xl bg-amber-50 p-2 font-semibold">{AG65_LAST_CONTACT}</p>}
+      {lastKnownContact && <p role="alert" className="rounded-xl bg-amber-50 p-2 font-semibold">{ag66LastContactMessage(choice.fullName)}</p>}
       <button type="button" className={btn} disabled={lastKnownContact || (!remove&&(!label||!choice.fullName.trim()||(!choice.id&&(!ag62Visit(visit)||!privacyAccepted))))} onClick={()=>void persist()}>{remove?"Confirmar desvinculação":"Confirmar vínculo"}</button>
     </>:<>
       {!owner && <button type="button" className={light} onClick={onRequests}>Solicitações de vínculo pendentes</button>}
