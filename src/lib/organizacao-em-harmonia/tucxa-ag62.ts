@@ -11,7 +11,16 @@ export function ag62Visit(value: Record<string, unknown>): { firstTime: boolean;
   if (value.firstTime) return entity ? null : { firstTime: true, defaultEntityId: null };
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entity) ? { firstTime: false, defaultEntityId: entity } : null;
 }
+export const AG65_LAST_CONTACT = "Este consulente não possui WhatsApp próprio. Antes de desvincular, vincule outro responsável ativo com WhatsApp válido.";
+export const AG65_CHOOSE_CONTACT = "Selecione outro responsável vinculado como contato de WhatsApp no cadastro antes de desvincular o atual.";
 export function ag62Message(error: string) {
+  if (error.includes("AG65_LAST_CONTACT")) return AG65_LAST_CONTACT;
+  if (error.includes("AG65_CHOOSE_CONTACT")) return AG65_CHOOSE_CONTACT;
+  if (error.includes("AG65_FIRST_CONFIG")) return "É necessário existir exatamente uma Entidade Primeira Vez ativa e habilitada para agendamentos. Revise o cadastro das Entidades.";
+  if (error.includes("AG65_FIRST_ONLY")) return "Com Entidade padrão Primeira Vez, somente é permitido agendar com essa Entidade.";
+  if (error.includes("AG65_FIRST_DESTINATION")) return "A Entidade de destino deve estar ativa e aceitar troca de Primeira Vez.";
+  if (error.includes("AG65_PENDING_TRANSFER")) return "A Entidade padrão Primeira Vez só pode ser alterada após a troca do agendamento pela Recepção.";
+  if (error.includes("AG65_TRANSFER_CONTEXT")) return "Não foi possível validar a troca de Primeira Vez. Nenhuma alteração foi concluída.";
   if (error.includes("AG62_VISIT_REQUIRED")) return AG62_VISIT_ERROR;
   if (error.includes("AG62_ENTITY")) return "A Entidade habitual não está ativa para agendamentos. Atualize a lista e escolha outra.";
   if (error.includes("AG62_CONTACT")) return "O cadastro exige WhatsApp próprio ou um responsável ativo com WhatsApp válido.";

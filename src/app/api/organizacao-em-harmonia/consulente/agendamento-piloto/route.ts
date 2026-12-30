@@ -197,7 +197,7 @@ async function payload(request: Request) {
     ids.push(item.entityId);
     activeByDate.set(item.appointmentDate, ids);
   }
-  const defaultEntityId = bookingRule.mode === "default_entity" ? bookingRule.defaultEntityId : "";
+  const defaultEntityId = bookingRule.defaultEntityId;
   const { data: entityCatalog, error: catalogError } = await supabaseAdmin.from("oh_spiritual_entities")
     .select("id,pilot_allows_nondefault_booking,pilot_allows_same_day_booking")
     .eq("organization_id", context.organizationId).eq("active", true).eq("appointment_enabled", true);
@@ -213,7 +213,7 @@ async function payload(request: Request) {
       const entities = await loadPilotDay(context.organizationId, date.date);
       const authorized = entities.filter((entity) => {
         if (!entity.isAvailable || entity.available < 1) return false;
-        if (bookingRule.mode === "first_time_only") return isPilotFirstTimeEntity(entity);
+        if (bookingRule.mode === "first_time_only") return isPilotFirstTimeEntity(entity) && (!bookingRule.defaultEntityId || entity.id === bookingRule.defaultEntityId);
         // Sem Entidade padrão: somente Entidades habilitadas pela Coordenação
         // para agendamentos avulsos. Não presumir que seja Primeira Vez.
         if (bookingRule.mode === "awaiting_default_entity")
@@ -269,7 +269,7 @@ export async function GET(request: Request) {
       ok: true, profile: { personId: data.context.personId, fullName: data.context.fullName, whatsapp: data.context.whatsapp, email: data.context.email },
       preferences: { openUpcomingOnLogin: data.preferences.consulenteOpenUpcomingOnLogin, defaultEntityChangedAt:data.preferences.defaultEntityChangedAt },
       bookingRule: data.bookingRule,
-      defaultEntity: { id: data.bookingRule.mode === "default_entity" ? data.bookingRule.defaultEntityId : "", name: data.defaultEntityName },
+      defaultEntity: { id: data.bookingRule.defaultEntityId, name: data.defaultEntityName },
       dates: data.dateOptions,
       relatedPeople: data.related,
       incomingLinks: await incomingLinkRequests(data.context.organizationId, data.context.personId),
@@ -368,7 +368,7 @@ export async function POST(request: Request) {
       const entity = entities.find((item) => item.id === entityId && item.isAvailable && item.available > 0);
       if (!entity) return NextResponse.json({ error: "Esta Entidade não possui vaga na data selecionada." }, { status: 409 });
       if (rule.mode === "first_time_only") {
-        if (!isPilotFirstTimeEntity(entity)) return NextResponse.json({ error: "O primeiro atendimento deve ser feito com Primeira Vez." }, { status: 409 });
+        if (!isPilotFirstTimeEntity(entity) || (rule.defaultEntityId && entity.id !== rule.defaultEntityId)) return NextResponse.json({ error: "O primeiro atendimento deve ser feito com Primeira Vez." }, { status: 409 });
       } else {
         if (isPilotFirstTimeEntity(entity)) return NextResponse.json({ error: "Primeira Vez não pode ser escolhida neste atendimento." }, { status: 409 });
         if (entity.id !== rule.defaultEntityId) {
