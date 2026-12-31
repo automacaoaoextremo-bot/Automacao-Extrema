@@ -14,6 +14,7 @@ import { Ag62VisitFields } from "@/components/organizacao-em-harmonia/tucxa-ag62
 import { AG62_EMPTY_VISIT, AG62_VISIT_ERROR, ag62Visit, ag62FirstEntity, ag66DirectFirstVisit, ag66AssistedVisit, ag67FirstBooking, ag66IsPasse, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { LinkDirectory } from "@/components/organizacao-em-harmonia/tucxa-ag48-links";
 import { triageMovement, triageNeighbors } from "@/lib/organizacao-em-harmonia/tucxa-ag46-triage";
+import { effectiveForwardingLetter, forwardingAction } from "@/lib/organizacao-em-harmonia/tucxa-ag68";
 import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
 import { serviceOrder } from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import { entityMatchesOperationalFilter, groupOperationalAppointments, operationalBookingAllowed, operationalServiceDateLabel, paginateOperationalGroups, type OperationalGroup } from "@/lib/organizacao-em-harmonia/tucxa-ag44-operational-groups";
@@ -176,7 +177,7 @@ type Settings = {
   automaticDispatchWeekdays: number[];
   cavalinhoNoticeEntityIds: string[];
 };
-type ReceptionPreferences = { linkPageSize?:number; showViews?:boolean; showLetters?:boolean; paginateLinks?:boolean; receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionCancellationChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
+type ReceptionPreferences = { linkPageSize?:number; showViews?:boolean; showLetters?:boolean; showForwardingLetters?:boolean; paginateLinks?:boolean; receptionLinkRequestChannels: string[]; receptionEntityChangeChannels: string[]; receptionRescheduleChannels: string[]; receptionCancellationChannels: string[]; receptionNewBookingChannels: string[]; receptionSummaryChannels: string[]; receptionSummaryViewMode: ViewMode; receptionEntityOrderMode: "alphabetical" | "custom"; receptionOpenAcolhimentoOnLogin: boolean };
 type Payload = {
   profile: { fullName: string; whatsapp?: string; canManage: boolean; excessRole?: "recepcao" | "coordenacao" | null };
   settings: Settings;
@@ -262,7 +263,7 @@ type SettingsDraft = {
   summaryViewMode: ViewMode;
   entityOrderMode: "alphabetical" | "custom";
   openAcolhimentoOnLogin: boolean;
-  linkPageSize:number; showViews:boolean; showLetters:boolean; paginateLinks:boolean;
+  linkPageSize:number; showViews:boolean; showLetters:boolean; showForwardingLetters:boolean; paginateLinks:boolean;
   cavalinhoDailyWhatsappEnabled: boolean;
   cavalinhoDailyWhatsappTime: string;
   receptionDailyWhatsappEnabled: boolean;
@@ -569,7 +570,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
   const [finalizingStage, setFinalizingStage] = useState<"triage" | "forwarding" | null>(null);
   const [forwardingPage, setForwardingPage] = useState(1);
   const [forwardingSearch, setForwardingSearch] = useState("");
-  const [forwardingLetter, setForwardingLetter] = useState("");
+  const [selectedForwardingLetter, setForwardingLetter] = useState("");
   const [cadernoOrders, setCadernoOrders] = useState<Record<string, string>>({});
   const [openAppointmentActions, setOpenAppointmentActions] = useState<Record<string, boolean>>({});
   const [settingsDraft, setSettingsDraft] = useState<SettingsDraft | null>(null);
@@ -1003,6 +1004,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
     }
     return [...letters].sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
   }, [forwardingAppointments]);
+  const showForwardingLetters = payload?.receptionPreferences.showForwardingLetters !== false;
+  const forwardingLetter = effectiveForwardingLetter(showForwardingLetters, selectedForwardingLetter, forwardingLetters);
   const filteredForwardingAppointments = useMemo(() => {
     const normalizedSearch = forwardingSearch.trim().toLocaleLowerCase("pt-BR");
     return forwardingAppointments.filter((item) => {
@@ -2099,17 +2102,18 @@ export default function AgendamentoPilotoRecepcaoPage() {
     setError("");
     setErrorNotice(null);
     try {
-      const result = await postPilot({ action: fromForwarding ? "mark-forwarding-arrival" : "mark-arrival", appointmentId, arrivalStatus });
+      const result = await postPilot({ action: fromForwarding ? "mark-forwarding-arrival" : "mark-arrival", appointmentId, arrivalStatus, forwardNow: fromForwarding, expectedDate: payload?.selectedDate });
       const successMessage = typeof result.message === "string" ? result.message : "Chegada atualizada.";
       setMessage("");
       setOpenAppointmentActions({});
       setSuccessNotice({
-        title: arrivalStatus === "arrived" ? "Chegada registrada" : arrivalStatus === "absent" ? "Ausência registrada" : "Situação de chegada atualizada",
+        title: fromForwarding ? "Chegada e encaminhamento registrados" : arrivalStatus === "arrived" ? "Chegada registrada" : arrivalStatus === "absent" ? "Ausência registrada" : "Situação de chegada atualizada",
         message: successMessage,
       });
       await load(payload?.selectedDate);
       await refreshSummary(summaryMode, summaryMode === "date" ? effectiveSummaryDate : payload?.selectedDate);
     } catch (actionError) {
+      if (fromForwarding) await load(payload?.selectedDate);
       setMessage("");
       setErrorNotice({
         title: arrivalStatus === "arrived" ? "Não foi possível registrar a chegada" : "Não foi possível atualizar a chegada",
@@ -2191,15 +2195,17 @@ export default function AgendamentoPilotoRecepcaoPage() {
     const completed = forwardingStage === "completed";
     const pending = arrivalIsPending(appointment.arrivalStatus);
     const arrived = appointment.arrivalStatus === "arrived";
-    const canForward = arrived && (serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) !== null || (appointment.servicePriority ?? 0) > 0);
+    const eligible = serviceOrder(serviceBookingMode ? "booking" : "arrival", appointment) !== null || (appointment.servicePriority ?? 0) > 0;
+    const canForward = arrived && eligible;
+    const action = forwardingAction(appointment, serviceBookingMode, eligible, triageFinalized, forwardingFinalized);
     return (
       <div className="flex min-w-0 flex-wrap items-center gap-1">
         {serviceBookingMode && (pending && !completed ? (
           <>
-            <button type="button" disabled={saving || triageFinalized || forwardingFinalized} onClick={() => void markArrival(appointment.id, "arrived", true)} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-black text-white disabled:opacity-50">Chegou</button>
+            <button type="button" disabled={saving || action !== "both"} onClick={() => void markArrival(appointment.id, "arrived", true)} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-black text-white disabled:opacity-50">Chegou/Encaminhar</button>
           </>
-        ) : <span className={`rounded-lg px-2 py-1 text-xs font-black ${arrived ? "bg-emerald-100 text-emerald-900" : "bg-orange-50 text-orange-900"}`}>{arrived ? "Chegou" : appointment.arrivalStatus === "absent" ? "Não chegou" : "Chegada pendente"}</span>)}
-        {(!serviceBookingMode || completed || canForward) && <button type="button" disabled={saving || forwardingFinalized || (!completed && !canForward)} onClick={() => void markForwarded(appointment.id, !completed)} className="min-h-9 rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">{completed ? "Desfazer Encaminhamento" : "Marcar Encaminhado"}</button>}
+        ) : <span className={`rounded-lg px-2 py-1 text-xs font-black ${arrived ? "bg-emerald-100 text-emerald-900" : "bg-orange-50 text-orange-900"}`}>{arrived ? "✓ Chegou" : appointment.arrivalStatus === "absent" ? "Não chegou" : "Chegada pendente"}</span>)}
+        {(!serviceBookingMode || completed || canForward) && <button type="button" disabled={saving || action !== (completed ? "undo" : "forward")} onClick={() => void markForwarded(appointment.id, !completed)} className="min-h-9 rounded-xl bg-[#123D2C] px-3 py-2 text-xs font-black text-white disabled:opacity-50">{completed ? "Desfazer Encaminhamento" : "Encaminhar"}</button>}
       </div>
     );
   }
@@ -2207,10 +2213,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
   async function markForwarded(appointmentId: string, forwarded: boolean) {
     setSaving(true);
     try {
-      const result = await postPilot({ action: "mark-forwarded", appointmentId, forwarded });
+      const result = await postPilot({ action: "mark-forwarded", appointmentId, forwarded, expectedDate: payload?.selectedDate });
       setSuccessNotice({ title: forwarded ? "Encaminhamento registrado" : "Encaminhamento desfeito", message: typeof result.message === "string" ? result.message : "Situação atualizada." });
       await load(payload?.selectedDate);
     } catch (actionError) {
+      await load(payload?.selectedDate);
       setErrorNotice({ title: "Não foi possível atualizar o encaminhamento", message: actionError instanceof Error ? actionError.message : "Tente novamente." });
     } finally {
       setSaving(false);
@@ -2430,6 +2437,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
       openAcolhimentoOnLogin: payload.receptionPreferences.receptionOpenAcolhimentoOnLogin,
       linkPageSize:payload.receptionPreferences.linkPageSize??10,
       showViews:payload.receptionPreferences.showViews!==false,
+      showForwardingLetters:payload.receptionPreferences.showForwardingLetters!==false,
       showLetters:payload.receptionPreferences.showLetters!==false,
       paginateLinks:payload.receptionPreferences.paginateLinks!==false,
       cavalinhoDailyWhatsappEnabled: payload.settings.cavalinhoDailyWhatsappEnabled,
@@ -2449,10 +2457,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
     if(settingsSection==="minha-triagem"){
       setSaving(true);
       try {
-        const {showViews,showLetters,paginateLinks,linkPageSize}=settingsDraft;
+        const {showViews,showLetters,showForwardingLetters,paginateLinks,linkPageSize}=settingsDraft;
         if(!validSize(linkPageSize))throw new Error("Use um número inteiro de 1 a 100.");
-        await postPilot({action:"ag48-views",showViews,showLetters,paginateLinks,linkPageSize});
-        setPayload(current=>current?{...current,receptionPreferences:{...current.receptionPreferences,showViews,showLetters,paginateLinks,linkPageSize}}:current);
+        await postPilot({action:"ag48-views",showViews,showLetters,showForwardingLetters,paginateLinks,linkPageSize});
+        setPayload(current=>current?{...current,receptionPreferences:{...current.receptionPreferences,showViews,showLetters,showForwardingLetters,paginateLinks,linkPageSize}}:current);
+        if(!showForwardingLetters){setForwardingLetter("");setForwardingPage(1);}
         if(!showLetters){setConsultLetter("");setConsultEntityLetter("");}
         if(!showViews)setConsultDisplayMode("caderno");
         setConsultPage(1);setSettingsSection(null);
@@ -3658,7 +3667,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                   className="w-full rounded-xl border border-[#123D2C]/15 p-2.5 text-sm font-semibold"
                 />
 
-                <div className="flex flex-wrap gap-1">
+                {showForwardingLetters && <div role="group" aria-label="Filtrar Encaminhamento por inicial" className="flex flex-wrap gap-1">
                   <button
                     type="button"
                     onClick={() => {
@@ -3682,7 +3691,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       {letter}
                     </button>
                   ))}
-                </div>
+                </div>}
               </div>
 
               {forwardingWide && (
@@ -4229,7 +4238,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
               {!settingsSection ? (
                 <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
                   {[
-                    ["minha-triagem", "Minha Triagem e vínculos", "Exibição e paginação pessoais"],
+                    ["minha-triagem", "Minha Triagem, Encaminhamento e vínculos", "Exibição e paginação pessoais"],
                     ["ordem", "Ordem dos agendamentos e exibição", "Agendamento, chegada, Entidade e Caderno"],
                     ["confirmacao", "Prazo de confirmação", `Limite atual: ${settingsDraft.confirmationCutoff}`],
                     ["chegada", "Registro de chegada", "Regra do botão Chegou"],
@@ -4306,7 +4315,8 @@ export default function AgendamentoPilotoRecepcaoPage() {
                     <strong>Preferências do meu acesso</strong>
                     <Toggle checked={settingsDraft.showViews} onChange={checked=>setSettingsDraft({...settingsDraft,showViews:checked})} label="Exibir Entidade, Consulente e Caderno"/>
                     <small>Com os botões ocultos, a Triagem abre no Caderno.</small>
-                    <Toggle checked={settingsDraft.showLetters} onChange={checked=>setSettingsDraft({...settingsDraft,showLetters:checked})} label="Exibir Todos e filtros por iniciais"/>
+                    <Toggle checked={settingsDraft.showLetters} onChange={checked=>setSettingsDraft({...settingsDraft,showLetters:checked})} label="Triagem — Exibir Todos e filtros por iniciais"/>
+                    <Toggle checked={settingsDraft.showForwardingLetters} onChange={checked=>setSettingsDraft({...settingsDraft,showForwardingLetters:checked})} label="Encaminhamento — Exibir Todos e filtros por iniciais"/>
                     <Toggle checked={settingsDraft.paginateLinks} onChange={checked=>setSettingsDraft({...settingsDraft,paginateLinks:checked})} label="Paginar Vincular Consulentes"/>
                     {settingsDraft.paginateLinks && <label className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">Pessoas por página (1 a 100)
                       <input className="w-20 rounded-lg border bg-white p-2" type="number" min={1} max={100} step={1} required value={settingsDraft.linkPageSize||""}

@@ -78,6 +78,7 @@ export type PilotPersonPreferences = {
   linkPageSize?: number;
   showViews?: boolean;
   showLetters?: boolean;
+  showForwardingLetters?: boolean;
   paginateLinks?: boolean;
   receptionOpenAcolhimentoOnLogin: boolean;
   consulenteOpenUpcomingOnLogin: boolean;
@@ -601,7 +602,7 @@ export async function loadPilotSettings(organizationId: string): Promise<PilotSe
 export async function loadPilotPersonPreferences(organizationId: string, personId: string): Promise<PilotPersonPreferences> {
   const { data, error } = await supabaseAdmin
     .from("oh_tucxa_pilot_person_preferences")
-    .select("default_entity_id, default_entity_changed_at, allow_different_entity, allow_filho_corrente_booking, pilot_declared_first_time, reminder_whatsapp_enabled, reminder_offsets_hours, reception_summary_channels, reception_new_booking_channels, reception_link_request_channels, reception_entity_change_channels, reception_reschedule_channels, reception_cancellation_channels, reception_summary_view_mode, reception_entity_order_mode, reception_link_page_size, reception_show_views, reception_show_letters, reception_paginate_links, reception_open_acolhimento_on_login, consulente_open_upcoming_on_login")
+    .select("default_entity_id, default_entity_changed_at, allow_different_entity, allow_filho_corrente_booking, pilot_declared_first_time, reminder_whatsapp_enabled, reminder_offsets_hours, reception_summary_channels, reception_new_booking_channels, reception_link_request_channels, reception_entity_change_channels, reception_reschedule_channels, reception_cancellation_channels, reception_summary_view_mode, reception_entity_order_mode, reception_link_page_size, reception_show_views, reception_show_letters, reception_show_forwarding_letters, reception_paginate_links, reception_open_acolhimento_on_login, consulente_open_upcoming_on_login")
     .eq("organization_id", organizationId)
     .eq("person_id", personId)
     .maybeSingle();
@@ -631,6 +632,7 @@ export async function loadPilotPersonPreferences(organizationId: string, personI
     receptionEntityOrderMode: data?.reception_entity_order_mode === "alphabetical" ? "alphabetical" : "custom",
     linkPageSize: Number(data?.reception_link_page_size ?? 10),
     showViews: data?.reception_show_views === true,
+    showForwardingLetters: data?.reception_show_forwarding_letters !== false,
     showLetters: data?.reception_show_letters === true,
     paginateLinks: data?.reception_paginate_links !== false,
     receptionOpenAcolhimentoOnLogin: data?.reception_open_acolhimento_on_login !== false,
@@ -673,6 +675,7 @@ export async function savePilotPersonPreferences(
     reception_entity_order_mode: input.receptionEntityOrderMode ?? current.receptionEntityOrderMode,
     reception_link_page_size: input.linkPageSize ?? current.linkPageSize ?? 10,
     reception_show_views: input.showViews ?? current.showViews ?? false,
+    ...(input.showForwardingLetters === undefined ? {} : { reception_show_forwarding_letters: input.showForwardingLetters }),
     reception_show_letters: input.showLetters ?? current.showLetters ?? false,
     reception_paginate_links: input.paginateLinks ?? current.paginateLinks ?? true,
     reception_open_acolhimento_on_login: input.receptionOpenAcolhimentoOnLogin ?? current.receptionOpenAcolhimentoOnLogin,

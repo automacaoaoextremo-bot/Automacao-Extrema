@@ -1514,6 +1514,7 @@ export async function POST(request: Request) {
       const size=body.linkPageSize??10;
       if(!validSize(size))return NextResponse.json({error:"Informe de 1 a 100 pessoas por página."},{status:400});
       await savePilotPersonPreferences(context.organizationId,context.personId,{
+        showForwardingLetters: typeof body.showForwardingLetters === "boolean" ? body.showForwardingLetters : undefined,
         linkPageSize:size, showViews: body.showViews === true, showLetters: body.showLetters === true, paginateLinks: body.paginateLinks !== false,
       });
       return NextResponse.json({ok:true});
@@ -2602,6 +2603,7 @@ export async function POST(request: Request) {
 
     if (action === "mark-arrival" || action === "mark-forwarding-arrival") {
       const fromForwarding = action === "mark-forwarding-arrival";
+      const combined = fromForwarding && body.forwardNow === true;
       const appointmentId = asText(body.appointmentId);
       const arrivalStatus = asText(body.arrivalStatus);
       if (!appointmentId || !["arrived", "absent", "pending"].includes(arrivalStatus)) {
@@ -2613,7 +2615,7 @@ export async function POST(request: Request) {
       }
       const { data: appointment, error: appointmentError } = await supabaseAdmin
         .from("oh_consulente_appointments")
-        .select("id,person_id,entity_id,appointment_date,status,metadata")
+        .select("id,person_id,entity_id,appointment_date,status,metadata,priority_order")
         .eq("organization_id", context.organizationId)
         .eq("id", appointmentId)
         .maybeSingle();
@@ -2622,6 +2624,9 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Agendamento não localizado.", requestId: code }, { status: 404 });
       }
 
+      if (combined && ((!bookingOrder(appointment.metadata) && Number(appointment.priority_order ?? 0) < 1) || arrivalStatus !== "arrived" || asText(body.expectedDate) !== appointment.appointment_date)) {
+        return NextResponse.json({ error: "A data ou a situação mudou. Atualize o Encaminhamento.", requestId: code }, { status: 409 });
+      }
       if (arrivalStatus === "arrived") {
         const extraSettings = await loadPilotExtraSettings(context.organizationId);
         const appointmentDate = asText(appointment.appointment_date);
@@ -2641,13 +2646,14 @@ export async function POST(request: Request) {
         }
       }
 
-      const { data, error } = await supabaseAdmin.rpc(fromForwarding ? "oh_tucxa_ag40_forwarding_arrival" : arrivalStatus === "arrived" ? "oh_tucxa_pilot_mark_arrival_ag34" : "oh_tucxa_pilot_mark_arrival", {
+      const { data, error } = await supabaseAdmin.rpc(combined ? "oh_tucxa_ag68_arrive_forward" : fromForwarding ? "oh_tucxa_ag40_forwarding_arrival" : arrivalStatus === "arrived" ? "oh_tucxa_pilot_mark_arrival_ag34" : "oh_tucxa_pilot_mark_arrival", {
         p_organization_id: context.organizationId,
         p_appointment_id: appointmentId,
         p_actor_person_id: context.personId,
         p_arrival_status: arrivalStatus,
+        ...(combined ? { p_expected_date: asText(body.expectedDate) } : {}),
       });
-      if (error && fromForwarding && ["AG40_ARRIVAL_ALREADY_REGISTERED", "AG40_ARRIVAL_NOT_ALLOWED", "TRIAGE_FINALIZED", "FORWARDING_FINALIZED"].some(message => error.message.includes(message))) {
+      if (error && fromForwarding && ["AG68_STATE_CHANGED", "AG40_ARRIVAL_ALREADY_REGISTERED", "AG40_ARRIVAL_NOT_ALLOWED", "TRIAGE_FINALIZED", "FORWARDING_FINALIZED"].some(message => error.message.includes(message))) {
         return NextResponse.json({ error: "A chegada já foi registrada ou a etapa foi finalizada. Atualize a tela.", requestId: code }, { status: 409 });
       }
       if (error) throw error;
@@ -2670,7 +2676,7 @@ export async function POST(request: Request) {
       return NextResponse.json({
         ok: true,
         arrival,
-        message: arrivalStatus === "arrived"
+        message: combined ? "Chegada registrada e atendimento encaminhado." : arrivalStatus === "arrived"
           ? confirmedArrivalOrder
             ? `Chegada registrada na ordem ${confirmedArrivalOrder} desta Entidade. Outros atendimentos elegíveis da pessoa nesta data também foram atualizados.`
             : "Chegada registrada."
@@ -2738,7 +2744,7 @@ export async function POST(request: Request) {
       }
       const { data: appointment, error: appointmentError } = await supabaseAdmin
         .from("oh_consulente_appointments")
-        .select("id,arrival_status,arrival_order,priority_order,status,metadata")
+        .select("id,appointment_date,arrival_status,arrival_order,priority_order,status,metadata,forwarded_at")
         .eq("organization_id", context.organizationId)
         .eq("id", appointmentId)
         .maybeSingle();
@@ -2747,7 +2753,14 @@ export async function POST(request: Request) {
       if (forwarded && (asText(appointment.status) === "cancelado" || asText(appointment.arrival_status) !== "arrived" || (!serviceOrder(settings.serviceOrderMode, { order: bookingOrder(appointment.metadata), arrivalOrder: Number(appointment.arrival_order ?? 0) }) && Number(appointment.priority_order ?? 0) < 1))) {
         return NextResponse.json({ error: "Registre primeiro a chegada do Consulente antes de encaminhar.", requestId: code }, { status: 409 });
       }
-      const { error } = await supabaseAdmin
+      if ((body.expectedDate && body.expectedDate !== appointment.appointment_date) || Boolean(appointment.forwarded_at) === forwarded) {
+        return NextResponse.json({ error: "O agendamento mudou. Atualize o Encaminhamento.", requestId: code }, { status: 409 });
+      }
+      const { data: closed, error: closeError } = await supabaseAdmin.from("oh_tucxa_pilot_day_closures")
+        .select("stage").eq("organization_id", context.organizationId).eq("appointment_date", appointment.appointment_date).eq("stage", "forwarding").limit(1);
+      if (closeError) throw closeError;
+      if (closed?.length) return NextResponse.json({ error: "Encaminhamento já finalizado." }, { status: 409 });
+      const update = supabaseAdmin
         .from("oh_consulente_appointments")
         .update({
           forwarded_at: forwarded ? new Date().toISOString() : null,
@@ -2755,8 +2768,11 @@ export async function POST(request: Request) {
           updated_at: new Date().toISOString(),
         })
         .eq("organization_id", context.organizationId)
-        .eq("id", appointmentId);
+        .eq("id", appointmentId).eq("appointment_date", appointment.appointment_date).neq("status", "cancelado");
+      const guarded = forwarded ? update.is("forwarded_at", null).eq("arrival_status", "arrived") : update.eq("forwarded_at", appointment.forwarded_at);
+      const { data: changed, error } = await guarded.select("id").maybeSingle();
       if (error) throw error;
+      if (!changed) return NextResponse.json({ error: "O agendamento mudou. Atualize o Encaminhamento." }, { status: 409 });
       return NextResponse.json({ ok: true, message: forwarded ? "Consulente marcado como encaminhado." : "Encaminhamento desfeito." });
     }
 
