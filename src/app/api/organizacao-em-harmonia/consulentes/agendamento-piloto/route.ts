@@ -1,4 +1,4 @@
-import { ag62Message, AG66_FIRST_BOOKING } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { ag62Message, ag67FirstBooking } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { NextResponse } from "next/server";
 import { sendTucxaCancellationReceptionNotice } from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -105,7 +105,7 @@ export async function POST(request: Request) {
       const appointmentDate = asText(body.appointmentDate);
       const notes = asText(body.notes);
       const bookingRule = await resolvePilotConsulenteBookingRule(context.organizationId, context.personId);
-      const preferences = await loadPilotPersonPreferences(context.organizationId, context.personId);
+
 
       if (!appointmentDate) return NextResponse.json({ error: "Escolha a data do atendimento.", requestId: code }, { status: 400 });
       if (bookingRule.mode === "awaiting_default_entity") {
@@ -116,8 +116,7 @@ export async function POST(request: Request) {
       }
 
       if (bookingRule.mode === "default_entity") {
-        if (!preferences.allowDifferentEntity) entityId = bookingRule.defaultEntityId;
-        if (preferences.allowDifferentEntity && !entityId) entityId = bookingRule.defaultEntityId;
+        if (!entityId) entityId = bookingRule.defaultEntityId;
       }
 
       const dayEntities = await loadPilotDay(context.organizationId, appointmentDate);
@@ -127,7 +126,7 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: "A Entidade Primeira Vez não está disponível nesta data.", requestId: code }, { status: 409 });
         }
         if (entityId && entityId !== firstTimeEntity.id) {
-          return NextResponse.json({ error: AG66_FIRST_BOOKING, requestId: code }, { status: 409 });
+          return NextResponse.json({ error: ag67FirstBooking(context.fullName), requestId: code }, { status: 409 });
         }
         entityId = firstTimeEntity.id;
       }

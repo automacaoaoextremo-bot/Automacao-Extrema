@@ -10,7 +10,7 @@ import { ag59Modes, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-a
 import {firstTimeLabel} from "@/lib/organizacao-em-harmonia/tucxa-ag50";
 import {conflict,totalCapacity,validSize,type Existing} from "@/lib/organizacao-em-harmonia/tucxa-ag49";
 import { Ag62VisitFields } from "@/components/organizacao-em-harmonia/tucxa-ag62-visit";
-import { AG62_EMPTY_VISIT, AG62_VISIT_ERROR, ag62Visit, ag62FirstEntity, ag66DirectFirstVisit, ag66AssistedVisit, AG66_FIRST_BOOKING, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { AG62_EMPTY_VISIT, AG62_VISIT_ERROR, ag62Visit, ag62FirstEntity, ag66DirectFirstVisit, ag66AssistedVisit, ag67FirstBooking, ag66IsPasse, type Ag62Visit } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { LinkDirectory } from "@/components/organizacao-em-harmonia/tucxa-ag48-links";
 import { triageMovement, triageNeighbors } from "@/lib/organizacao-em-harmonia/tucxa-ag46-triage";
 import { firstLastName, cadernoSearchMatches, bookingForwardingVisible, arrivalIsPending } from "@/lib/organizacao-em-harmonia/tucxa-ag40-triage";
@@ -707,7 +707,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
     return () => { document.body.style.overflow = previous; };
   }, [modal]);
 
-  const canAuthorizeExcess = Boolean(payload?.profile.excessRole);
+  const canAuthorizeExcess = payload?.profile.excessRole === "recepcao";
   const usableEntities = useMemo(() => (payload?.entities ?? []).filter((item) => item.isAvailable && (item.available > 0 || canAuthorizeExcess)), [payload?.entities, canAuthorizeExcess]);
   const selectedRelatedForBooking = useMemo(
     () => foundPerson?.relatedConsulentes?.find((item) => relatedConsulenteKey(item) === selectedRelatedKey) ?? null,
@@ -1407,9 +1407,6 @@ export default function AgendamentoPilotoRecepcaoPage() {
         : person;
 
       const defaultEntityId = detailedPerson.defaultEntityId || "";
-      const defaultEntityName = detailedPerson.defaultEntityName
-        || payload?.entityCatalog.find((entity) => entity.id === defaultEntityId)?.name
-        || "a Entidade padrão cadastrada";
       const allowDifferentEntity = !detailedPerson.firstTimeOnly && detailedPerson.allowDifferentEntity !== false;
 
       setContactChoice(detailedPerson.contact||"auto");
@@ -1420,32 +1417,9 @@ export default function AgendamentoPilotoRecepcaoPage() {
           (bookingContextLocked || bookingMode === "entity") && entityId &&
           (defaultEntityId ? entityId !== defaultEntityId : !ag62FirstEntity(activeEntityCatalog.find(e => e.id === entityId) || {}))) {
         setFoundPerson(null);
-        setErrorNotice({ title: "Primeira Vez", message: AG66_FIRST_BOOKING });
+        setErrorNotice({ title: "Primeira Vez", message: ag67FirstBooking(detailedPerson.fullName || person.fullName) });
         return;
       }
-      if (modal === "agendar" && defaultEntityId && !allowDifferentEntity && !hasLinks) {
-        const defaultEntityAvailable = usableEntities.some((entity) => entity.id === defaultEntityId);
-
-        if (!defaultEntityAvailable) {
-          setFoundPerson(null);
-          setEntityId("");
-          setErrorNotice({
-            title: "Consulente indisponível para esta data",
-            message: `${firstTwoPersonNames(detailedPerson.fullName || person.fullName)} possui ${defaultEntityName} como Entidade padrão e não está autorizado(a) a escolher outra Entidade. ${defaultEntityName} não atende ou não possui vaga na data selecionada.`,
-          });
-          return;
-        }
-
-        if ((bookingContextLocked || bookingMode === "entity") && entityId && entityId !== defaultEntityId) {
-          setFoundPerson(null);
-          setErrorNotice({
-            title: "Entidade padrão diferente",
-            message: `${firstTwoPersonNames(detailedPerson.fullName || person.fullName)} possui ${defaultEntityName} como Entidade padrão e não está autorizado(a) a escolher outra Entidade para este agendamento.`,
-          });
-          return;
-        }
-      }
-
       clearGroup();
       setFoundPerson(detailedPerson);
       setContactMode("consulente");
@@ -3189,7 +3163,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
               </>)}
 
               {personNotFound && !phoneWithoutDdd(phone) && !foundPerson && assistedRegistrationForm}
-              {foundPerson?.firstTimeOnly && <p className="rounded-xl bg-emerald-50 p-2 text-sm font-bold">Primeira visita: selecione Primeira Vez. A Recepção definirá a Entidade do atendimento.</p>}
+              {foundPerson?.firstTimeOnly && <p className="rounded-xl bg-emerald-50 p-2 text-sm font-bold">A Recepção definirá a Entidade do atendimento.</p>}
               {foundPerson && (
                 <div className="grid gap-2 rounded-2xl bg-[#F7FAF2] p-3 ring-1 ring-[#123D2C]/10">
                   <div className="flex min-w-0 flex-wrap items-center justify-between gap-1 text-xs text-[#123D2C]">
@@ -3204,11 +3178,11 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         value={entityId}
                         onChange={(event) => { setEntityId(event.target.value); setSelectedRelatedKey(""); setAlternateContact({ name: "", relationship: "", whatsapp: "", relatedPersonId: "", relationshipId: "", historyAppointmentId: "" }); }}
                         disabled={Boolean(
-                          (contactMode !== "alternate" && foundPerson.defaultEntityId && foundPerson.allowDifferentEntity === false)
+                          (contactMode !== "alternate" && foundPerson.defaultEntityId && foundPerson.firstTimeOnly)
                           || (
                             contactMode === "alternate"
                             && selectedRelatedForBooking?.defaultEntityId
-                            && selectedRelatedForBooking.allowDifferentEntity === false
+                            && relatedFirstTimeOnly
                             && selectedRelatedDefaultAvailable
                           )
                         )}
@@ -3217,13 +3191,13 @@ export default function AgendamentoPilotoRecepcaoPage() {
                         <option value="">Escolha uma Entidade</option>
                         {usableEntities.filter(entity=>contactMode==="alternate" ? (!relatedFirstTimeOnly || entity.id===selectedRelatedForBooking?.defaultEntityId) : (!foundPerson?.firstTimeOnly || (ag62FirstEntity(entity) && (!foundPerson.defaultEntityId || entity.id===foundPerson.defaultEntityId)))).map((entity) => <option key={entity.id} value={entity.id}>{bookingLabel(entity.id)} · {entity.available > 0 ? `${entity.available} vaga(s)` : "Lotada — autorização necessária"}</option>)}
                       </select>
-                      {contactMode !== "alternate" && foundPerson.defaultEntityId && foundPerson.allowDifferentEntity === false && (
+                      {contactMode !== "alternate" && foundPerson.defaultEntityId && foundPerson.firstTimeOnly && (
                         <span className="text-xs font-semibold text-slate-500">Entidade definida pelo cadastro deste Consulente.</span>
                       )}
-                      {contactMode === "alternate" && selectedRelatedForBooking?.defaultEntityId && selectedRelatedForBooking.allowDifferentEntity === false && selectedRelatedDefaultAvailable && (
+                      {contactMode === "alternate" && selectedRelatedForBooking?.defaultEntityId && relatedFirstTimeOnly && selectedRelatedDefaultAvailable && (
                         <span className="text-xs font-semibold text-slate-500">Entidade definida pelo cadastro da pessoa que será atendida.</span>
                       )}
-                      {contactMode === "alternate" && selectedRelatedForBooking?.defaultEntityId && selectedRelatedForBooking.allowDifferentEntity === false && !selectedRelatedDefaultAvailable && (
+                      {contactMode === "alternate" && selectedRelatedForBooking?.defaultEntityId && relatedFirstTimeOnly && !selectedRelatedDefaultAvailable && (
                         <span className="text-xs font-semibold text-amber-700">{relatedFirstTimeOnly ? "Primeira Vez não está disponível nesta data. Selecione outra data." : "A Entidade padrão desta pessoa não atende ou não possui vaga nesta data. Se houver vaga, a Recepção pode selecionar Passe."}</span>
                       )}
                     </label>
@@ -4048,10 +4022,10 @@ export default function AgendamentoPilotoRecepcaoPage() {
                           {payload.entityCatalog.filter((entity) => entity.active && entity.appointmentEnabled).map((entity) => <option key={entity.id} value={entity.id}>{entityWithLine(entity.name)}</option>)}
                         </select>
                       </label>
-                      {foundPerson.firstTimeOnly && foundPerson.defaultEntityId ? <p className="rounded-lg bg-amber-50 p-2 text-xs font-bold">Primeira Vez: a Recepção definirá a Entidade padrão na troca do agendamento.</p> : <Toggle checked={!editPerson.allowDifferentEntity} onChange={(checked) => setEditPerson((current) => ({ ...current, allowDifferentEntity: !checked }))} label="Não permitir que este Consulente escolha Entidade diferente da padrão" />}
+                      {foundPerson.firstTimeOnly && foundPerson.defaultEntityId ? <p className="rounded-lg bg-amber-50 p-2 text-xs font-bold">Primeira Vez: a Recepção definirá a Entidade padrão na troca do agendamento.</p> : <Toggle checked={!editPerson.allowDifferentEntity} onChange={(checked) => setEditPerson((current) => ({ ...current, allowDifferentEntity: !checked }))} label={ag66IsPasse(activeEntityCatalog.find(e=>e.id===editPerson.defaultEntityId)) ? "Não permitir que este Consulente escolha Entidade diferente da padrão pela terceira vez" : "Não permitir que este Consulente escolha Entidade diferente da padrão pela segunda vez"} />}
                        <Toggle checked={editPerson.allowFilhoCorrenteBooking} onChange={(allowFilhoCorrenteBooking) => setEditPerson((current) => ({ ...current, allowFilhoCorrenteBooking }))} label="Permitir agendamento de segunda/terça mesmo sendo Filho da Corrente" />
                        <p className="text-[11px] text-slate-600">Exceção individual desativada por padrão; não libera cadastros vinculados a Entidades/Cavalinhos.</p>
-                      <p className="text-[11px] font-semibold leading-4 text-slate-500">Por padrão, o Consulente pode escolher outra Entidade. Marque a opção acima somente para restringir à Entidade padrão.</p>
+                      <p className="text-[11px] font-semibold leading-4 text-slate-500">Com o limite marcado, é permitido um agendamento fora da padrão, ou dois se a padrão for Passe.</p>
 
                       <button type="button" onClick={() => void openDirectory(foundPerson)} className="w-full rounded-xl bg-[#E9F2E7] p-3 text-left text-sm font-black text-[#123D2C] ring-1 ring-[#123D2C]/10">
                         Pessoas vinculadas a este cadastro
@@ -4426,7 +4400,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
           <p>{editingLinked.whatsapp?displayWhatsapp(editingLinked.whatsapp):"Contato pelo responsável"}</p>
           <label>Data do atendimento<select value={linkedDate} className="block w-full rounded-lg border p-2"
             onChange={e=>void editLinkedDate(editingLinked,e.target.value,linkedEntity||editingLinked.defaultEntityId||entityId)}>
-            {groupedDateOptions(payload.dates.map(d=>({date:d.date,label:operationalServiceDateLabel(d.date)})))}
+            {groupedDateOptions(payload.dates.map((item) => ({ date: item.date, label: operationalServiceDateLabel(item.date) })))}
           </select></label>
           {dayNotice && <p role="status">{dayNotice}</p>}
           {!!dayPrior.length && !dayConflict && <p className="rounded-xl bg-amber-50 p-2">Já agendado com {dayPrior.map(e=>e.name).join(" e ")}. {dayPrior.length>=2?"Limite de dois atendimentos atingido. Escolha outra data.":dayPrior[0].allows?"Escolha outra entidade.":"Somente outra entidade que permita combinar atendimentos."}</p>}
@@ -4507,7 +4481,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
                       <option key={entity.id} value={entity.id}>{entityWithLine(entity.name)}</option>)}
                   </select>
                 </label>
-                <Toggle checked={!relatedPreferenceDraft.allowDifferentEntity} onChange={(checked) => setRelatedPreferenceDraft((current) => ({ ...current, allowDifferentEntity: !checked }))} label="Não permitir agendamento com Entidade diferente da padrão" />
+                <Toggle checked={!relatedPreferenceDraft.allowDifferentEntity} onChange={(checked) => setRelatedPreferenceDraft((current) => ({ ...current, allowDifferentEntity: !checked }))} label="Limitar escolhas fora da padrão (uma, ou duas para Passe)" />
                 <button type="button" disabled={saving} onClick={() => void saveRelatedConsulentePreferences()} className="rounded-xl bg-[#2F6B43] p-3 text-sm font-black text-white disabled:opacity-60">Salvar preferências da pessoa</button>
               </>}
             </div>

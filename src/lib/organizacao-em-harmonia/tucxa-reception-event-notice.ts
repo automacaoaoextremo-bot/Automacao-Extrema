@@ -26,7 +26,7 @@ const validEmail = (x: unknown) => {
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) && !v.endsWith("@organizacao-em-harmonia.local") ? v : "";
 };
 export async function sendTucxaAppointmentEventEmail(to: string, kind: Kind | "confirmation" | "reminder", details: string) {
-  if (process.env.VERCEL_ENV !== "production" || !validEmail(to)) return false;
+  if (process.env.TUCXA_AG67_HML === "1" || process.env.VERCEL_ENV !== "production" || !validEmail(to)) return false;
   const host = process.env.SMTP_HOST, user = process.env.SMTP_USER, pass = process.env.SMTP_PASS;
   if (!host || !user || !pass) return false;
   try {
@@ -43,7 +43,7 @@ export async function sendTucxaReceptionEventNotice(input: {
   organizationId: string; eventId: string; kind: Kind; details: string; emailDetails?: string;
 }) {
   // Sem automatismo no Preview; um único controle administrativo para todos os canais.
-  if (process.env.VERCEL_ENV !== "production" || !enabled("TUCXA_AG28_NOTICES_ENABLED")) {
+  if (process.env.TUCXA_AG67_HML === "1" || process.env.VERCEL_ENV !== "production" || !enabled("TUCXA_AG28_NOTICES_ENABLED")) {
     console.info("[AG43 avisos] envio desabilitado", { kind: input.kind, production: process.env.VERCEL_ENV === "production", enabled: enabled("TUCXA_AG28_NOTICES_ENABLED") });
     return;
   }
@@ -130,7 +130,7 @@ export async function sendTucxaReceptionEventNotice(input: {
 
 /** AG42: only after a successful cancellation transition; no historical replay. */
 export async function sendTucxaCancellationReceptionNotice(organizationId: string, appointmentId: string) {
-  if (process.env.VERCEL_ENV !== "production") return;
+  if (process.env.TUCXA_AG67_HML === "1" || process.env.VERCEL_ENV !== "production") return;
   try {
     const { data, error } = await supabaseAdmin.from("oh_consulente_appointments")
       .select("id,consulente_name,appointment_date,entity_id,metadata,status,cancellation_reason,person_id,email,whatsapp,notification_contact_type,notification_contact_name,notification_contact_whatsapp")

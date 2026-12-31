@@ -27,6 +27,10 @@ export function ag66AssistedVisit(visit: Ag62Visit, directFirstVisit: boolean): 
   return directFirstVisit ? { firstTime: true, defaultEntityId: "" } : visit;
 }
 export const AG66_FIRST_BOOKING = "O primeiro agendamento de consulentes que ainda nunca frequentaram a casa deve ser feito com a entidade Primeira Vez. Após o agendamento, alguém da Recepção irá transferi-lo para uma entidade que atende novos consulentes ou para Passe.";
+export function ag67FirstBooking(name: string) {
+  const person = name.trim();
+  return person ? 'O primeiro agendamento de consulentes que ainda nunca frequentaram a casa deve ser feito com a entidade “Primeira Vez”. Após o agendamento, alguém da Recepção irá transferi-lo para uma Entidade que atende novos consulentes, como é o caso de ' + person + '.' : AG66_FIRST_BOOKING;
+}
 export const AG66_FIRST_DESTINATION = "A Entidade de destino deve estar ativa e aceitar troca de Primeira Vez. Pela Recepção, Passe também é permitido quando disponível.";
 const AG66_CONTACT_PREFIX = "Consulente sem WhatsApp próprio obrigatoriamente requer vínculo no sistema com alguém com WhatsApp. Favor vincular outro consulente ou a Recepção do TUCXA antes de desvincular";
 export function ag66LastContactMessage(name?: unknown) {
@@ -36,6 +40,9 @@ export function ag66LastContactMessage(name?: unknown) {
 export const AG65_LAST_CONTACT = ag66LastContactMessage();
 export const AG65_CHOOSE_CONTACT = "Selecione outro responsável vinculado como contato de WhatsApp no cadastro antes de desvincular o atual.";
 export function ag62Message(error: string, removedName?: unknown) {
+  if (error.includes("AG67_LIMIT_2")) return "Com Passe como padrão, já foram usados os dois agendamentos com outra Entidade. Escolha Passe ou procure a Recepção.";
+  if (error.includes("AG67_LIMIT_1")) return "Este consulente já usou o agendamento permitido com outra Entidade. Escolha a padrão ou procure a Recepção.";
+  if (error.includes("AG67_FIRST_FULL")) return "As vagas de Primeira Vez estão ocupadas, incluindo as já transferidas. Somente a Recepção pode autorizar excedentes.";
   if (error.includes("AG65_LAST_CONTACT")) return ag66LastContactMessage(removedName);
   if (error.includes("AG65_CHOOSE_CONTACT")) return AG65_CHOOSE_CONTACT;
   if (error.includes("AG65_FIRST_CONFIG")) return "É necessário existir exatamente uma Entidade Primeira Vez ativa e habilitada para agendamentos. Revise o cadastro das Entidades.";
