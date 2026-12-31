@@ -1,3 +1,4 @@
+import { specialWork } from "@/lib/organizacao-em-harmonia/av29";
 import { exceptionReason } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import { NextResponse } from "next/server";
 import { getOrganizacaoAuthContext } from "@/lib/organizacao-auth";
@@ -183,7 +184,7 @@ export async function GET(request: Request) {
     if (!eventRequiresAttendanceConfirmation(event, false)) continue;
     for (let cursor = new Date(`${rangeStart}T12:00:00Z`); toIsoDate(cursor) <= rangeEnd; cursor = addDays(cursor, 1)) {
       const date = toIsoDate(cursor);
-      if (exceptionReason(event.metadata, date)) continue;
+      if (specialWork(date,event.title) || exceptionReason(event.metadata, date)) continue;
       if (!eventMatchesDate(event, date) || !eventEligibleForOccurrence(event, date)) continue;
       occurrences.push(publicOccurrence(event, date));
     }
@@ -240,10 +241,11 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Informe evento, data e pessoa." }, { status: 400 });
   }
 
-  const { data: source, error: lookupError } = await supabaseAdmin.from("agv_events").select("metadata")
+  const { data: source, error: lookupError } = await supabaseAdmin.from("agv_events").select("metadata,title")
     .eq("organization_id", auth.context.organizationId).eq("id", eventId).maybeSingle();
   if (lookupError || !source || !/^\d{4}-\d{2}-\d{2}$/.test(occurrenceDate))
     return NextResponse.json({ error: "Evento ou data inválida." }, { status: 400 });
+  if (specialWork(occurrenceDate,source.title)) return NextResponse.json({error:"Esta atividade não integra a frequência de G1 ou G2."},{status:409});
   if (exceptionReason(source.metadata, occurrenceDate))
     return NextResponse.json({ error: "O evento não ocorre nesta data." }, { status: 409 });
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { customTone, eventColor, specialWork } from "@/lib/organizacao-em-harmonia/av29";
 import { groupOf } from "@/lib/organizacao-em-harmonia/av27";
 import Image from "next/image";
 import { memo, useMemo } from "react";
@@ -16,6 +17,7 @@ export type AnnualCalendarEvent = {
   classification: string;
   eventCollection?: string;
   calendarColorKey?: string;
+  calendarHex?: string;
   eventSubtype?: string;
   startsAt: string | null;
   endsAt: string | null;
@@ -57,7 +59,7 @@ const UMBANDA_TONES = {
   vacation: { background: "#A8E2F3", border: "#3997B3", text: "#12485B" },
 } satisfies Record<string, CalendarTone>;
 
-/** Datas homologadas com presença conjunta dos dois grupos da Corrente. */
+
 /** Não modificar o calendário histórico de 2026 ao ajustar a paleta pública de 2027+. */
 const LEGACY_VACATION_TONE: CalendarTone = { background: "#F7E2A8", border: "#D9B85F", text: "#594410" };
 
@@ -66,16 +68,17 @@ function vacationToneForEvent(event: AnnualCalendarEvent): CalendarTone {
   return Number.isInteger(year) && year > 0 && year < 2027 ? LEGACY_VACATION_TONE : UMBANDA_TONES.vacation;
 }
 
-const jointGroupGradient = `linear-gradient(to right, ${UMBANDA_TONES.group1.background} 0%, ${UMBANDA_TONES.group1.background} 50%, ${UMBANDA_TONES.group2.background} 50%, ${UMBANDA_TONES.group2.background} 100%)`;
+function special(event:AnnualCalendarEvent){
+  return specialWork(eventDateOnly(event.startsAt),event.title);
+}
+function appearance(event:AnnualCalendarEvent){
+  return customTone(eventColor({calendarHex:event.calendarHex},eventDateOnly(event.startsAt),event.title));
+}
 
 function dayGroups(iso: string, events: AnnualCalendarEvent[]) {
   if (new Date(iso + "T12:00Z").getUTCDay() !== 4) return 0;
-  return events.reduce((mask, e) => isInactive(e) || normalize(e.classification) !== "umbanda" ? mask :
-    mask | groupOf([e.title,e.eventType,e.eventTypeLabel,e.calendarColorKey].join(" ")), 0);
-}
-
-function isJointGroupDate(date: string, events: AnnualCalendarEvent[]) {
-  return dayGroups(date, events) === 3;
+  return events.reduce((mask, e) => isInactive(e) || special(e) || normalize(e.classification) !== "umbanda" ? mask :
+    mask | (groupOf([e.title,e.eventType,e.eventTypeLabel].join(" ")) || groupOf(e.calendarColorKey ?? "")), 0);
 }
 
 function ThursdayKey() {
@@ -83,7 +86,6 @@ function ThursdayKey() {
     <strong>Quintas • Filhos da Corrente</strong>
     <span style={{background: UMBANDA_TONES.group1.background}}>G1 · Grupo 1</span>
     <span style={{background: UMBANDA_TONES.group2.background}}>G2 · Grupo 2</span>
-    <span style={{background:jointGroupGradient}}>G1 + G2 · Todos</span>
   </aside>;
 }
 
@@ -138,7 +140,7 @@ function intersectsCalendarPeriod(start: string, end: string, year: number, mont
 
 function specialAgendaNotes(events: AnnualCalendarEvent[], year: number, month?: number) {
   const seen = new Set<string>();
-  const notes: { date: string; label: string; color: string; textColor: string; jointGroups: boolean }[] = [];
+  const notes: { date: string; label: string; color: string; textColor: string }[] = [];
   for (const event of events) {
     if (isInactive(event) || !isImportantAgendaEvent(event)) continue;
     const date = eventDateOnly(event.startsAt);
@@ -159,7 +161,6 @@ function specialAgendaNotes(events: AnnualCalendarEvent[], year: number, month?:
       label: `${startLabel}${endLabel} · ${title}`,
       color: tone.background,
       textColor: tone.text,
-      jointGroups: isJointGroupDate(date, [event]),
     });
   }
   return notes.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label, "pt-BR"));
@@ -174,8 +175,8 @@ export function AgendaImportantDates({ events, year, month }: { events: AnnualCa
     <div className="grid gap-2" aria-label={`Datas importantes ${period}`}>
       {notes.map((item) => (
         <div key={`${item.date}:${item.label}`} className="rounded-xl px-3 py-3 text-center text-sm font-semibold"
-          style={{ background: item.jointGroups ? jointGroupGradient : item.color,
-            color: item.jointGroups ? UMBANDA_TONES.group1.text : item.textColor }}>{item.label}</div>
+          style={{ background: item.color,
+            color: item.textColor }}>{item.label}</div>
       ))}
     </div>
   );
@@ -365,7 +366,7 @@ function buildMonthDays(events: AnnualCalendarEvent[], year: number, month: numb
     const start = eventDateOnly(event.startsAt);
     if (!start) return;
     const end = eventDateOnly(event.endsAt);
-    const vacation = !event.exceptionReason && /ferias|recesso/.test(normalize(`${event.title} ${event.eventTypeLabel}`));
+    const vacation = !special(event) && !event.exceptionReason && /ferias|recesso/.test(normalize(`${event.title} ${event.eventTypeLabel}`));
     // Somente ferias/recessos prolongados preenchem todos os dias do intervalo.
     // Eventos comuns e recorrencias ja chegam como ocorrencias da API.
     const current = new Date(`${start}T12:00:00Z`);
@@ -410,10 +411,9 @@ function isInactive(event: AnnualCalendarEvent) {
 }
 
 function umbandaTone(event: AnnualCalendarEvent): CalendarTone {
+  const override=appearance(event);
+  if(override)return override;
   const text = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.calendarColorKey ?? ""}`);
-  // 28/01 e 29/07 são divididos em duas metades no desenho do dia.
-  // A cor simples de fallback para eventos conjuntos usa o Grupo 1.
-  if (groupOf(text) === 3) return UMBANDA_TONES.group1;
   if (text.includes("ferias") || text.includes("recesso")) return vacationToneForEvent(event);
   if (text.includes("mutirao") || text.includes("limpeza")) return UMBANDA_TONES.workParties;
   if (text.includes("reuniao") || text.includes("reunioes")) return UMBANDA_TONES.meetings;
@@ -426,6 +426,8 @@ function umbandaTone(event: AnnualCalendarEvent): CalendarTone {
 }
 
 function socialTone(event: AnnualCalendarEvent): CalendarTone {
+  const override=appearance(event);
+  if(override)return override;
   return isInactive(event)
     ? { background: "#F5E8EA", border: "#A86C76", text: "#70434A" }
     : { background: "#E9C3CB", border: "#B76A7A", text: "#512F36" };
@@ -442,6 +444,8 @@ function sementinhaSubtype(event: AnnualCalendarEvent) {
 }
 
 function sementinhaTone(event: AnnualCalendarEvent): CalendarTone {
+  const override=appearance(event);
+  if(override)return override;
   const subtype = sementinhaSubtype(event);
   const color = sementinhaLegend.find((item) => item.key === subtype)?.color ?? "#F59E52";
   return { background: color, border: color, text: "#243129" };
@@ -466,6 +470,8 @@ function featuredOtherActivity(event: AnnualCalendarEvent) {
 }
 
 function otherAgendaTone(event: AnnualCalendarEvent): CalendarTone {
+  const override=appearance(event);
+  if(override)return override;
   const featured = featuredOtherActivity(event);
   if (featured) return { background: featured.background, border: featured.border, text: featured.text };
 
@@ -484,6 +490,8 @@ function otherAgendaTone(event: AnnualCalendarEvent): CalendarTone {
 }
 
 function mineTone(event: AnnualCalendarEvent): CalendarTone {
+  const override=appearance(event);
+  if(override)return override;
   if (event.id.startsWith("appointment:") || normalize(event.eventSubtype ?? "") === "appointment") {
     return { background: "#F8D789", border: "#D6A531", text: "#3B2F11" };
   }
@@ -495,7 +503,7 @@ function mineTone(event: AnnualCalendarEvent): CalendarTone {
 }
 
 function isVacationCalendarEvent(event: AnnualCalendarEvent): boolean {
-  return /ferias|recesso/.test(normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel}`));
+  return !special(event) && /ferias|recesso/.test(normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel}`));
 }
 
 function visibleDayEvents(events: AnnualCalendarEvent[]): AnnualCalendarEvent[] {
@@ -508,6 +516,7 @@ function visibleDayEvents(events: AnnualCalendarEvent[]): AnnualCalendarEvent[] 
 function prioritizedDayEvents(events: AnnualCalendarEvent[]): AnnualCalendarEvent[] {
   const vacation = (event: AnnualCalendarEvent) => /ferias|recesso/.test(normalize(event.title));
   const score = (event: AnnualCalendarEvent) =>
+    special(event) ? -1 :
     isImportantAgendaEvent(event) && !vacation(event) ? 0 :
       isImportantAgendaEvent(event) ? 1 : 2;
   return [...events].sort((a, b) => score(a) - score(b));
@@ -629,9 +638,10 @@ function MiniMonth({
             : event.title + " • Responsável — " + (event.responsiblePersonName?.trim() || "A definir")).join("\n");
           const firstEvent = prioritizedDayEvents(visibleDayEvents(activeEvents))[0];
           const firstTone = firstEvent ? toneFor(firstEvent) : null;
-          const mask = showJointGroupDays ? dayGroups(day.isoDate, day.events) : 0;
-          const jointGroups = mask === 3;
-          const background = jointGroups ? jointGroupGradient : mask === 1 ? UMBANDA_TONES.group1.background : mask === 2 ? UMBANDA_TONES.group2.background : dayBackground(activeEvents, toneFor) ?? (hasException ? "#FFF1D8" : undefined);
+          const specialDay=activeEvents.some(e=>!isInactive(e)&&special(e));
+          const mask = showJointGroupDays && !specialDay ? dayGroups(day.isoDate,activeEvents) : 0;
+          const override=firstEvent && appearance(firstEvent);
+          const background = override?.background ?? (mask===1?UMBANDA_TONES.group1.background:mask===2?UMBANDA_TONES.group2.background:dayBackground(activeEvents,toneFor) ?? (hasException ? "#FFF1D8" : undefined));
           const clickable = Boolean(onSelectDay) && (day.events.length > 0 || allowEmptyDaySelection);
           return (
             <button
@@ -641,18 +651,16 @@ function MiniMonth({
               onClick={() => onSelectDay?.(day.isoDate, day.events)}
               title={summary || "Sem atividades cadastradas"}
               aria-label={day.isoDate + " " + (summary || "Sem atividades cadastradas")}
-              data-joint-groups={jointGroups ? "true" : undefined}
               className={`relative flex min-w-0 items-center justify-center overflow-hidden rounded-[2px] font-bold ${clickable ? "cursor-pointer" : "cursor-default"}`}
               style={{
                 ...dayStyle,
                 background,
-                color: mask ? UMBANDA_TONES.group1.text : (firstTone?.text ?? "#26352D"),
-                border: jointGroups ? `1px solid ${UMBANDA_TONES.group1.border}` :
-                  (firstTone ? `1px solid ${firstTone.border}` : "1px solid transparent"),
+                color: override?.text ?? (mask===1?UMBANDA_TONES.group1.text:mask===2?UMBANDA_TONES.group2.text:firstTone?.text ?? "#26352D"),
+                border: (firstTone ? `1px solid ${firstTone.border}` : "1px solid transparent"),
               }}
             >
               <span className="block min-w-0">{day.dayNumber}</span>
-              {mask > 0 && <span data-group-code className={expanded ? "ml-0.5 text-[9px]" : "hidden"}>{mask === 3 ? "1+2" : "G" + mask}</span>}
+              {(mask===1||mask===2) && <span data-group-code className={expanded ? "ml-0.5 text-[9px]" : "hidden"}>{"G" + mask}</span>}
               {hasException && <span aria-hidden="true" className="absolute inset-x-0 bottom-0 h-[2px] bg-[#B45309]" />}
               {activeEvents.length > 1 && <span className="absolute right-0 top-0 h-1 w-1 rounded-full bg-[#123D2C] ring-1 ring-white" />}
               {activeEvents.some(isInactive) && <span className="absolute inset-x-0 top-1/2 h-px -rotate-12 bg-[#7A2737]" />}
@@ -884,6 +892,8 @@ export function AgendaUnifiedLegend({ classification, label }: { classification?
 
 /** Preserva as cores homologadas de Umbanda, Eventos e demais classificacoes. */
 function unifiedTone(event: AnnualCalendarEvent): CalendarTone {
+  const override=appearance(event);
+  if(override)return override;
   const classification = normalize(event.classification).replace(/[^a-z0-9]+/g, "");
   if (classification === "umbanda") return umbandaTone(event);
   if (classification === "eventos" || classification === "evento") return otherAgendaTone(event);

@@ -1,4 +1,5 @@
 import { supabaseAdmin as db } from "@/lib/supabase-admin";
+import { specialWork } from "@/lib/organizacao-em-harmonia/av29";
 import { groupOf, hours, phoneOf, due, preferencePath } from "./av27";
 import { projectOriginalEvents, type OriginalAgendaEvent } from "./tucxa-agenda-agv-bridge";
 import { isCampinasHoliday } from "./tucxa-appointment-pilot";
@@ -66,7 +67,8 @@ export async function agenda(org:string,now:number){
     const src=events.find(x=>x.id===e.source_event_id);
     const meta=src?.metadata;
     if(String(meta?.eventClassification??meta?.classification??"umbanda").toLowerCase()!=="umbanda")continue;
-    const mask=groupOf([e.title,src?.event_type,src?.group_slug,meta?.calendarColorKey].join(" "));
+    if(specialWork(day,e.title))continue;
+    const mask=groupOf([e.title,src?.event_type,src?.group_slug].join(" ")) || groupOf(String(meta?.calendarColorKey ?? ""));
     const start=Date.parse(day+"T"+time+":00-03:00");
     if(!mask||!Number.isFinite(start)||start<=now)continue;
     const key=day+time;

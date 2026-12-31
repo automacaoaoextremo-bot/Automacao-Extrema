@@ -66,7 +66,7 @@ export default function Reminders(){
         {!panel.live&&<p className="rounded-xl bg-amber-50 p-3">Envios pausados ou em simulação. Nenhuma mensagem será enviada neste ambiente.</p>}
         <section className={box}>
           <h2 className="text-xl font-bold">Meu grupo • {label(me.grp)}</h2>
-          <p>Os avisos incluem os encontros do seu grupo e os conjuntos. Se o grupo ou o celular estiver incorreto, fale com a Coordenação antes de aceitar.</p>
+          <p>Os avisos são para os encontros de desenvolvimento do seu grupo. Se o grupo ou o celular estiver incorreto, fale com a Coordenação antes de aceitar.</p>
           {!panel.visible?<p>As adesões estão fechadas. As escolhas anteriores foram preservadas. Você pode cancelar aqui.</p>:!me.grp?<p>Seu grupo precisa ser confirmado pela Coordenação.</p>:!me.valid?
             <p>Peça a revisão do celular e da permissão de notificações na Base Única.</p>:<>
             <strong>WhatsApp final {me.last} • {me.leads.length?"Aceite ativo":"Sem lembretes ativos"}</strong>

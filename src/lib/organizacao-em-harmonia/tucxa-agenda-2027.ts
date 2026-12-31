@@ -19,6 +19,7 @@ export type Category2027 = (typeof EVENT_CATEGORIES_2027)[number]["key"];
 export type Status2027 = "rascunho" | "pendente" | "aprovado" | "rejeitado" | "ajustes_solicitados";
 
 export type CalendarEvent2027 = {
+  calendar_hex?: string | null;
   id: string;
   /** Origem do registro: cadastro original ou calendario multianual. */
   origin?: "agenda-viva" | "calendario";

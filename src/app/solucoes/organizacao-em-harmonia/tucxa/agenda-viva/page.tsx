@@ -1,5 +1,6 @@
 "use client";
 
+import { customTone, eventColor } from "@/lib/organizacao-em-harmonia/av29";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode, type TouchEvent } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { TucxaPublicHeader } from "@/components/organizacao-em-harmonia/tucxa-public-header";
@@ -24,6 +25,7 @@ type AgendaEvent = {
   classification: string;
   eventCollection: string;
   calendarColorKey: string;
+  calendarHex?: string;
   eventSubtype: string;
   audience: string;
   responsiblePersonId: string;
@@ -301,6 +303,8 @@ function statusIsDone(status: string) {
 
 function eventTone(event: AgendaEvent) {
   if (event.exceptionReason) return { background: "#B45309", soft: "#FFF1D8", border: "#B45309", text: "#78350F", label: "Não ocorre" };
+  const override=customTone(eventColor({calendarHex:event.calendarHex},eventDateOnly(event.startsAt),event.title));
+  if(override)return {...override,label:event.title};
   const search = normalize(`${event.title} ${event.eventType} ${event.eventTypeLabel} ${event.classification}`);
   const matched = tucxaLegendTones.find((item) => item.keywords.some((keyword) => search.includes(normalize(keyword))));
   if (matched) return matched.tone;
@@ -320,7 +324,7 @@ function TucxaLegend() {
     { kind: "tone", label: "Grupo 1", tone: tucxaLegendTones[3]?.tone },
     { kind: "tone", label: "Grupo 2", tone: tucxaLegendTones[4]?.tone },
     { kind: "note", label: "24/01 - Mutirão de Limpeza" },
-    { kind: "note", label: "29/01 e 30/07\nTrabalho para todos\nos Cavalinhos e Cambonos" },
+    { kind: "note", label: "28/01 e 29/07 de 2027\nCavalinhos e Cambonos\nde segunda, terça e quarta" },
     { kind: "note", label: "20/12 - Encerramento" },
     { kind: "vacation", label: "Períodos de Férias:\nJaneiro até 28\nJulho até 29\na partir de 21 de Dezembro" },
   ];

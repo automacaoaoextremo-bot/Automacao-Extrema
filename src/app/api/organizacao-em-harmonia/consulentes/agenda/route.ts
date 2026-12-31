@@ -1,3 +1,4 @@
+import { eventColor, specialWork } from "@/lib/organizacao-em-harmonia/av29";
 import { exceptionReason } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -77,6 +78,7 @@ type AgendaEvent = {
   classification: string;
   eventCollection: string;
   calendarColorKey: string;
+  calendarHex?: string;
   eventSubtype: string;
   audience: string;
   responsiblePersonId: string;
@@ -361,6 +363,7 @@ function shouldShowEvent(event: EventRecord) {
   return !hidden.has(status);
 }
 function isVacationEvent(event: EventRecord) {
+  if (specialWork(localDateIso(event.starts_at),event.title)) return false;
   const metadata = asRecord(event.metadata);
   const text = `${event.title ?? ""} ${event.event_type ?? ""} ${event.group_slug ?? ""} ${asText(metadata.eventTypeLabel)} ${asText(metadata.classification)}`;
   const normalized = normalize(text);
@@ -403,7 +406,7 @@ function removeUmbandaDuringVacations(events: EventRecord[]) {
   const vacationKeys = vacationDateKeys(events);
   if (vacationKeys.size === 0) return events;
   return events.filter((event) => {
-    if (isVacationEvent(event) || !isUmbandaEvent(event) || continuesDuringVacation(event)) return true;
+    if (specialWork(localDateIso(event.starts_at),event.title) || isVacationEvent(event) || !isUmbandaEvent(event) || continuesDuringVacation(event)) return true;
     // Datas Importantes sao eventos aprovados, inclusive quando caem no
     // recesso (ex.: mutirao de limpeza e retorno de Cavalinhos/Cambonos).
     // Um marcador explicitamente falso nunca ganha essa excecao.
@@ -869,6 +872,7 @@ function eventPayload(event: EventRecord, context: { currentPersonId: string; se
     classification: eventClassification(event),
     eventCollection: eventCollection(event),
     calendarColorKey: calendarColorKey(event),
+    calendarHex: eventColor(metadata,localDateIso(event.starts_at),event.title),
     eventSubtype: eventSubtype(event),
     agendaImportantDate: agendaImportantDate(event),
     audience: eventAudience(event),

@@ -1,11 +1,10 @@
 export const preferencePath = "/solucoes/organizacao-em-harmonia/tucxa/agenda-viva/lembretes";
-export const invitation = "Já ficou em dúvida se esta quinta é a do seu grupo? Cada encontro de desenvolvimento é uma oportunidade de aprender com a corrente e fortalecer os laços da Casa. Para reservar esse tempo na sua semana, você pode receber no WhatsApp a data e o horário do seu grupo e dos encontros conjuntos. Abra o link, confira seu grupo, escolha quando quer ser avisado e confirme. Só enviamos com seu aceite. Você pode mudar ou cancelar quando quiser. Sua participação nos trabalhos independe dessa escolha.";
+export const invitation = "Já ficou em dúvida se esta quinta é a do seu grupo? Cada encontro de desenvolvimento é uma oportunidade de aprender com a corrente e fortalecer os laços da Casa. Para reservar esse tempo na sua semana, você pode receber no WhatsApp a data e o horário do seu grupo. Abra o link, confira seu grupo, escolha quando quer ser avisado e confirme. Só enviamos com seu aceite. Você pode mudar ou cancelar quando quiser. Sua participação nos trabalhos independe dessa escolha.";
 export function groupOf(value: string) {
   const s = value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
   const one = /\b(?:grupo|g)[ _-]*0?1\b/.test(s);
   const two = /\b(?:grupo|g)[ _-]*0?2\b/.test(s);
-  if ((one && two) || /grupos?\s*1\s*(?:e|\+|\/)\s*2\b/.test(s) ||
-      (s.includes("cavalinh") && s.includes("cambon"))) return 3;
+  if ((one && two) || /grupos?\s*1\s*(?:e|\+|\/)\s*2\b/.test(s)) return 3;
   return one ? 1 : two ? 2 : 0;
 }
 export function hours(value: unknown, allowed?: number[]) {
