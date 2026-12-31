@@ -5,6 +5,7 @@ import { tucxaExcessAuthorizationLabel } from "@/lib/organizacao-em-harmonia/tuc
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import {
+  PILOT_ACTIVE_STATUSES,
   currentPilotReception,
   loadPilotConsulenteEligibilityIndex,
   loadPilotDates,
@@ -231,7 +232,7 @@ export async function GET(request: Request) {
     if (["atendimentos", "caderno", "sem_whatsapp_terceiros"].includes(kind)) {
       let query = supabaseAdmin
         .from("oh_consulente_appointments")
-        .select("id,person_id,source_contact_person_id,entity_id,consulente_name,whatsapp,appointment_date,appointment_time,status,confirmation_status,arrival_status,cancelled_at,cancellation_reason,notification_contact_type,notification_contact_name,notification_contact_relationship,notification_contact_whatsapp,priority_order,metadata,created_at")
+        .select("id,person_id,source_contact_person_id,entity_id,ag67_first_origin,consulente_name,whatsapp,appointment_date,appointment_time,status,confirmation_status,arrival_status,cancelled_at,cancellation_reason,notification_contact_type,notification_contact_name,notification_contact_relationship,notification_contact_whatsapp,priority_order,metadata,created_at")
         .eq("organization_id", context.organizationId)
         .order("appointment_date", { ascending: true })
         .order("created_at", { ascending: true }).order("id", { ascending: true });
@@ -245,6 +246,8 @@ export async function GET(request: Request) {
 
       const allRows = await reportPages((from,to) => query.range(from,to));
       const source = (allRows as DbRow[]).filter(item => kind !== "caderno" || !isArchived(item.metadata));
+      const heldOrigins = new Set(source.filter(a => a.ag67_first_origin && PILOT_ACTIVE_STATUSES.includes(text(a.status)) && !isArchived(a.metadata))
+        .map(a => [a.id,a.appointment_date,a.ag67_first_origin].join("|")));
       const bookingMode = (await loadPilotSettings(context.organizationId)).serviceOrderMode === "booking";
       if (kind !== "sem_whatsapp_terceiros") {
         let historyQuery = supabaseAdmin.from("oh_tucxa_ag50_positions").select(AG41_MOVEMENT_SELECT)
@@ -256,6 +259,7 @@ export async function GET(request: Request) {
         const history = await reportPages<DbRow>((from,to) => historyQuery.range(from,to));
         for (const h of history) source.push({ ...h, id: `ag41-history-${text(h.id)}`,
           status: "cancelado", confirmation_status: "declined", arrival_status: "", created_at: h.moved_at,
+          _heldOrigin: heldOrigins.has([h.appointment_id,h.appointment_date,h.entity_id].join("|")) ? "1" : "0",
           metadata: { order: h.booking_order }, _historicalMovement: h.movement });
       }
 
@@ -357,7 +361,7 @@ export async function GET(request: Request) {
           const base = names.get(entityId) || "Entidade";
           const availability = cadernoAvailability.get(key);
           const capacity = availability?.capacity ?? capacityMap.get(entityId) ?? 1;
-          const booked = bookedMap.get(key) ?? availability?.booked ?? 0;
+          const booked = availability?.booked ?? bookedMap.get(key) ?? 0;
           cadernoLabels.set(key, `${base} ${booked}/${capacity}${availability?.isAvailable === false ? " · INDISPONÍVEL" : ""}`);
         }
       }
@@ -377,6 +381,7 @@ export async function GET(request: Request) {
           const availability = cadernoAvailability.get(key);
           return {
             _appointmentId: text(item.id),
+            _heldOrigin: text(item._heldOrigin),
             _historicalMovement: text(item._historicalMovement),
             _bookingMode: bookingMode ? "1" : "0",
             _dualAttendanceLabel: dualLabels.get(text(item.id)) || "",
@@ -468,6 +473,7 @@ export async function GET(request: Request) {
             const cadernoEntityName = `${entityName} ${Math.max(0, Number(entity.booked ?? 0) || 0)}/${Math.max(1, Number(entity.capacity ?? 0) || 1)}${entity.isAvailable === false ? " · INDISPONÍVEL" : ""}`;
             rows.push({
               _appointmentId: "",
+              _heldOrigin: "",
               _historicalMovement: "",
               _bookingMode: bookingMode ? "1" : "0",
               _dualAttendanceLabel: "",
@@ -655,9 +661,10 @@ export async function GET(request: Request) {
             Entidade: `${text(item?.name) || entity.name}${line ? ` (${line})` : ""}`,
             Linha: line,
             Capacidade: Math.max(1, Number(entity.capacity) || 1),
-            Agendados: Math.max(0, Number(entity.booked) || 0),
+            Agendados: Math.max(0, Number(entity.assignedCount ?? entity.booked) || 0),
+            "Vagas consumidas": Math.max(0, Number(entity.booked) || 0),
             Disponíveis: entity.isAvailable === false ? 0 : Math.max(0, Number(entity.available) || 0),
-            Situação: entity.isAvailable === false ? "Indisponível" : "Disponível",
+            Situação: entity.isAvailable === false ? "Indisponível" : entity.available > 0 ? "Disponível" : "Lotada",
           });
         }
       }
