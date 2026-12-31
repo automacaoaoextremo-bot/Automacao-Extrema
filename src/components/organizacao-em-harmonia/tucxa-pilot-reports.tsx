@@ -1,4 +1,5 @@
 "use client";
+import { movementStatus } from "@/lib/organizacao-em-harmonia/tucxa-ag67-counts";
 
 import { useEffect, useState } from "react";
 import { supabaseBrowser } from "@/lib/supabase-browser";
@@ -117,7 +118,7 @@ function cadernoStatus(row: Row): CadernoStatus | null {
   const confirmation = String(row["Confirmação"] ?? "").trim().toLowerCase();
   const arrival = String(row.Chegada ?? "").trim().toLowerCase();
 
-  if (status === "cancelado") return { label: row._historicalMovement === "reschedule" ? "Reagendado · vaga liberada" : row._historicalMovement === "entity_change" ? "Trocou de Entidade · vaga liberada" : "Cancelado · vaga liberada", className: "bg-red-50 text-red-700 ring-red-200", printClass: "status-cancelled" };
+  if (status === "cancelado") return { label: movementStatus(row._historicalMovement, row._heldOrigin === "1"), className: "bg-red-50 text-red-700 ring-red-200", printClass: "status-cancelled" };
   if (arrival === "arrived") return { label: "Chegou", className: "bg-blue-50 text-blue-800 ring-blue-200", printClass: "status-arrived" };
   if (arrival === "absent") return { label: "Não Chegou", className: "bg-orange-50 text-orange-800 ring-orange-200", printClass: "status-absent" };
   if (confirmation === "confirmed") return { label: "Confirmado", className: "bg-emerald-50 text-emerald-800 ring-emerald-200", printClass: "status-confirmed" };
@@ -136,7 +137,7 @@ function cadernoSummary(entities: Map<string, Row[]>) {
     vacancies += Math.max(0, Number(entityMeta?._availableSlots ?? 0) || 0);
     for (const item of items) {
       const status = cadernoStatus(item);
-      if (!status) continue;
+      if (!status || item._historicalMovement) continue;
       if (String(item.Status ?? "").trim().toLowerCase() !== "cancelado") total += 1;
       counts.set(status.label, (counts.get(status.label) ?? 0) + 1);
     }

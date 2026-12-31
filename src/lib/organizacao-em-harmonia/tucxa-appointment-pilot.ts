@@ -17,6 +17,7 @@ export type PilotEntityAvailability = {
   displayName: string;
   capacity: number;
   booked: number;
+  assignedCount?: number;
   available: number;
   isAvailable: boolean;
   suspendedReason: string;
@@ -1114,10 +1115,12 @@ export async function loadPilotDay(organizationId: string, date: string): Promis
     });
   }
 
+  const assigned = new Map<string, number>();
   const bookedMap = new Map<string, number>();
   for (const appointment of appointments ?? []) {
     const id = asText(appointment.entity_id);
     if (!id) continue;
+    assigned.set(id, (assigned.get(id) ?? 0) + 1);
     const origin = asText(appointment.ag67_first_origin);
     if (origin && origin !== id) bookedMap.set(origin, (bookedMap.get(origin) ?? 0) + 1);
     bookedMap.set(id, (bookedMap.get(id) ?? 0) + 1);
@@ -1140,6 +1143,7 @@ export async function loadPilotDay(organizationId: string, date: string): Promis
         displayName: `${asText(entity.name) || "Entidade"}${asText(entity.line) ? ` (${asText(entity.line)})` : ""}${(cavalinhoNames.get(id) ?? []).length ? ` (${(cavalinhoNames.get(id) ?? []).join(", ")})` : ""}`,
         capacity,
         booked,
+        assignedCount: assigned.get(id) ?? 0,
         available: isAvailable ? Math.max(capacity - booked, 0) : 0,
         isAvailable,
         suspendedReason: isAvailable ? "" : (override?.reason || "Atendimento suspenso nesta data."),

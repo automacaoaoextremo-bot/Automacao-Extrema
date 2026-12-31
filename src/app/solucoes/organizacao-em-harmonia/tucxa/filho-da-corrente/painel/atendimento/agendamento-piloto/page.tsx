@@ -1,4 +1,5 @@
 "use client";
+import { appointmentTotal } from "@/lib/organizacao-em-harmonia/tucxa-ag67-counts";
 
 import { ag61Impact } from "@/lib/organizacao-em-harmonia/tucxa-ag61";
 import { useAg61Confirmation } from "@/components/organizacao-em-harmonia/tucxa-ag61-impact";
@@ -3246,7 +3247,7 @@ export default function AgendamentoPilotoRecepcaoPage() {
 
                 <div className="flex items-center justify-between gap-2 rounded-xl bg-[#E9F2E7] px-3 py-2">
                   <span className="text-sm font-black text-[#123D2C]">Total na data · {selectedStatusLabel}</span>
-                  <span className="text-sm font-black text-[#123D2C]">{filteredAppointments.length}</span>
+                  <span className="text-sm font-black text-[#123D2C]">{appointmentTotal(filteredAppointments)}</span>
                 </div>
 
                 {payload.receptionPreferences.showViews !== false && consultDisplayMode !== "caderno_amplo" && <div className="grid grid-cols-3 gap-2">
