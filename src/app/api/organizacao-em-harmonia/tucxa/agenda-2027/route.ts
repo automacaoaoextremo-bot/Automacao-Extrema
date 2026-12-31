@@ -71,6 +71,8 @@ async function authorizedReviewer(request: Request) {
   return data.user;
 }
 
+import { hex } from "@/lib/organizacao-em-harmonia/av29";
+
 function cleanEvent(body: Record<string, unknown>, proposal = false) {
   const title = text(body.title, 150);
   const eventDate = text(body.event_date, 10);
@@ -90,6 +92,7 @@ function cleanEvent(body: Record<string, unknown>, proposal = false) {
     event_date: eventDate, end_date: endDate || null,
     starts_time: start || null, ends_time: end || null,
     category, audience, location,
+    ...(!proposal && body.calendar_hex!==undefined?{calendar_hex:hex(body.calendar_hex)||null}:{}),
     is_public: proposal ? audience !== "diretoria" : body.is_public !== false && audience !== "diretoria",
   };
 }
@@ -111,7 +114,7 @@ export async function GET(request: Request) {
     if (management && !(await authorizedReviewer(request))) return json({ error: "Acesso restrito à Diretoria autorizada." }, 403);
     const fields = management
       ? "*"
-      : "id,title,description,event_date,end_date,starts_time,ends_time,category,audience,location,status,is_public";
+      : "id,title,description,event_date,end_date,starts_time,ends_time,category,audience,location,status,is_public,calendar_hex";
     let query = supabaseAdmin.from(TABLE).select(fields).eq("organization_id", org)
       .gte("event_date", `${year}-01-01`).lte("event_date", `${year}-12-31`)
       .order("event_date", { ascending: true }).limit(2000);
@@ -196,6 +199,7 @@ export async function POST(request: Request) {
     if (!reviewer) return json({ error: "Acesso restrito à Diretoria autorizada." }, 403);
 
     if (action === "save") {
+      if(body.calendar_hex && !hex(body.calendar_hex))return json({error:"Cor inválida."},400);
       const cleaned = cleanEvent(body);
       const eventId = text(body.id, 40);
       const status = text(body.status, 30) || "rascunho";

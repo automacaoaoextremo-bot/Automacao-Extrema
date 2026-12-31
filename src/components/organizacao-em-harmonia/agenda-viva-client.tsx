@@ -1,5 +1,8 @@
 
 "use client";
+import { EventColor } from "@/components/organizacao-em-harmonia/agenda-event-color";
+import { customTone, dateColors, eventColor, hex, type DateColor } from "@/lib/organizacao-em-harmonia/av29";
+
 
 import { type AgendaException, exceptionsFromMetadata, exceptionReason } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
 import { ChangeEvent, FormEvent, ReactNode, useCallback, useEffect, useMemo, useState } from "react";
@@ -162,6 +165,8 @@ type FormState = {
   isRecurring: boolean;
   recurrenceFrequency: string;
   recurrenceWeekday: string;
+  calendarHex: string;
+  calendarDateColors: DateColor[];
   occurrenceExceptions: AgendaException[];
   allowedMonthOccurrences: number[];
   thursdayGroupScope: string[];
@@ -303,6 +308,7 @@ const emptyForm: FormState = {
   recurrenceFrequency: "semanal",
   recurrenceWeekday: "",
   occurrenceExceptions: [],
+  calendarHex:"",calendarDateColors:[],
   allowedMonthOccurrences: [...ALL_MONTH_OCCURRENCES],
   thursdayGroupScope: [],
   attendanceConfirmationRequired: false,
@@ -873,6 +879,11 @@ function eventTypeFor(event: AgendaEvent, types: EventType[]) {
   return types.find((item) => item.id === event.event_type_id) ?? null;
 }
 
+function adminColor(event:AgendaEvent,day:string){
+  const tone=customTone(eventColor(event.metadata,day,event.title));
+  return tone?{backgroundColor:tone.background,color:tone.text,borderColor:tone.border}:undefined;
+}
+
 function colorFor(event: AgendaEvent, types: EventType[]) {
   if (eventCollection(event) === "eventos-tucxa") {
     return "bg-rose-100 text-rose-950 ring-rose-300";
@@ -1197,6 +1208,23 @@ function AgendaEventForm({
               );
             })}
           </div>
+        </fieldset>
+        <fieldset className="grid min-w-0 gap-3 rounded-2xl bg-emerald-50 p-4 md:col-span-2">
+          <legend className="font-bold text-emerald-950">Aparência no calendário</legend>
+          <p className="text-sm">A cor altera somente a exibição. Deixe o campo vazio para manter o padrão da atividade.</p>
+          <EventColor value={form.calendarHex} change={v=>update("calendarHex",v)} fallback={eventColor(null,form.startsAt.slice(0,10),form.title)}/>
+          {(form.isRecurring||form.calendarDateColors.length>0)&&<>
+            <p className="text-sm font-semibold">A cor acima vale para a série. Cada data abaixo tem prioridade sobre ela. Remova a data para voltar à cor da série.</p>
+            {form.calendarDateColors.map((entry,i)=><div key={i} className="grid min-w-0 gap-2 rounded-xl bg-white p-3">
+              <label>Data da ocorrência
+                <input className="block w-full rounded-lg border p-2" type="date" required value={entry.date} min={form.startsAt.slice(0,10)}
+                  onChange={e=>update("calendarDateColors",form.calendarDateColors.map((x,j)=>i===j?{...x,date:e.target.value}:x))}/>
+              </label>
+              <EventColor required value={entry.color} change={color=>update("calendarDateColors",form.calendarDateColors.map((x,j)=>i===j?{...x,color}:x))}/>
+              <button type="button" className="font-bold text-red-800" onClick={()=>update("calendarDateColors",form.calendarDateColors.filter((_,j)=>i!==j))}>Remover cor desta data</button>
+            </div>)}
+            {form.isRecurring&&<button type="button" className="rounded-lg bg-emerald-900 p-2 text-white" onClick={()=>update("calendarDateColors",[...form.calendarDateColors,{date:"",color:hex(form.calendarHex)||"#6366F1"}])}>+ Cor para uma data</button>}
+          </>}
         </fieldset>
         {(form.isRecurring || form.occurrenceExceptions.length > 0) && (
           <fieldset className="grid min-w-0 gap-3 rounded-3xl bg-amber-50 p-4 text-sm text-amber-950 ring-1 ring-amber-200 md:col-span-2">
@@ -1823,13 +1851,19 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
     setApprovalWhatsappUrl("");
     try {
       const original = payload.events.find(item => item.id === form.eventId);
+      const onlyColors = original &&
+        JSON.stringify({...form,calendarHex:"",calendarDateColors:[]}) ===
+        JSON.stringify({...eventToForm(original),calendarHex:"",calendarDateColors:[]});
       const onlyExceptions = original && form.isRecurring &&
         JSON.stringify({ ...form, occurrenceExceptions: [] }) === JSON.stringify({ ...eventToForm(original), occurrenceExceptions: [] });
       const selectedType = payload.eventTypes.find((item) => item.id === form.eventTypeId);
       const selectedLocation = payload.locations.find((item) => item.id === form.locationId);
       const result = await authenticatedRequest({
         method: "POST",
-        body: JSON.stringify(onlyExceptions ? {
+        body: JSON.stringify(onlyColors ? {
+          action:"saveColors", eventId:form.eventId, version:original.updated_at,
+          calendarHex:form.calendarHex, calendarDateColors:form.calendarDateColors,
+        } : onlyExceptions ? {
           action: "saveExceptions", eventId: form.eventId, version: original.updated_at, occurrenceExceptions: form.occurrenceExceptions,
         } : { action: "upsertEvent", version: original?.updated_at, ...form, eventType: selectedType?.slug || "atividade", locationName: selectedLocation?.name || "" }),
       });
@@ -1837,7 +1871,7 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
       if (result?.approvalWhatsappUrl) setApprovalWhatsappUrl(result.approvalWhatsappUrl);
       setForm(emptyForm);
       setModalOpen(false);
-      setMessage(onlyExceptions ? "Exceções salvas. Aprovação mantida." : "Evento salvo. Se exigir aprovação, o responsável receberá a solicitação.");
+      setMessage(onlyColors ? "Aparência salva. Aprovação mantida." : onlyExceptions ? "Exceções salvas. Aprovação mantida." : "Evento salvo. Se exigir aprovação, o responsável receberá a solicitação.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erro ao salvar atividade.");
     } finally {
@@ -1945,6 +1979,8 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
       isRecurring: Boolean(event.recurrence_rule) || metadataBoolean(event, "recurring"),
       recurrenceFrequency: metadataText(event, "recurrenceFrequency") || recurrenceFrequencyFromRule(event.recurrence_rule),
       recurrenceWeekday: metadataText(event, "recurrenceWeekday") || recurrenceWeekdayFromRule(event.recurrence_rule),
+      calendarHex:hex(event.metadata?.calendarHex),
+      calendarDateColors:duplicate?[]:dateColors(event.metadata?.calendarDateColors),
       occurrenceExceptions: duplicate ? [] : exceptionsFromMetadata(event.metadata),
       allowedMonthOccurrences: allowedMonthOccurrencesFromMetadata(event.metadata),
       thursdayGroupScope: metadataStringArray(event, ["thursdayGroupScope", "thursday_group_scope"]),
@@ -2192,13 +2228,13 @@ export function AgendaVivaClientPage({ mode }: { mode: Mode }) {
                             const dayEvents = cell.day ? eventsByDay.get(cell.key) ?? [] : [];
                             const firstEvent = dayEvents[0];
                             return (
-                              <div key={cell.key} className={`min-h-12 rounded-xl p-1 text-center ring-1 sm:min-h-16 ${cell.day ? dayEvents.length > 0 ? `${colorFor(dayEvents[0], payload.eventTypes)} border-2` : "bg-[#fbffe7] ring-lime-100" : "bg-transparent ring-transparent"}`}>
-                                {cell.day && <p className="text-[0.68rem] font-black text-[#314414] sm:text-xs">{cell.day}</p>}
+                              <div key={cell.key} style={firstEvent?adminColor(firstEvent,cell.key):undefined} className={`min-h-12 rounded-xl p-1 text-center ring-1 sm:min-h-16 ${cell.day ? dayEvents.length > 0 ? `${colorFor(dayEvents[0], payload.eventTypes)} border-2` : "bg-[#fbffe7] ring-lime-100" : "bg-transparent ring-transparent"}`}>
+                                {cell.day && <p style={firstEvent?{color:adminColor(firstEvent,cell.key)?.color}:undefined} className="text-[0.68rem] font-black text-[#314414] sm:text-xs">{cell.day}</p>}
                                 <div className="mt-0.5 grid gap-0.5">
                                   {dayEvents.slice(0, 2).map((event) => {
                                     const time = formatLocalTime(eventLocalStart(event));
                                     return (
-                                      <button key={event.id} type="button" title={`${event.title}\n${getEventDateTime(event)}\n${locationLabel(event, payload.locations)}`} onClick={() => editEvent(event)} className={`truncate rounded-lg px-1 py-0.5 text-[0.5rem] font-black leading-3 ring-1 transition hover:scale-105 sm:text-[0.58rem] ${colorFor(event, payload.eventTypes)}`}>
+                                      <button key={event.id} style={adminColor(event,cell.key)} type="button" title={`${event.title}\n${getEventDateTime(event)}\n${locationLabel(event, payload.locations)}`} onClick={() => editEvent(event)} className={`truncate rounded-lg px-1 py-0.5 text-[0.5rem] font-black leading-3 ring-1 transition hover:scale-105 sm:text-[0.58rem] ${colorFor(event, payload.eventTypes)}`}>
                                         <span aria-hidden="true">{eventEmoji(event)} </span>{event.title}
                                         {time && <span className="block opacity-80">{time}</span>}
                                       </button>

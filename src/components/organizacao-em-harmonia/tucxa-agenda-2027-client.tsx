@@ -1,4 +1,7 @@
 "use client";
+import { EventColor } from "@/components/organizacao-em-harmonia/agenda-event-color";
+import { customTone, eventColor, hex } from "@/lib/organizacao-em-harmonia/av29";
+
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
@@ -21,6 +24,7 @@ const STATUSES: Array<{ id: Status2027; label: string }> = [
   { id: "rejeitado", label: "Rejeitado" },
 ];
 const INITIAL = {
+  calendar_hex:"",
   title: "", description: "", event_date: "", end_date: "",
   starts_time: "", ends_time: "", category: "evento" as Category2027,
   audience: "todos", location: "A definir", proposer_name: "", proposer_phone: "",
@@ -35,15 +39,19 @@ function fieldClass() {
 function readError(error: unknown) { return error instanceof Error ? error.message : "Erro inesperado."; }
 function initialFromEvent(value: CalendarEvent2027): FormData2027 {
   return {
-    ...INITIAL, id: value.id, title: value.title, description: value.description ?? "",
+    ...INITIAL, calendar_hex:hex(value.calendar_hex), id: value.id, title: value.title, description: value.description ?? "",
     event_date: value.event_date, end_date: value.end_date ?? "",
     starts_time: value.starts_time?.slice(0, 5) ?? "", ends_time: value.ends_time?.slice(0, 5) ?? "",
     category: value.category, audience: value.audience, location: value.location,
     status: value.status, is_public: value.is_public,
   };
 }
+function visibleTone(event:CalendarEvent2027){
+  const tone=customTone(eventColor({calendarHex:event.calendar_hex},event.event_date,event.title));
+  return tone?{color:tone.background,text:tone.text}:calendarCategory2027(event.category);
+}
 function EventTag({ event }: { event: CalendarEvent2027 }) {
-  const category = calendarCategory2027(event.category);
+  const category = visibleTone(event);
   return <span className="inline-flex max-w-full items-center rounded-md px-2 py-1 text-xs font-bold" style={{ backgroundColor: category.color, color: category.text }}>{event.title}</span>;
 }
 function ColorLegend() {
@@ -267,7 +275,7 @@ export function TucxaAgenda2027Client({ management = false }: { management?: boo
           if (!day) return <span key={`empty-${dayIndex}`} aria-hidden="true" />;
           const iso = `${year}-${String(index + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
           const hits = filtered.filter((item) => eventHappensOn2027(item, iso));
-          const firstHit = hits[0]; const tone = firstHit ? calendarCategory2027(firstHit.category) : null;
+          const firstHit = hits[0]; const tone = firstHit ? visibleTone(firstHit) : null;
           return <button key={iso} type="button" onClick={() => openDay(iso)}
             aria-label={`${prettyDate2027(iso)}, ${hits.length} atividade(s)`} title={hits.map((item) => item.title).join(" / ")}
             style={tone ? { backgroundColor: tone.color, color: tone.text } : undefined}
@@ -422,6 +430,11 @@ function EventForm({ year, form, setForm, submit, saving, management }: {
     <label className="text-xs font-bold sm:col-span-2">Título do evento *
       <input required maxLength={150} className={fieldClass()} value={form.title} onChange={(e) => update("title", e.target.value)} placeholder="Ex.: Bazar beneficente" />
     </label>
+    {management&&<div className="min-w-0 rounded-xl bg-emerald-50 p-3 sm:col-span-2">
+      <p className="mb-2 text-sm font-bold">Aparência no calendário</p>
+      <EventColor value={form.calendar_hex} change={v=>update("calendar_hex",v)}
+        fallback={eventColor(null,form.event_date,form.title)||calendarCategory2027(form.category).color}/>
+    </div>}
     <label className="text-xs font-bold">Categoria *
       <select required className={fieldClass()} value={form.category} onChange={(e) => update("category", e.target.value as Category2027)}>
         {EVENT_CATEGORIES_2027.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}

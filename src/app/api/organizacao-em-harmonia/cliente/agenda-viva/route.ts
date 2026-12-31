@@ -1,4 +1,5 @@
 import { AgendaExceptionError, validateExceptions } from "@/lib/organizacao-em-harmonia/agenda-event-occurrences";
+import { dateColors, hex, specialWork } from "@/lib/organizacao-em-harmonia/av29";
 import { NextResponse } from "next/server";
 import { getOrganizacaoAuthContext } from "@/lib/organizacao-auth";
 import { sendAgendaVivaApprovalRequestEmail } from "@/lib/mail";
@@ -377,6 +378,18 @@ async function eventTypeName(organizationId: string, eventTypeId: string, fallba
   return data?.name || fallback || "Atividade";
 }
 
+function colorFields(body:Record<string,unknown>, start:string,end:string,rule:string|null,meta:unknown){
+  if(body.calendarHex===undefined && body.calendarDateColors===undefined)return {};
+  const calendarHex=hex(body.calendarHex);
+  if(body.calendarHex && !calendarHex)throw new AgendaExceptionError("Informe uma cor hexadecimal válida.");
+  const raw=body.calendarDateColors??[];
+  const values=dateColors(raw);
+  if(!Array.isArray(raw)||values.length!==raw.length||values.length>366)
+    throw new AgendaExceptionError("Confira as cores por data.");
+  validateExceptions(values.map(v=>({date:v.date,reason:"Cor"})),start,end,rule,meta);
+  return {calendarHex:calendarHex||null,calendarDateColors:values};
+}
+
 async function upsertEvent(organizationId: string, personId: string, body: Record<string, unknown>, organizationName: string, requestedByName: string, requestedByEmail: string | null) {
   const eventId = asText(body.eventId ?? body.id);
   const title = asText(body.title);
@@ -412,7 +425,9 @@ async function upsertEvent(organizationId: string, personId: string, body: Recor
       : eventClassification === "sementinha" && sementinhaEventType
         ? `sementinha-${sementinhaEventType}`
         : "");
-  const specialEventType = asText(body.specialEventType ?? body.special_event_type) || "";
+  const restrictedWork = specialWork(localStart.slice(0,10),title);
+  if (restrictedWork) thursdayGroupScope = [];
+  const specialEventType = restrictedWork ? "" : asText(body.specialEventType ?? body.special_event_type) || "";
   const agendaImportantDate = asBool(body.agendaImportantDate ?? body.agenda_important_date, false);
   const specialPanelLabel = specialEventType === "retorno-ferias" ? "Atendimento Retorno Férias" : "";
   if (specialEventType === "retorno-ferias") {
@@ -460,6 +475,7 @@ async function upsertEvent(organizationId: string, personId: string, body: Recor
     requires_approval: requiresApproval,
     notes: notes || null,
     metadata: {
+      ...colorFields(body,localStart.slice(0,10),localEnd.slice(0,10),recurrenceRule,{allowedMonthOccurrences}),
       occurrenceExceptions: validateExceptions(body.occurrenceExceptions ?? [], localStart.slice(0,10), localEnd.slice(0,10), recurrenceRule, { allowedMonthOccurrences }),
       source: "agenda_viva_cliente",
       requested_by: personId,
@@ -895,7 +911,7 @@ export async function POST(request: Request) {
     const action = asText(body.action) || "upsertEvent";
     let approvalWhatsappUrl = "";
 
-    if (action === "saveExceptions") {
+    if (action === "saveExceptions" || action === "saveColors") {
       const eventId = asText(body.eventId);
       const { data: row, error } = await supabaseAdmin.from("agv_events")
         .select("metadata, recurrence_rule, starts_at, ends_at, updated_at")
@@ -905,10 +921,12 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "O evento mudou. Recarregue a agenda antes de editar." }, { status: 409 });
       const localDate = (value: string | null) => value
         ? new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" }).format(new Date(value)) : "";
-      const occurrenceExceptions = validateExceptions(body.occurrenceExceptions, localDate(row.starts_at),
-        localDate(row.ends_at), row.recurrence_rule, row.metadata);
+      const delta = action === "saveColors"
+        ? colorFields(body,localDate(row.starts_at),localDate(row.ends_at),row.recurrence_rule,row.metadata)
+        : { occurrenceExceptions:validateExceptions(body.occurrenceExceptions, localDate(row.starts_at),
+            localDate(row.ends_at), row.recurrence_rule, row.metadata) };
       const { data: saved, error: failure } = await supabaseAdmin.from("agv_events")
-        .update({ metadata: { ...row.metadata, occurrenceExceptions }, updated_at: new Date().toISOString() })
+        .update({ metadata: { ...row.metadata, ...delta }, updated_at: new Date().toISOString() })
         .eq("organization_id", auth.context.organizationId).eq("id", eventId)
         .eq("updated_at", row.updated_at).select("id").maybeSingle();
       if (failure) throw failure;

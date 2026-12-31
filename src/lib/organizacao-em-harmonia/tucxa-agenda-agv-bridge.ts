@@ -37,6 +37,8 @@ function eventDateTime(metadataValue: string, databaseValue: string | null) {
   const match = metadataValue.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d\d:\d\d))?/);
   return match ? { date: match[1], time: match[2] ?? "" } : localParts(databaseValue);
 }
+import { eventColor, specialWork } from "@/lib/organizacao-em-harmonia/av29";
+
 function categoryFor(event: OriginalAgendaEvent): Category2027 {
   const m = event.metadata ?? {};
   const combined = norm([event.title, event.event_type ?? "", event.group_slug ?? "", metadataText(m,"eventClassification","classification"), metadataText(m,"eventCollection","event_collection")].join(" "));
@@ -115,7 +117,7 @@ export function projectOriginalEvents(events: OriginalAgendaEvent[], year: numbe
     const start = eventDateTime(metadataText(metadata,"localStart","local_start"),event.starts_at);
     const end = eventDateTime(metadataText(metadata,"localEnd","local_end"),event.ends_at);
     if (!start) continue;
-    const category = categoryFor(event);
+    const category = specialWork(start.date,event.title) ? "evento" : categoryFor(event);
     // Intervalos de ferias nao recorrentes aparecem como uma faixa continua.
     const range = !event.recurrence_rule && metadata.recurring !== true && end && end.date > start.date && category === "recesso";
     const dates = occurrenceDates(event, year);
@@ -124,6 +126,7 @@ export function projectOriginalEvents(events: OriginalAgendaEvent[], year: numbe
       result.push({
         id: `agv:${event.id}:${date}`, origin: "agenda-viva", source_event_id: event.id,
         title: event.title, description: null, event_date: date,
+        calendar_hex: eventColor(metadata,date,event.title),
         end_date: range ? end.date : null, starts_time: start.time || null,
         ends_time: event.recurrence_rule ? null : (end?.time || null), category, audience,
         location: event.location || metadataText(metadata,"locationLabel","location_name") || "TUCXA",
