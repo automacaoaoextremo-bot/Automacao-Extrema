@@ -74,12 +74,12 @@ test("AG66C: mensagem comum substitui a generica ao tentar entidade errada, sem 
  assert.match(AG66_FIRST_BOOKING,/Recepção irá transferi-lo/);
  assert.equal(ag62Message("AG65_FIRST_ONLY"),AG66_FIRST_BOOKING);
  assert.equal(ag62Message("AG62_FIRST_BOOKING"),AG66_FIRST_BOOKING);
- assert.match(page,/title: "Primeira Vez", message: AG66_FIRST_BOOKING/);
- assert.ok(page.indexOf('title: "Primeira Vez", message: AG66_FIRST_BOOKING')<page.indexOf('title: "Consulente indisponível para esta data"'));
- assert.match(route,/personBookingRule\?\.mode==="first_time_only".{1,350}error:AG66_FIRST_BOOKING/);
+ assert.match(page,/title: "Primeira Vez", message: ag67FirstBooking/);
+ assert.ok(page.indexOf('title: "Primeira Vez", message: ag67FirstBooking')<page.indexOf('setFoundPerson(detailedPerson)'));
+ assert.match(route,/personBookingRule\?\.mode==="first_time_only".{1,350}error:ag67FirstBooking/);
  for(const folder of ["consulente","consulentes"]){
   const own=read("src/app/api/organizacao-em-harmonia/"+folder+"/agendamento-piloto/route.ts");
-  assert.match(own,/error: AG66_FIRST_BOOKING/);
+  assert.match(own,/error: ag67FirstBooking/);
  }
 });
 test("AG66D: Fechar volta um nivel, sem botao redundante",()=>{

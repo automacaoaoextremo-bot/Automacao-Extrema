@@ -421,6 +421,7 @@ async function botconversaRequest(
 
   safeLog(`${init.method} ${path}`, init.body ?? null);
 
+  if (process.env.TUCXA_AG67_HML === "1") throw new Error("AG67: BotConversa bloqueado na homologação.");
   const response = await fetch(url, {
     method: init.method,
     headers,

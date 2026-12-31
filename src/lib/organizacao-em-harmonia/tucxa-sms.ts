@@ -41,6 +41,7 @@ export function normalizeTucxaSmsText(value: string) {
 
 export async function sendTucxaSms(input: { to: string; message: string }): Promise<TucxaSmsResult> {
   const provider = providerName();
+  if (process.env.TUCXA_AG67_HML === "1") return { sent: false, provider, error: "AG67: SMS bloqueado na homologação." };
   const to = e164BrazilPhone(input.to);
   const message = normalizeTucxaSmsText(input.message);
 

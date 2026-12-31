@@ -1,6 +1,6 @@
 import { ag63Error, ag63Email, ag63ValidEmail, AG63_EMAIL_INVALID } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
 import { assertAg63EmailAvailable } from "@/lib/organizacao-em-harmonia/tucxa-ag63-server";
-import { ag62Visit, AG62_VISIT_ERROR, ag62Message, ag66FirstDestination, AG66_FIRST_BOOKING, AG66_FIRST_DESTINATION } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
+import { ag62Visit, AG62_VISIT_ERROR, ag62Message, ag66FirstDestination, ag67FirstBooking, AG66_FIRST_DESTINATION } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { Ag61Conflict, ag61Apply, ag61ResultMessage } from "@/lib/organizacao-em-harmonia/tucxa-ag61-server";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
 import { ag59Modes, ag59ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag59";
@@ -87,7 +87,7 @@ function ag36bChallengeValid(actor: ExcessActor, body: Record<string, unknown>, 
 
 function ag36bConfirmationResponse(error: unknown, code: string, actor: ExcessActor, body: Record<string, unknown>, appointmentIds: string[] = []) {
   const info = asRecord(error);
-  if (asText(info.message).includes("AG36B_FORBIDDEN")) return NextResponse.json({ error: "A autorização de excedentes requer função ativa de Recepção ou Coordenação.", requestId: code }, { status: 403 });
+  if (asText(info.message).includes("AG36B_FORBIDDEN")) return NextResponse.json({ error: "A autorização de excedentes requer função ativa de Recepção.", requestId: code }, { status: 403 });
   if (asText(info.message).includes("AG36B_CONFIRMATION_ALREADY_USED")) return NextResponse.json({ error: "Esta confirmação já foi utilizada. Atualize a tela antes de tentar novamente.", requestId: code }, { status: 409 });
   if (!asText(info.message).includes("AG36B_EXCESS_CONFIRMATION_REQUIRED")) return null;
   try {
@@ -697,7 +697,7 @@ async function loadEntityAvailableDatesIndex(
       .order("created_at", { ascending: false }),
     supabaseAdmin
       .from("oh_consulente_appointments")
-      .select("entity_id,appointment_date,status")
+      .select("entity_id,appointment_date,status,ag67_first_origin")
       .eq("organization_id", organizationId)
       .gte("appointment_date", startDate)
       .lte("appointment_date", endDate)
@@ -741,6 +741,11 @@ async function loadEntityAvailableDatesIndex(
     const entityId = asText(row.entity_id);
     const appointmentDate = asText(row.appointment_date);
     if (!entityId || !appointmentDate) continue;
+    const origin = asText(row.ag67_first_origin);
+    if (origin && origin !== entityId) {
+      const sourceKey = origin + ":" + appointmentDate;
+      bookedByEntityDate.set(sourceKey, (bookedByEntityDate.get(sourceKey) ?? 0) + 1);
+    }
     const key = `${entityId}:${appointmentDate}`;
     bookedByEntityDate.set(key, (bookedByEntityDate.get(key) ?? 0) + 1);
   }
@@ -1017,7 +1022,7 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const action = asText(body.action);
     diagnosticAction = action;
-    const canAuthorizeExcess = context.excessRole !== null;
+    const canAuthorizeExcess = context.excessRole === "recepcao";
     const requestedMaxExcess = body.maxConfirmedExcess === undefined ? 0 : body.maxConfirmedExcess;
     if (typeof requestedMaxExcess !== "number" || !Number.isSafeInteger(requestedMaxExcess) || requestedMaxExcess < 0 || requestedMaxExcess > 1500) {
       return NextResponse.json({ error: "Confirmação de excedente inválida.", requestId: code }, { status: 400 });
@@ -1766,78 +1771,9 @@ export async function POST(request: Request) {
       const personBookingRule = attendedPersonId
         ? await resolvePilotConsulenteBookingRule(context.organizationId, attendedPersonId)
         : null;
-      const personPreferences = await loadPilotPersonPreferences(context.organizationId, person.id);
+
       const dayEntities = await loadPilotDay(context.organizationId, appointmentDate);
-      if(personBookingRule?.mode==="first_time_only" && (!isPilotFirstTimeEntity(dayEntities.find(e=>e.id===entityId)) || (!!personBookingRule.defaultEntityId && entityId!==personBookingRule.defaultEntityId)))return NextResponse.json({error:AG66_FIRST_BOOKING},{status:409});
-
-      if (contactMode !== "alternate" && personBookingRule?.mode === "default_entity" && !personPreferences.allowDifferentEntity) {
-        const requiredEntity = dayEntities.find((item) => item.id === personBookingRule.defaultEntityId);
-        const { data: defaultEntityRow, error: defaultEntityError } = await supabaseAdmin
-          .from("oh_spiritual_entities")
-          .select("id,name")
-          .eq("organization_id", context.organizationId)
-          .eq("id", personBookingRule.defaultEntityId)
-          .maybeSingle();
-        if (defaultEntityError) throw defaultEntityError;
-
-        const defaultEntityName = asText(defaultEntityRow?.name) || "a Entidade padrão cadastrada";
-        const selectedEntity = dayEntities.find((item) => item.id === entityId);
-        const selectedIsPasse = /passe/i.test(asText(selectedEntity?.name));
-        const defaultUnavailable = !requiredEntity || !requiredEntity.isAvailable || requiredEntity.available < 1;
-
-        if (defaultUnavailable && !selectedIsPasse && !(canAuthorizeExcess && requiredEntity?.isAvailable && entityId === personBookingRule.defaultEntityId)) {
-          return NextResponse.json(
-            {
-              error: `${asText(person.full_name) || "Este Consulente"} possui ${defaultEntityName} como Entidade padrão, mas ela não atende ou não possui vaga nesta data. Se houver vaga, a Recepção pode selecionar Passe.`,
-              requestId: code,
-            },
-            { status: 409 },
-          );
-        }
-
-        if (!defaultUnavailable && entityId !== personBookingRule.defaultEntityId) {
-          return NextResponse.json(
-            {
-              error: `${asText(person.full_name) || "Este Consulente"} possui ${defaultEntityName} como Entidade padrão e não está autorizado a escolher outra Entidade.`,
-              requestId: code,
-            },
-            { status: 409 },
-          );
-        }
-      }
-
-      if (
-        contactMode === "alternate"
-        && personBookingRule?.mode !== "first_time_only"
-        && selectedRelatedOption?.defaultEntityId
-        && selectedRelatedOption.allowDifferentEntity === false
-      ) {
-        const requiredEntity = dayEntities.find((item) => item.id === selectedRelatedOption!.defaultEntityId);
-        const selectedEntity = dayEntities.find((item) => item.id === entityId);
-        const selectedIsPasse = /passe/i.test(asText(selectedEntity?.name));
-        const defaultUnavailable = !requiredEntity || !requiredEntity.isAvailable || requiredEntity.available < 1;
-        const defaultEntityName = selectedRelatedOption.defaultEntityName || "a Entidade padrão cadastrada";
-
-        if (defaultUnavailable && !selectedIsPasse && !(canAuthorizeExcess && requiredEntity?.isAvailable && entityId === selectedRelatedOption.defaultEntityId)) {
-          return NextResponse.json(
-            {
-              error: `${selectedRelatedOption.fullName} possui ${defaultEntityName} como Entidade padrão, mas ela não atende ou não possui vaga nesta data. Se houver vaga, a Recepção pode selecionar Passe.`,
-              requestId: code,
-            },
-            { status: 409 },
-          );
-        }
-
-        if (!defaultUnavailable && entityId !== selectedRelatedOption.defaultEntityId) {
-          return NextResponse.json(
-            {
-              error: `${selectedRelatedOption.fullName} possui ${defaultEntityName} como Entidade padrão e não está autorizado(a) a escolher outra Entidade.`,
-              requestId: code,
-            },
-            { status: 409 },
-          );
-        }
-      }
+      if(personBookingRule?.mode==="first_time_only" && (!isPilotFirstTimeEntity(dayEntities.find(e=>e.id===entityId)) || (!!personBookingRule.defaultEntityId && entityId!==personBookingRule.defaultEntityId)))return NextResponse.json({error:ag67FirstBooking(attendedPersonName)},{status:409});
 
       const entity = dayEntities.find((item) => item.id === entityId);
       if (!entity) return NextResponse.json({ error: "A Entidade escolhida não está prevista para esta data.", requestId: code }, { status: 409 });
@@ -2170,7 +2106,7 @@ export async function POST(request: Request) {
           if(reason)return NextResponse.json({error:reason},{status:409});
         }
       }
-      if(error) return NextResponse.json({error:"Confira a Triagem antes de repetir. Verifique vínculos, duplicidades e vagas. Excedentes exigem agendamento individual."},{status:409});
+      if(error) return NextResponse.json({error:ag62Message(error.message) || "Confira a Triagem antes de repetir. Verifique vínculos, duplicidades e vagas. Excedentes exigem agendamento individual."},{status:409});
       const results=[];
       for(const [index,plan] of prepared.entries()) {
         try {
@@ -2528,10 +2464,9 @@ export async function POST(request: Request) {
       }
       const personId = asText(current.person_id);
       // Outra Entidade somente quando o cadastro individual permite explicitamente.
-      const preferences = personId ? await loadPilotPersonPreferences(context.organizationId, personId) : null;
+
       const bookingRule = personId ? await resolvePilotConsulenteBookingRule(context.organizationId, personId) : null;
-      const otherEntityAllowed = Boolean(personId && preferences?.allowDifferentEntity === true
-        && bookingRule?.mode !== "first_time_only");
+      const otherEntityAllowed = Boolean(personId && bookingRule?.mode === "default_entity");
       const availability = await loadEntityAvailableDatesIndex(
         context.organizationId, settings.daysAhead, settings.confirmationCutoff, canAuthorizeExcess,
       );
@@ -2547,7 +2482,7 @@ export async function POST(request: Request) {
       const firstTimeSource = currentMetadata.firstTimeClassificationCorrected !== true &&
         (currentMetadata.firstTimeAppointment === true || currentMetadata.firstTimeIndicatorActive === true || isPilotFirstTimeEntity((catalog ?? []).find((entity) => asText(entity.id) === asText(current.entity_id))));
       const availableOptions = (catalog ?? [])
-        .filter((entity) => asText(entity.id) === asText(current.entity_id) || (otherEntityAllowed && (!firstTimeSource || entity.pilot_accepts_first_time_transfers === true)))
+        .filter((entity) => asText(entity.id) === asText(current.entity_id) || (otherEntityAllowed && !isPilotFirstTimeEntity(entity) && (!firstTimeSource || entity.pilot_accepts_first_time_transfers === true)))
         .map((entity) => ({
           entityId: asText(entity.id),
           name: asText(entity.name),
@@ -2592,7 +2527,7 @@ export async function POST(request: Request) {
       if (changeError) {
         const confirmation = ag36bConfirmationResponse(changeError, code, context, body);
         if (confirmation) return confirmation;
-        return NextResponse.json({ error: changeError.message, requestId: code }, { status: 409 });
+        return NextResponse.json({ error: ag62Message(changeError.message) || changeError.message, requestId: code }, { status: 409 });
       }
       const confirmed = Array.isArray(changed) ? changed[0] : changed;
       const confirmationUrl = buildTucxaConfirmationUrl(token);
@@ -3180,7 +3115,7 @@ export async function POST(request: Request) {
         const eligibility = await Promise.all(people.map(async (person) => {
           const preferences = await loadPilotPersonPreferences(context.organizationId, asText(person.id));
           if (!preferences.defaultEntityId) return { person, eligible: passeAvailable || availableEntityIds.size > 0 };
-          return { person, eligible: availableEntityIds.has(preferences.defaultEntityId) || passeAvailable };
+          return { person, eligible: availableEntityIds.size > 0 };
         }));
         eligiblePeople = eligibility.filter((item) => item.eligible).map((item) => item.person);
       }

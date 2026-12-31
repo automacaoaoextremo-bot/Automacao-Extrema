@@ -608,7 +608,7 @@ export async function loadPilotPersonPreferences(organizationId: string, personI
   return {
     defaultEntityId: asText(data?.default_entity_id),
     defaultEntityChangedAt: asText(data?.default_entity_changed_at),
-    allowDifferentEntity: data?.allow_different_entity !== false,
+    allowDifferentEntity: data?.allow_different_entity === true,
     allowFilhoCorrenteBooking: data?.allow_filho_corrente_booking === true,
     declaredFirstTime: data?.pilot_declared_first_time === true,
     reminderWhatsappEnabled: data?.reminder_whatsapp_enabled !== false,
@@ -1073,10 +1073,9 @@ export async function loadPilotDay(organizationId: string, date: string): Promis
       .order("created_at", { ascending: false }),
     supabaseAdmin
       .from("oh_consulente_appointments")
-      .select("id, entity_id, status")
+      .select("id, entity_id, status, ag67_first_origin")
       .eq("organization_id", organizationId)
       .eq("appointment_date", date)
-      .in("entity_id", entityIds)
       .in("status", PILOT_ACTIVE_STATUSES),
   ]);
   if (entityError) throw entityError;
@@ -1119,6 +1118,8 @@ export async function loadPilotDay(organizationId: string, date: string): Promis
   for (const appointment of appointments ?? []) {
     const id = asText(appointment.entity_id);
     if (!id) continue;
+    const origin = asText(appointment.ag67_first_origin);
+    if (origin && origin !== id) bookedMap.set(origin, (bookedMap.get(origin) ?? 0) + 1);
     bookedMap.set(id, (bookedMap.get(id) ?? 0) + 1);
   }
 
