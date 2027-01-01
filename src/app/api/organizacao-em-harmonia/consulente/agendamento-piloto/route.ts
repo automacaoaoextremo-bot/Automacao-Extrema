@@ -1,3 +1,7 @@
+import {canManage} from "@/lib/organizacao-em-harmonia/tucxa-doc56";
+import {bookingOrder,isArchived} from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
+import {ag59EmailAddress} from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
+import {sendTucxaCancellationReceptionNotice,sendTucxaAppointmentEventEmail} from "@/lib/organizacao-em-harmonia/tucxa-reception-event-notice";
 import { ag63Error, ag63ValidEmail } from "@/lib/organizacao-em-harmonia/tucxa-ag63";
 import { ag62Message, ag67FirstBooking } from "@/lib/organizacao-em-harmonia/tucxa-ag62";
 import { sendAg59Email } from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
@@ -43,14 +47,17 @@ function asText(value: unknown) { return typeof value === "string" ? value.trim(
 // AG27: agendamento por terceiros não depende de aprovação de vínculo.
 // O vínculo "booking_only" permite somente solicitar reserva, nunca autenticar-se
 // como o destinatário ou administrar seus dados privados.
-type RelatedPerson = { personId: string; fullName: string; relationship: string; relationshipId: string; pending?: boolean };
+type RelatedPerson = { personId: string; fullName: string; relationship: string; relationshipId: string; approved?: boolean; phone?:string; pending?: boolean };
 type Target = { personId: string; fullName: string; whatsapp: string; email: string };
 
 type DateEntityOption = {
   date: string;
   label: string;
   alreadyBooked: boolean;
-  entities: Array<{ id: string; name: string; displayName: string; available: number; isDefault: boolean }>;
+  standard: {booked:number;capacity:number;available:number}|null;
+  alternatives:{id:string;name:string;available:number}[];
+  movable:string[];
+  entities: Array<{ id: string; name: string; displayName: string; available: number; isPass:boolean; isDefault: boolean }>;
 };
 
 
@@ -69,7 +76,7 @@ async function linkedPeople(organizationId: string, ownerPersonId: string): Prom
   for (const item of relationships ?? []) {
     const personId = asText(item.related_person_id);
     if (personId && personId !== ownerPersonId && ["approved", "booking_only"].includes(asText(item.approval_status))) linked.set(personId, {
-      personId, fullName: asText(item.related_name),
+      personId, approved:item.approval_status==="approved", fullName: asText(item.related_name),
       relationship: asText(item.relationship), relationshipId: asText(item.id),
     });
   }
@@ -84,12 +91,13 @@ async function linkedPeople(organizationId: string, ownerPersonId: string): Prom
   } satisfies RelatedPerson));
   if (!linked.size) return pending;
   const { data: people, error } = await supabaseAdmin.from("oh_people")
-    .select("id,full_name,active")
+    .select("id,full_name,active,whatsapp")
     .eq("organization_id", organizationId).in("id", Array.from(linked.keys()));
   if (error) throw error;
-  return (people ?? []).filter((person) => person.active !== false).map((person) => {
+  return (people ?? []).filter((person) => person.active !== false).map((person):RelatedPerson => {
     const item = linked.get(asText(person.id))!;
-    return { ...item, fullName: asText(person.full_name) || item.fullName };
+    const phone=normalizeBrazilPhone(person.whatsapp);
+    return { ...item, phone:phone.length!==11?"Sem WhatsApp próprio":item.approved?"("+phone.slice(0,2)+") "+phone.slice(2,7)+"-"+phone.slice(7):"WhatsApp protegido", fullName: asText(person.full_name) || item.fullName };
   }).concat(pending).sort((a, b) => a.fullName.localeCompare(b.fullName, "pt-BR"));
 }
 
@@ -183,16 +191,31 @@ async function payload(request: Request) {
   const { target, related } = resolved;
   const dates = await loadPilotDates(context.organizationId, settings.daysAhead);
   const bookingRule = await resolvePilotConsulenteBookingRule(context.organizationId, target.personId);
-  const preferences = await loadPilotPersonPreferences(context.organizationId, context.personId);
-  const start = todayInSaoPaulo();
-  const end = dates.at(-1)?.date || start;
-  const [appointments, targetAppointments] = await Promise.all([
-    loadPilotAppointments(context.organizationId, start, end, context.personId),
-    target.personId === context.personId ? Promise.resolve(null) : loadPilotAppointments(context.organizationId, start, end, target.personId),
+  const own=target.personId===context.personId;
+  const approved=own || related.some(p=>p.personId===target.personId && p.approved);
+  const preferences=await loadPilotPersonPreferences(context.organizationId,target.personId);
+  const start=todayInSaoPaulo();
+  const [rows,limit,closed]=await Promise.all([
+    supabaseAdmin.from("oh_consulente_appointments")
+      .select("id,entity_id,appointment_date,appointment_time,status,confirmation_status,metadata,scheduled_by_person_id,arrival_status,arrived_at,forwarded_at")
+      .eq("organization_id",context.organizationId).eq("person_id",target.personId)
+      .gte("appointment_date",own?"2026-09-28":start).order("appointment_date").order("id"),
+    supabaseAdmin.rpc("oh_doc56_avulso",{org:context.organizationId,person:target.personId}),
+    supabaseAdmin.from("oh_tucxa_pilot_day_closures").select("appointment_date").eq("organization_id",context.organizationId).eq("stage","triage").gte("appointment_date",start)
   ]);
+  if(rows.error||limit.error||closed.error)throw rows.error||limit.error||closed.error;
+  const finalDays=new Set(closed.data.map(d=>d.appointment_date));
+  const appointments=rows.data.filter(r=>!isArchived(r.metadata)).map(r=>({
+    id:asText(r.id),entityId:asText(r.entity_id),appointmentDate:asText(r.appointment_date),appointmentTime:asText(r.appointment_time),
+    confirmationStatus:asText(r.confirmation_status),status:asText(r.status),order:bookingOrder(r.metadata),
+    firstTimeIndicatorActive:r.metadata?.firstTimeIndicatorActive===true,
+    visible:canManage(own,approved,r.scheduled_by_person_id===context.personId),
+    editable:["solicitado","confirmado","aprovado"].includes(r.status)&&r.appointment_date>=start&&!finalDays.has(r.appointment_date)&&r.arrival_status!=="arrived"&&!r.arrived_at&&!r.forwarded_at
+  }));
+  const canChange=approved && bookingRule.mode==="default_entity" && !preferences.defaultEntityChangedAt;
   // AG30: agendamentos adicionais dependem da configuracao individual da Entidade.
   const activeByDate = new Map<string, string[]>();
-  for (const item of (targetAppointments ?? appointments).filter((item) => PILOT_ACTIVE_STATUSES.includes(item.status))) {
+  for (const item of appointments.filter((item) => PILOT_ACTIVE_STATUSES.includes(item.status))) {
     const ids = activeByDate.get(item.appointmentDate) ?? [];
     ids.push(item.entityId);
     activeByDate.set(item.appointmentDate, ids);
@@ -211,7 +234,9 @@ async function payload(request: Request) {
     const batch = dates.slice(offset, offset + 5);
     const options = await Promise.all(batch.map(async (date): Promise<DateEntityOption> => {
       const entities = await loadPilotDay(context.organizationId, date.date);
-      const authorized = entities.filter((entity) => {
+      const open=entities.filter(e=>e.isAvailable && !finalDays.has(date.date));
+      const standard=open.find(e=>e.id===defaultEntityId);
+      const authorized = open.filter((entity) => {
         if (!entity.isAvailable || entity.available < 1) return false;
         if (bookingRule.mode === "first_time_only") return isPilotFirstTimeEntity(entity) && (!bookingRule.defaultEntityId || entity.id === bookingRule.defaultEntityId);
         // Sem Entidade padrão: somente Entidades habilitadas pela Coordenação
@@ -219,7 +244,7 @@ async function payload(request: Request) {
         if (bookingRule.mode === "awaiting_default_entity")
           return !isPilotFirstTimeEntity(entity) && eligibleEntityIds.has(entity.id);
         if (isPilotFirstTimeEntity(entity)) return false;
-        return entity.id === defaultEntityId || eligibleEntityIds.has(entity.id);
+        return entity.id === defaultEntityId || (limit.data===true && eligibleEntityIds.has(entity.id));
       });
       const bookings = activeByDate.get(date.date) ?? [];
       // AG31: as duas Entidades devem ser distintas; a autorizacao pode estar
@@ -230,10 +255,13 @@ async function payload(request: Request) {
         bookings.length < 2 && !bookings.includes(entity.id) &&
         (bookings.length === 0 || existingHasPermission || sameDayAllowedIds.has(entity.id)));
       return {
+        standard:standard?{capacity:standard.capacity,booked:standard.booked,available:standard.available}:null,
+        alternatives:canChange && standard?.available===0 ? open.filter(e=>e.available>0 && !isPilotFirstTimeEntity(e) && e.id!==defaultEntityId && bookings.length<2 && !bookings.includes(e.id) && (!bookings.length||existingHasPermission||sameDayAllowedIds.has(e.id))).map(e=>({id:e.id,name:e.displayName,available:e.available})):[],
+        movable:open.filter(e=>e.available>0 && !bookings.length && appointments.some(a=>a.visible&&a.editable&&a.entityId===e.id)).map(e=>e.id),
         date: date.date, label: date.label, alreadyBooked: bookings.length > 0 && !allowed.length,
         entities: allowed.map((entity) => ({ id: entity.id, name: entity.name,
           displayName: entity.displayName || entity.name, available: entity.available,
-          isDefault: entity.id === defaultEntityId }))
+          isPass:/^passes?(?:$|[ (])/i.test(entity.name.trim())||/^passes?$/i.test(entity.slug), isDefault: entity.id === defaultEntityId }))
           .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.displayName.localeCompare(b.displayName, "pt-BR")),
       };
     }));
@@ -246,13 +274,11 @@ async function payload(request: Request) {
     defaultEntityName = asText(data?.name);
   }
   const labels = await publicEntityNames(context.organizationId, [defaultEntityId, ...appointments.map((item) => item.entityId)]);
-  const displayAppointments = appointments.filter((item) => !item.archived).map((appointment) => ({
-    ...appointment,
-    entityName: labels.get(appointment.entityId) || appointment.entityName,
-  }));
+  const visible=appointments.filter(a=>a.visible).map(a=>({...a,entityName:labels.get(a.entityId)||"Entidade"}));
   return {
-    context, target, related, settings, preferences, bookingRule,
-    appointments: displayAppointments, dateOptions,
+    context, target, related, settings, preferences, bookingRule,canChange,
+    appointments:visible.filter(a=>a.appointmentDate>=start&&PILOT_ACTIVE_STATUSES.includes(a.status)),
+    history:own?visible.filter(a=>a.appointmentDate<=start||!PILOT_ACTIVE_STATUSES.includes(a.status)).reverse():[],dateOptions,
     defaultEntityName: labels.get(defaultEntityId) || defaultEntityName,
     blocked: false as const,
   };
@@ -274,7 +300,7 @@ export async function GET(request: Request) {
       relatedPeople: data.related,
       incomingLinks: await incomingLinkRequests(data.context.organizationId, data.context.personId),
       targetPerson: { personId: data.target.personId, fullName: data.target.fullName },
-      appointments: data.appointments,
+      appointments: data.appointments, history:data.history, canChange:data.canChange,
     });
   } catch (error) {
     console.error("[TUCXA Consulente piloto GET]", error);
@@ -292,6 +318,45 @@ export async function POST(request: Request) {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const action = asText(body.action);
 
+    if(["cancel","move","default"].includes(action)){
+      const person=asText(body.targetPersonId);
+      const entity=asText(body.entityId);
+      const destination=asText(body.destination);
+      if(!person||!entity||body.confirm!==true)return NextResponse.json({error:"Confirme a operação."},{status:400});
+      const url=new URL(request.url);
+      url.searchParams.set("targetPersonId",person);
+      const current=await payload(new Request(url,{headers:request.headers}));
+      if(!current||!("dateOptions" in current)||!current.dateOptions)
+        return NextResponse.json({error:"Acesso não autorizado."},{status:403});
+      const item=current.appointments.find(a=>a.id===body.appointmentId&&a.entityId===entity&&a.appointmentDate===body.original&&a.editable);
+      const day=current.dateOptions.find(d=>d.date===destination);
+      if(action==="default" ? !current.canChange||!day?.alternatives.some(e=>e.id===entity) :
+        !item || (action==="move"&&(!day?.movable.includes(entity)||destination===item.appointmentDate)))
+        return NextResponse.json({error:"A disponibilidade ou a permissão mudou. Atualize o painel."},{status:409});
+      const token=createConfirmationToken();
+      const {data:order,error}=await supabaseAdmin.rpc("oh_doc56_manage",{
+        org:context.organizationId,actor:context.personId,person,op:action,entity,
+        appt:item?.id||null,original:item?.appointmentDate||null,destination:action==="move"?destination:null,
+        token_hash:confirmationTokenHash(token),deadline:action==="move"?confirmationDeadlineIso(destination,settings.confirmationCutoff):null
+      });
+      if(error)return NextResponse.json({error:ag62Message(error.message)||"Não foi possível concluir. Atualize o painel e confira a reserva."},{status:409});
+      if(process.env.VERCEL_ENV==="production"&&process.env.TUCXA_AG67_HML!=="1"&&item){
+        try{
+        if(action==="cancel")await sendTucxaCancellationReceptionNotice(context.organizationId,item.id).catch(()=>false);
+        if(action==="move"){
+          const details=["Reagendamento TUCXA",current.target.fullName,item.entityName,item.appointmentDate+" → "+destination].join("\n");
+          const link=buildTucxaConfirmationUrl(token);
+          await Promise.allSettled([
+            sendTucxaReceptionEventNotice({organizationId:context.organizationId,eventId:crypto.randomUUID(),kind:"reschedule",details}),
+            ag59EmailAddress(context.organizationId,person).then(email=>email?sendTucxaAppointmentEventEmail(email,"reschedule",details+"\n"+link):false),
+            process.env.TUCXA_AG30_RESCHEDULE_WHATSAPP_ENABLED==="true"&&recipientFor(context.organizationId,person).then(r=>
+              sendTucxaAppointmentWhatsapp({kind:"reschedule",fullName:current.target.fullName,whatsapp:r.phone,appointmentDate:destination,entityName:item.entityName,confirmationUrl:link,appointmentOrder:communicationOrder(settings.serviceOrderMode,order)}))
+          ]);
+        }
+        }catch{console.error("[Doc56] Falha de aviso após salvar operação");}
+      }
+      return NextResponse.json({ok:true,message:action==="cancel"?"Agendamento cancelado.":action==="move"?"Reagendamento realizado. Confira a nova data.":"Entidade padrão alterada. A vaga ainda precisa ser agendada."});
+    }
     if(action==="change-default-entity"){
       const id=asText(body.entityId);
       if(!/^[0-9a-f-]{36}$/i.test(id))return NextResponse.json({error:"Escolha a nova Entidade padrão."},{status:400});
@@ -384,7 +449,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "Esta pessoa já foi atendida em Primeira Vez." }, { status: 409 });
       const today = todayInSaoPaulo();
       const alreadyBooked = await loadPilotAppointments(context.organizationId, today, appointmentDate, target.personId);
-      const activeBookings = alreadyBooked.filter((item) => item.appointmentDate === appointmentDate && PILOT_ACTIVE_STATUSES.includes(item.status));
+      const activeBookings = alreadyBooked.filter((item) => !item.archived && item.appointmentDate === appointmentDate && PILOT_ACTIVE_STATUSES.includes(item.status));
       if (activeBookings.some((item) => item.entityId === entity.id))
         return NextResponse.json({ error: "A pessoa ja possui uma reserva ativa com esta mesma Entidade na data." }, { status: 409 });
       if (activeBookings.length >= 2)
@@ -444,7 +509,7 @@ export async function POST(request: Request) {
       const link = buildTucxaConfirmationUrl(token);
       const recipientPhone = delivery.phone;
       const recipientName = delivery.recipient_name;
-      const dispatch = recipientPhone ? await sendTucxaAppointmentWhatsapp({
+      const dispatch = process.env.VERCEL_ENV==="production" && process.env.TUCXA_AG67_HML!=="1" && recipientPhone ? await sendTucxaAppointmentWhatsapp({
         kind: "confirmation", fullName: firstTwoPersonNames(target.fullName), recipientName,
         whatsapp: recipientPhone, appointmentDate, entityName: entity.displayName || entity.name,
         confirmationUrl: link, appointmentOrder: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order),
@@ -461,11 +526,11 @@ export async function POST(request: Request) {
             entityName: entity.displayName || entity.name, order: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order), confirmationUrl: link }),
         });
       }
-      await sendAg59Email(context.organizationId, target.personId, "confirmation", appointmentConfirmationMessage({
+      if(process.env.VERCEL_ENV==="production"&&process.env.TUCXA_AG67_HML!=="1")await sendAg59Email(context.organizationId, target.personId, "confirmation", appointmentConfirmationMessage({
         fullName: target.fullName, appointmentDate, entityName: entity.displayName || entity.name,
         order: communicationOrder(settings.serviceOrderMode, reservation.confirmed_order), confirmationUrl: link,
       })).catch(() => false);
-      await sendNewBookingReceptionNotices({ organizationId: context.organizationId,
+      if(process.env.VERCEL_ENV==="production"&&process.env.TUCXA_AG67_HML!=="1")await sendNewBookingReceptionNotices({ organizationId: context.organizationId,
         appointmentId: reservation.appointment_id, fullName: target.fullName,
         appointmentDate, entityName: entity.displayName || entity.name, confirmationUrl: link, appointmentOrder: Number(reservation.confirmed_order) });
       return NextResponse.json({ ok: true, appointmentId: reservation.appointment_id,

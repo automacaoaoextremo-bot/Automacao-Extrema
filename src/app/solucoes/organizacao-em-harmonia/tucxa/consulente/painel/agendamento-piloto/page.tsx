@@ -3,15 +3,16 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { TucxaPublicHeader } from "@/components/organizacao-em-harmonia/tucxa-public-header";
 import { supabaseBrowser } from "@/lib/supabase-browser";
-import { TUCXA_ADDRESS_SHORT, TUCXA_MAPS_URL } from "@/lib/organizacao-em-harmonia/tucxa-location";
+import {agenda,confirmation,receptionLink} from "@/lib/organizacao-em-harmonia/tucxa-doc56";
+import { TUCXA_RECEPTION_WHATSAPP,TUCXA_ADDRESS_SHORT, TUCXA_MAPS_URL } from "@/lib/organizacao-em-harmonia/tucxa-location";
 
 const API = "/api/organizacao-em-harmonia/consulente/agendamento-piloto";
 const LOGIN = "/solucoes/organizacao-em-harmonia/agendamento/login";
-type EntityOption = { id: string; name: string; displayName: string; available: number; isDefault: boolean };
-type DateOption = { date: string; label: string; alreadyBooked: boolean; entities: EntityOption[] };
-type RelatedPerson = { personId: string; fullName: string; relationship: string; relationshipId: string; pending?: boolean };
+type EntityOption = { isPass:boolean; id: string; name: string; displayName: string; available: number; isDefault: boolean };
+type DateOption = { movable:string[];standard:{capacity:number;booked:number;available:number}|null;alternatives:{id:string;name:string;available:number}[]; date: string; label: string; alreadyBooked: boolean; entities: EntityOption[] };
+type RelatedPerson = { phone?:string; personId: string; fullName: string; relationship: string; relationshipId: string; pending?: boolean };
 type IncomingLink = { relationshipId: string; ownerName: string; relationship: string };
-type Appointment = { id: string; appointmentDate: string; appointmentTime: string; entityName: string; status: string; confirmationStatus: string; order: number | null; firstTimeIndicatorActive?: boolean };
+type Appointment = { editable:boolean;entityId:string; id: string; appointmentDate: string; appointmentTime: string; entityName: string; status: string; confirmationStatus: string; order: number | null; firstTimeIndicatorActive?: boolean };
 type Payload = {
   profile: { personId: string; fullName: string; whatsapp: string; email: string };
   preferences: { openUpcomingOnLogin: boolean; defaultEntityChangedAt?: string };
@@ -21,7 +22,7 @@ type Payload = {
   relatedPeople: RelatedPerson[];
   incomingLinks?: IncomingLink[];
   targetPerson: { personId: string; fullName: string };
-  appointments: Appointment[];
+  appointments: Appointment[]; history:Appointment[];canChange:boolean;
 };
 type Modal = "agendar" | "agendamentos" | "cadastro" | "configuracoes" | "sucesso" | "familia" | "familiaResultado" | "pessoa" | "tipoCadastro" | "cadastroWhatsapp" | "cadastroSemWhatsapp" | "solicitarVinculo" | null;
 type View = "date" | "entity";
@@ -95,7 +96,7 @@ export default function ConsulenteAgendamentoPilotoPage() {
       setTargetPersonId(data.targetPerson.personId);
       setSelectedDate(""); setSelectedEntityId("");
       if (openOnLogin && ((data.preferences.openUpcomingOnLogin && data.appointments.length) || (data.incomingLinks?.length ?? 0) > 0)) setModal("agendamentos");
-    } catch (e) { setError(e instanceof Error ? e.message : "Não foi possível carregar o painel."); }
+    } catch (e) { if(!personId)setPayload(null);setError(e instanceof Error ? e.message : "Não foi possível carregar o painel."); }
     finally { setLoading(false); }
   }, [callApi]);
 
@@ -213,16 +214,6 @@ export default function ConsulenteAgendamentoPilotoPage() {
     } finally { setSaving(false); }
   }
 
-  async function decideLink(relationshipId: string, approved: boolean) {
-    setSaving(true); setError(""); setMessage("");
-    try {
-      const data = await callApi({ action: "decide-link-request", relationshipId, approved });
-      setMessage(data.message || "Solicitação analisada.");
-      await load(false);
-    } catch (e) { setError(e instanceof Error ? e.message : "Não foi possível analisar o vínculo."); }
-    finally { setSaving(false); }
-  }
-
   async function saveProfile(event: FormEvent) {
     event.preventDefault(); setSaving(true); setError("");
     try { const data = await callApi({ action: "update-profile", ...profile }); setMessage(data.message || "Dados atualizados."); await load(false); setModal(null); }
@@ -259,7 +250,7 @@ export default function ConsulenteAgendamentoPilotoPage() {
   }
 
   function closeCurrentStep() {
-    if (saving) return;
+    if (saving || loading) return;
     setError("");
     if (modal === "solicitarVinculo" || modal === "familia") { setModal("agendar"); setBookingFor("self"); setBookingStep("who"); return; }
     if (modal !== "agendar" || bookingStep === "who") {
@@ -283,18 +274,21 @@ export default function ConsulenteAgendamentoPilotoPage() {
   return <main className="min-h-screen bg-[#F7FAF2] text-[#10251C]">
     <TucxaPublicHeader navLabel="Agendamento · Consulente" hideNavigation showSupport={false}
       consulenteTopBar={{ fullName: payload?.profile.fullName || profile.fullName, onSignOut: () => { void signOut(); } }} />
-    <section className="mx-auto max-w-5xl px-3 py-3 sm:px-6 sm:py-5">
+    <section className="mx-auto max-w-2xl px-3 py-3 sm:px-6 sm:py-5">
       <div className="rounded-[1.5rem] bg-[#123D2C] px-4 py-3 text-white shadow-xl sm:rounded-[2rem] sm:p-7">
         <h1 className="text-xl font-black sm:text-3xl">Olá, consulente {firstName(payload?.profile.fullName || profile.fullName)}.</h1>
-        <p className="mt-1 text-xs font-semibold leading-5 text-[#E8F1E5] sm:mt-2 sm:text-base">Aqui você agenda seus atendimentos, de seus familiares e amigos, consulta próximos agendamentos e mantém seus dados atualizados.</p>
+        <p className="mt-1 text-xs font-semibold leading-5 text-[#E8F1E5] sm:mt-2 sm:text-base">Confira suas vagas e agende para você ou para uma pessoa vinculada.</p>
       </div>
       {error && <p role="alert" className="mt-3 rounded-2xl bg-red-50 p-3 font-bold text-red-700 ring-1 ring-red-100">{error}</p>}
       {message && <p role="status" className="mt-3 rounded-2xl bg-emerald-50 p-3 font-bold text-emerald-800">{message}</p>}
-      {loading ? <p className="mt-6 font-bold">Carregando...</p> : <div className="mt-3 grid grid-cols-2 gap-2 sm:mt-5 sm:gap-3">
-        <Card title="Agendar" text={`Entidade padrão: ${defaultEntity}.`} compactText="Atendimentos" onClick={() => { setModal("agendar"); setBookingStep("who"); setBookingFor("self"); void chooseTarget(""); }} />
-        <Card title="Meus agendamentos" text={`${payload?.appointments.length || 0} próximo(s) agendamento(s).`} compactText={`${payload?.appointments.length || 0} próximo(s)`} onClick={() => setModal("agendamentos")} />
+      {loading ? <p className="mt-6 font-bold">Carregando...</p> : payload && <div className="mt-3 grid gap-3">
+        <Dashboard root={payload} call={callApi} refresh={()=>load(false)}/>
+        <button className={secondary} onClick={()=>{setModal("agendar");setBookingStep("who");setBookingFor("self");void chooseTarget("");}}>Outras datas, Entidades ou grupo familiar</button>
+        {!!payload.incomingLinks?.length&&<button className={secondary} onClick={()=>setModal("agendamentos")}>Solicitações de vínculo</button>}
+        <div className="grid grid-cols-2 gap-2">
         <Card title="Cadastro" text="Atualize somente seus dados pessoais." compactText="Dados pessoais" onClick={() => {setChangeOpen(false);setModal("cadastro");void chooseTarget("");}} />
         <Card title="Configurações" text="Escolha se seus próximos agendamentos devem abrir ao entrar." compactText="Preferências" onClick={() => setModal("configuracoes")} />
+        </div>
       </div>}
     </section>
 
@@ -430,16 +424,12 @@ export default function ConsulenteAgendamentoPilotoPage() {
             <button disabled={!selectedDate || !selectedEntityId || !chosenEntity || saving} type="button" onClick={() => void book()} className="rounded-xl bg-[#123D2C] px-5 py-4 font-black text-white disabled:opacity-50">{saving ? "Agendando..." : "Confirmar agendamento"}</button>
           </div>}
         </div>}
-        {modal === "agendamentos" && <div className="mt-4 grid gap-3">
-          <div className="rounded-xl bg-[#F7FAF2] p-3 text-xs font-semibold leading-relaxed text-[#123D2C]">
-            <p><strong>📍 Endereço:</strong> {TUCXA_ADDRESS_SHORT} · <a href={TUCXA_MAPS_URL} target="_blank" rel="noopener noreferrer" className="underline">Ver no mapa</a></p>
-            <p className="mt-1"><strong>Chegada:</strong> 18h30–19h20 · <strong>Porta fecha:</strong> 19h20 · <strong>Início:</strong> 20h00</p>
-          </div>{payload.appointments.length ? payload.appointments.map((item) => <article key={item.id} className="rounded-2xl bg-[#F7FAF2] p-4 ring-1 ring-[#123D2C]/10"><strong className="text-[#123D2C]">{shortDate(item.appointmentDate)}</strong><p className="mt-1 font-semibold">{item.entityName}</p>{item.firstTimeIndicatorActive && <span className="mt-2 inline-flex rounded-full bg-fuchsia-50 px-2 py-1 text-[10px] font-black uppercase text-fuchsia-800">Primeira vez</span>}<p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-600"><span className={`rounded-full px-2 py-1 text-xs font-black ring-1 ${statusClasses(item.status)}`}>{statusLabel(item.status)}</span>{item.order ? <span>{`Ordem ${item.order}`}</span> : null}</p></article>) : <p className="font-semibold">Você não possui próximos agendamentos.</p>}</div>}
+        {modal === "agendamentos" && <div className="mt-3 grid gap-3"><Dashboard initial root={payload} call={callApi} refresh={()=>load(false)}/></div>}
         {modal === "agendamentos" && Boolean(payload.incomingLinks?.length) && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">
           <p className="font-black">Solicitações de vínculo para você</p>
           {payload.incomingLinks?.map((link) => <div key={link.relationshipId} className="mt-2 rounded-lg bg-white p-2">
             <p><strong>{link.ownerName}</strong> solicita gerenciar agendamentos com você ({link.relationship}).</p>
-            <div className="mt-2 flex gap-2"><button disabled={saving} type="button" onClick={() => void decideLink(link.relationshipId, true)} className="rounded-lg bg-[#123D2C] px-3 py-2 text-xs font-bold text-white">Autorizar vínculo</button><button disabled={saving} type="button" onClick={() => void decideLink(link.relationshipId, false)} className="rounded-lg border px-3 py-2 text-xs font-bold">Recusar</button></div>
+            <a className="mt-2 block font-bold underline" target="_blank" rel="noopener noreferrer" href={"https://wa.me/"+TUCXA_RECEPTION_WHATSAPP}>Revisar vínculo com a Recepção ↗</a>
           </div>)}
         </div>}
         {modal === "cadastro" && <form onSubmit={(e) => void saveProfile(e)} className="mt-5 grid gap-3"><input value={profile.fullName} onChange={(e) => setProfile((v) => ({ ...v, fullName: e.target.value }))} placeholder="Nome completo" className="rounded-xl border p-3" required/><input value={profile.whatsapp} onChange={(e) => setProfile((v) => ({ ...v, whatsapp: e.target.value }))} placeholder="WhatsApp com DDD" className="rounded-xl border p-3" required/><input value={profile.email} onChange={(e) => setProfile((v) => ({ ...v, email: e.target.value }))} placeholder="E-mail (opcional)" type="email" className="rounded-xl border p-3"/><button disabled={saving} className="rounded-xl bg-[#123D2C] p-3 font-black text-white">Salvar dados pessoais</button></form>}
@@ -469,4 +459,133 @@ function Card({ title, text, compactText, onClick }: { title: string; text: stri
     <span className="mt-1 hidden text-sm font-semibold text-slate-600 sm:block">{text}</span>
     <span className="mt-auto block pt-2 text-[0.56rem] font-black uppercase tracking-[0.08em] text-[#2F6B43] sm:pt-3 sm:text-xs sm:tracking-[0.14em]">Toque para abrir</span>
   </button>;
+}
+
+type Operation = {action:"book"|"default"|"move"|"cancel";entityId:string;name:string;destination?:string;item?:Appointment};
+const primary="rounded-xl bg-[#123D2C] px-4 py-3 text-sm font-bold text-white disabled:opacity-50";
+const secondary="rounded-xl border border-[#C9DDCA] bg-white px-3 py-3 text-sm font-bold text-[#185338] disabled:opacity-50";
+const surface="grid min-w-0 content-start gap-2 rounded-2xl border border-[#DCE8D9] bg-white p-4 text-left text-[#123D2C] shadow-sm";
+
+function Dashboard({root,call,refresh,initial=false}:{root:Payload;call:(body?:Record<string,unknown>,person?:string)=>Promise<Payload & {message?:string}>;refresh:()=>Promise<void>;initial?:boolean}){
+  const [linked,setLinked]=useState<Payload|null>(null);
+  const [screen,setScreen]=useState<"linked"|"history"|"details"|"change"|"confirm"|null>(null);
+  const [selected,setSelected]=useState<Appointment|null>(null);
+  const [operation,setOperation]=useState<Operation|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const [problem,setProblem]=useState("");
+  const data=linked||root;
+  const {first,next,pass,full}=agenda(data.dates);
+  const person=data.targetPerson;
+  const standard=data.defaultEntity;
+  function details(item:Appointment){
+    setSelected(item);setScreen("details");setProblem("");setNotice("");
+  }
+  function ask(op:Operation){
+    setOperation(op);setScreen("confirm");setProblem("");setNotice("");
+  }
+  async function viewLink(id:string){
+    setBusy(true);setProblem("");setNotice("");
+    try{
+      const result=await call(undefined,id);
+      if(result.targetPerson.personId!==id)throw new Error("Confira a pessoa vinculada.");
+      setLinked(result);setScreen("linked");
+    }catch(e){setProblem(e instanceof Error?e.message:"Não foi possível consultar o vínculo.");}
+    finally{setBusy(false);}
+  }
+  function close(){
+    if(busy)return;
+    setProblem("");setNotice("");
+    if(screen==="confirm"&&operation?.item){setScreen("details");return;}
+    if(screen==="details"&&selected&&data.history.some(a=>a.id===selected.id)&&!data.appointments.some(a=>a.id===selected.id)){setScreen("history");return;}
+    if(linked&&screen!=="linked"){setScreen("linked");return;}
+    setLinked(null);setScreen(null);
+  }
+  async function run(){
+    if(!operation||busy)return;
+    setBusy(true);setProblem("");
+    const {action,entityId,item,destination}=operation;
+    try{
+      const result=await call({action,entityId,targetPersonId:person.personId,appointmentDate:destination,destination,confirm:true,appointmentId:item?.id,original:item?.appointmentDate});
+      setScreen(null);setLinked(null);setSelected(null);setOperation(null);
+      if(linked){
+        try{setLinked(await call(undefined,person.personId));setScreen("linked");}
+        catch{setProblem("Operação salva. Consulte novamente a pessoa vinculada.");}
+      }else await refresh();
+      setNotice((result.message||"Operação concluída.")+" · "+person.fullName);
+    }catch(e){setProblem(e instanceof Error?e.message:"Confira a reserva antes de tentar novamente.");}
+    finally{setBusy(false);}
+  }
+  const alerts=<>{problem&&<p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-900">{problem}</p>}{notice&&<p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-900">{notice}</p>}</>;
+  const list=(items:Appointment[])=>items.map(item=><button key={item.id} disabled={busy} onClick={()=>details(item)} className="flex min-h-12 w-full items-center justify-between gap-2 rounded-xl bg-[#F0F6ED] p-3 text-left text-sm">
+    <span><strong className="block">{shortDate(item.appointmentDate)} · {item.entityName}</strong><span className="text-xs">{item.status==="cancelado"?"Cancelado":confirmation(item.confirmationStatus)}</span></span>
+    <span className="shrink-0 font-bold">Detalhes ›</span></button>);
+  const appointments=<section className={surface}><h3 className="font-black">Próximos agendamentos</h3>{data.appointments.length?list(data.appointments):<p className="text-sm">Nenhum atendimento agendado.</p>}</section>;
+  const offer=<section className={surface}>
+    <p className="text-xs font-bold uppercase tracking-wider text-[#427251]">Entidade padrão</p>
+    <h3 className="text-lg font-black leading-tight">{standard.name||"A definir com a Recepção"}</h3>
+    {first?.standard?<><p className="text-sm font-bold">{first.label||shortDate(first.date)}</p>
+      <div className="h-2 overflow-hidden rounded-full bg-[#E2EDE1]"><div className={full?"h-full bg-amber-500":"h-full bg-emerald-700"} style={{width:Math.min(100,100*first.standard.booked/Math.max(1,first.standard.capacity))+"%"}}/></div>
+      <p className="text-sm"><strong>{first.standard.booked} / {first.standard.capacity}</strong> ocupadas · {full?"Sem vagas":first.standard.available===1?"1 vaga disponível":first.standard.available+" vagas disponíveis"}</p>
+      {!full&&next?.date!==first.date&&<p className="text-sm">Confira os agendamentos já registrados nessa data.</p>}
+      {full&&<strong className="mt-1 text-sm">Outras opções</strong>}
+      {full&&pass&&<button className={secondary} onClick={()=>ask({action:"book",entityId:pass.id,name:pass.name,destination:first.date})}>Agendar Passe em {shortDate(first.date)}</button>}
+    </>:<p className="text-sm">Nenhuma data da Entidade padrão na agenda aberta.</p>}
+    {next&&<button className={primary} onClick={()=>ask({action:"book",entityId:standard.id,name:standard.name,destination:next.date})}>Agendar em {shortDate(next.date)}{next.date!==first?.date?" · Próxima vaga":""}</button>}
+    {full&&first&&<>
+      {!next&&<p className="text-sm">Sem outra vaga nesta Entidade no período aberto.</p>}
+      <a className={secondary+" text-center"} target="_blank" rel="noopener noreferrer" href={receptionLink(TUCXA_RECEPTION_WHATSAPP,standard.name,shortDate(first.date))}>Solicitar excedente à Recepção ↗</a>
+      {data.canChange&&first.alternatives.length>0&&<button className={secondary} onClick={()=>setScreen("change")}>Ver outras Entidades com vaga · troca única</button>}
+      {data.preferences.defaultEntityChangedAt&&<p className="text-xs">A troca única de Entidade padrão já foi usada.</p>}
+    </>}
+    {linked&&<details className="text-sm"><summary className="cursor-pointer py-2 font-bold">Ver todas as opções de agendamento</summary>
+      {data.dates.some(d=>d.entities.length)?data.dates.filter(d=>d.entities.length).map(d=><div key={d.date} className="mt-2 grid gap-1"><strong>{d.label}</strong>{d.entities.map(e=><button className={secondary} key={e.id} onClick={()=>ask({action:"book",entityId:e.id,name:e.displayName,destination:d.date})}>{e.displayName} · {e.available} livre(s)</button>)}</div>):<p>Sem vagas disponíveis.</p>}
+    </details>}
+  </section>;
+  const title=screen==="history"?"Histórico":screen==="details"?"Detalhes do agendamento":screen==="change"?"Trocar Entidade padrão":screen==="linked"?"Agendar para pessoa vinculada":"Revisar solicitação";
+  const changes=selected?data.dates.filter(d=>d.date!==selected.appointmentDate&&d.movable.includes(selected.entityId)):[];
+  return <>
+    {!screen&&alerts}
+    {busy&&!screen&&<p role="status">Consultando agenda…</p>}
+    {initial?appointments:!linked&&<>
+      {data.appointments.length>0&&appointments}
+      {offer}
+      {root.relatedPeople.some(p=>p.personId&&!p.pending)&&<section className={surface}><h3 className="font-black">Pessoas vinculadas</h3>
+        {root.relatedPeople.filter(p=>p.personId&&!p.pending).map(p=><button key={p.personId} className={secondary+" flex items-center justify-between gap-2 text-left"} disabled={busy} onClick={()=>void viewLink(p.personId)}>
+          <span>{p.fullName}<span className="block text-xs font-normal">{p.relationship} · {p.phone}</span></span><strong>Agendar ›</strong>
+        </button>)}
+      </section>}
+      <button className={secondary+" flex justify-between"} onClick={()=>setScreen("history")}>Histórico desde 28/09/2026 <span>Ver ›</span></button>
+    </>}
+    {screen&&<dialog key={screen} ref={node=>{if(node&&!node.open)node.showModal();}} onCancel={e=>{e.preventDefault();close();}} aria-label={title}
+      className="fixed inset-0 m-auto max-h-[92dvh] w-[94vw] max-w-md overflow-y-auto rounded-3xl bg-white p-0 text-[#123D2C] shadow-xl backdrop:bg-black/55">
+      <header className="sticky top-0 flex items-center justify-between gap-2 border-b border-[#DCE8D9] bg-white px-4 py-3"><h2 className="font-black">{title}</h2><button className={primary} disabled={busy} onClick={close}>Fechar</button></header>
+      <div className="grid min-w-0 gap-3 p-4 text-sm"><strong>{person.fullName}</strong>{alerts}
+        {screen==="linked"&&<>{appointments}{offer}</>}
+        {screen==="history"&&(data.history.length?list(data.history):<p>Sem registros desde 28/09/2026.</p>)}
+        {screen==="change"&&first&&<>
+          <p className="rounded-xl bg-amber-50 p-3">A casa permite trocar a Entidade padrão <strong>uma única vez</strong>. A troca não reserva a vaga.</p>
+          <strong>Disponibilidade em {shortDate(first.date)}</strong>
+          {first.alternatives.map(e=><button key={e.id} className={secondary} onClick={()=>ask({action:"default",entityId:e.id,name:e.name,destination:first.date})}>{e.name} · {e.available} livre(s)</button>)}
+        </>}
+        {screen==="details"&&selected&&<>
+          <div className={surface}><strong>{selected.entityName}</strong><p>{shortDate(selected.appointmentDate)} · {selected.appointmentTime.slice(0,5)}</p>
+          <span className={"rounded-lg px-2 py-1 font-bold "+statusClasses(selected.status)}>Reserva · {statusLabel(selected.status)}</span>
+          {selected.firstTimeIndicatorActive&&<strong>Primeira vez</strong>}<p>{confirmation(selected.confirmationStatus)}</p>{selected.order&&<p>Ordem de agendamento · {selected.order}</p>}</div>
+          <a className="underline" href={TUCXA_MAPS_URL} target="_blank" rel="noopener noreferrer">{TUCXA_ADDRESS_SHORT}</a>
+          {selected.editable&&<><details><summary className={secondary+" cursor-pointer"}>Reagendar com a mesma Entidade</summary>
+          <div className="mt-2 grid gap-2">{changes.length?changes.map(d=><button key={d.date} className={secondary} onClick={()=>ask({action:"move",item:selected,entityId:selected.entityId,name:selected.entityName,destination:d.date})}>{d.label}</button>):<p>Não há outra data livre. Consulte a Recepção.</p>}</div></details>
+          <button className="rounded-xl bg-red-50 p-3 font-bold text-red-800" onClick={()=>ask({action:"cancel",item:selected,entityId:selected.entityId,name:selected.entityName})}>Cancelar agendamento</button></>}
+        </>}
+        {screen==="confirm"&&operation&&<>
+          <strong className="text-lg">{operation.name}</strong>
+          {operation.item&&<p>Data atual · {shortDate(operation.item.appointmentDate)}</p>}
+          {operation.destination&&operation.action!=="default"&&<p>Data escolhida · {shortDate(operation.destination)}</p>}
+          {operation.action==="default"&&<p>Esta é a única troca permitida. Depois, confirme o agendamento separadamente.</p>}
+          {operation.action==="cancel"&&<p>O cancelamento libera sua vaga para outra pessoa.</p>}
+          <button className={primary} disabled={busy} onClick={()=>void run()}>{busy?"Aguarde…":({cancel:"Confirmar cancelamento",move:"Confirmar reagendamento",book:"Confirmar agendamento",default:"Confirmar troca única"})[operation.action]}</button>
+          <button className={secondary} disabled={busy} onClick={close}>Voltar sem alterar</button>
+        </>}
+      </div></dialog>}
+  </>;
 }
