@@ -1,3 +1,4 @@
+import {HISTORY_START,summarize} from "@/lib/organizacao-em-harmonia/tucxa-doc57";
 import {canManage} from "@/lib/organizacao-em-harmonia/tucxa-doc56";
 import {bookingOrder,isArchived} from "@/lib/organizacao-em-harmonia/tucxa-ag39-order";
 import {ag59EmailAddress} from "@/lib/organizacao-em-harmonia/tucxa-ag59-email";
@@ -199,7 +200,7 @@ async function payload(request: Request) {
     supabaseAdmin.from("oh_consulente_appointments")
       .select("id,entity_id,appointment_date,appointment_time,status,confirmation_status,metadata,scheduled_by_person_id,arrival_status,arrived_at,forwarded_at")
       .eq("organization_id",context.organizationId).eq("person_id",target.personId)
-      .gte("appointment_date",own?"2026-09-28":start).order("appointment_date").order("id"),
+      .gte("appointment_date",start).order("appointment_date").order("id"),
     supabaseAdmin.rpc("oh_doc56_avulso",{org:context.organizationId,person:target.personId}),
     supabaseAdmin.from("oh_tucxa_pilot_day_closures").select("appointment_date").eq("organization_id",context.organizationId).eq("stage","triage").gte("appointment_date",start)
   ]);
@@ -278,7 +279,7 @@ async function payload(request: Request) {
   return {
     context, target, related, settings, preferences, bookingRule,canChange,
     appointments:visible.filter(a=>a.appointmentDate>=start&&PILOT_ACTIVE_STATUSES.includes(a.status)),
-    history:own?visible.filter(a=>a.appointmentDate<=start||!PILOT_ACTIVE_STATUSES.includes(a.status)).reverse():[],dateOptions,
+    dateOptions,
     defaultEntityName: labels.get(defaultEntityId) || defaultEntityName,
     blocked: false as const,
   };
@@ -300,7 +301,7 @@ export async function GET(request: Request) {
       relatedPeople: data.related,
       incomingLinks: await incomingLinkRequests(data.context.organizationId, data.context.personId),
       targetPerson: { personId: data.target.personId, fullName: data.target.fullName },
-      appointments: data.appointments, history:data.history, canChange:data.canChange,
+      appointments: data.appointments, canChange:data.canChange,
     });
   } catch (error) {
     console.error("[TUCXA Consulente piloto GET]", error);
@@ -317,6 +318,30 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "O autoagendamento de Consulentes ainda não está liberado." }, { status: 403 });
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const action = asText(body.action);
+    if(action==="doc57-history"){
+      // Use only current links. Never trust a list of people supplied by the browser.
+      const people=/^\d{11}$/.test(normalizeBrazilPhone(context.whatsapp))
+        ? (await linkedPeople(context.organizationId,context.personId)).filter(p=>p.personId&&!p.pending):[];
+      const ids=[context.personId,...people.map(p=>p.personId)];
+      const today=todayInSaoPaulo();
+      const rows=[];
+      for(let offset=0;offset<ids.length;offset+=50){
+        const group=ids.slice(offset,offset+50);
+        for(let page=0;;page+=300){
+          const {data,error}=await supabaseAdmin.from("oh_consulente_appointments")
+            .select("id,person_id,scheduled_by_person_id,entity_id,appointment_date,metadata")
+            .eq("organization_id",context.organizationId).in("person_id",group)
+            .gte("appointment_date",HISTORY_START).lte("appointment_date",today)
+            .order("appointment_date").order("id").range(page,page+299);
+          if(error)throw error;
+          rows.push(...data.filter(r=>!isArchived(r.metadata)));
+          if(data.length<300)break;
+        }
+      }
+      const names=await publicEntityNames(context.organizationId,rows.map(r=>asText(r.entity_id)));
+      return NextResponse.json({ok:true,summaries:summarize(context,people,rows,names,today)},{headers:{"Cache-Control":"private, no-store"}});
+    }
+
 
     if(["cancel","move","default"].includes(action)){
       const person=asText(body.targetPersonId);
